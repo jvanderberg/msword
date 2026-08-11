@@ -1,0 +1,676 @@
+/*
+ * wb_user2.c: strong implementations of USER/GDI helpers that were
+ * previously weak zero-stubs (win32_stubs*.c). Owns:
+ *   - scroll-bar state (Word paints its own scroll bars; USER only stores
+ *     pos/range per (hwnd, bar) in a side table)
+ *   - ScrollWindow / ScrollDC pixel scrolling
+ *   - an in-process clipboard store
+ *   - text/query helpers (GetCharWidth, GetTextFace, GetTextColor, ...)
+ *   - GetObject, GetBitmapBits/SetBitmapBits, CreateDIBitmap
+ *   - misc query stubs with real semantics (ValidateRect, GetUpdateRect,
+ *     GetKeyboardState, GetMessageTime, ...)
+ *
+ * NOTE on prototypes: most of these names are called implicitly by the
+ * engine and are defined as K&R `intptr_t name()` weak stubs; adding
+ * prototypes to windows.h would break the stub TUs, so the definitions
+ * below are their own declarations. All return plain integers or handles
+ * that live in the low-4GB arena, so implicit-int truncation at call
+ * sites is safe. GetScrollPos/GetScrollRange (no stub existed) are
+ * prototyped in windows.h.
+ */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "wb_internal.h"
+
+/* ---- scroll-bar state --------------------------------------------------- */
+
+typedef struct WBScrollEntry {
+    void *hwnd; /* raw handle value as passed by the engine */
+    int bar;    /* SB_HORZ / SB_VERT / SB_CTL */
+    int pos, min, max;
+    int used;
+} WBScrollEntry;
+
+#define WB_SCROLL_MAX 256
+static WBScrollEntry g_scroll[WB_SCROLL_MAX];
+
+static WBScrollEntry *WBScrollFind(HWND hwnd, int bar, int create) {
+    int i, free_i = -1;
+    for (i = 0; i < WB_SCROLL_MAX; ++i) {
+        if (g_scroll[i].used) {
+            if (g_scroll[i].hwnd == (void *)hwnd && g_scroll[i].bar == bar) {
+                return &g_scroll[i];
+            }
+        } else if (free_i < 0) {
+            free_i = i;
+        }
+    }
+    if (!create || free_i < 0) {
+        return NULL;
+    }
+    g_scroll[free_i].used = 1;
+    g_scroll[free_i].hwnd = (void *)hwnd;
+    g_scroll[free_i].bar = bar;
+    g_scroll[free_i].pos = 0;
+    g_scroll[free_i].min = 0;
+    g_scroll[free_i].max = 0;
+    return &g_scroll[free_i];
+}
+
+int SetScrollPos(HWND hwnd, int bar, int pos, BOOL redraw) {
+    WBScrollEntry *e = WBScrollFind(hwnd, bar, 1);
+    int prev;
+    (void)redraw; /* Word paints its own scroll bars */
+    if (e == NULL) {
+        return 0;
+    }
+    prev = e->pos;
+    if (e->max > e->min) {
+        if (pos < e->min) pos = e->min;
+        if (pos > e->max) pos = e->max;
+    }
+    e->pos = pos;
+    return prev;
+}
+
+int GetScrollPos(HWND hwnd, int bar) {
+    WBScrollEntry *e = WBScrollFind(hwnd, bar, 0);
+    return e != NULL ? e->pos : 0;
+}
+
+BOOL SetScrollRange(HWND hwnd, int bar, int min, int max, BOOL redraw) {
+    WBScrollEntry *e = WBScrollFind(hwnd, bar, 1);
+    (void)redraw;
+    if (e == NULL) {
+        return FALSE;
+    }
+    e->min = min;
+    e->max = max;
+    if (e->pos < min) e->pos = min;
+    if (e->pos > max) e->pos = max;
+    return TRUE;
+}
+
+BOOL GetScrollRange(HWND hwnd, int bar, LPINT min, LPINT max) {
+    WBScrollEntry *e = WBScrollFind(hwnd, bar, 0);
+    if (min != NULL) {
+        *min = e != NULL ? e->min : 0;
+    }
+    if (max != NULL) {
+        *max = e != NULL ? e->max : 0;
+    }
+    return TRUE;
+}
+
+/* ---- pixel scrolling ---------------------------------------------------- */
+
+/* Shift the pixels of `s` inside device rect [x0,y0)x[x1,y1) by (dx,dy),
+ * using memmove per row (rows are copied in an order safe for overlap). */
+static void WBSurfaceScroll(SDL_Surface *s, int x0, int y0, int x1, int y1,
+                            int dx, int dy) {
+    int w, h, src_x, src_y, dst_x, dst_y, cw, ch, y;
+    if (s == NULL) {
+        return;
+    }
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > s->w) x1 = s->w;
+    if (y1 > s->h) y1 = s->h;
+    w = x1 - x0;
+    h = y1 - y0;
+    if (w <= 0 || h <= 0 || (dx == 0 && dy == 0)) {
+        return;
+    }
+    /* Copy region: source rows that remain visible after the shift. */
+    cw = w - (dx < 0 ? -dx : dx);
+    ch = h - (dy < 0 ? -dy : dy);
+    if (cw <= 0 || ch <= 0) {
+        return;
+    }
+    src_x = dx >= 0 ? x0 : x0 - dx;
+    dst_x = dx >= 0 ? x0 + dx : x0;
+    src_y = dy >= 0 ? y0 : y0 - dy;
+    dst_y = dy >= 0 ? y0 + dy : y0;
+    if (dy > 0 || (dy == 0 && dx > 0)) {
+        /* moving down (or right in-place rows): iterate bottom-up */
+        for (y = ch - 1; y >= 0; --y) {
+            memmove((Uint8 *)s->pixels + (size_t)(dst_y + y) * s->pitch +
+                        (size_t)dst_x * 4,
+                    (Uint8 *)s->pixels + (size_t)(src_y + y) * s->pitch +
+                        (size_t)src_x * 4,
+                    (size_t)cw * 4);
+        }
+    } else {
+        for (y = 0; y < ch; ++y) {
+            memmove((Uint8 *)s->pixels + (size_t)(dst_y + y) * s->pitch +
+                        (size_t)dst_x * 4,
+                    (Uint8 *)s->pixels + (size_t)(src_y + y) * s->pitch +
+                        (size_t)src_x * 4,
+                    (size_t)cw * 4);
+        }
+    }
+}
+
+BOOL ScrollDC(HDC hdc, int dx, int dy, const RECT *scroll, const RECT *clip,
+              HRGN update_rgn, RECT *update_rect) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    RECT area, tmp;
+    (void)update_rgn; /* regions are not modeled */
+    if (dc == NULL || dc->target == NULL) {
+        return FALSE;
+    }
+    area.left = dc->s.clip.x;
+    area.top = dc->s.clip.y;
+    area.right = dc->s.clip.x + dc->s.clip.w;
+    area.bottom = dc->s.clip.y + dc->s.clip.h;
+    if (scroll != NULL) {
+        tmp.left = scroll->left + dc->s.org_x;
+        tmp.top = scroll->top + dc->s.org_y;
+        tmp.right = scroll->right + dc->s.org_x;
+        tmp.bottom = scroll->bottom + dc->s.org_y;
+        if (!WBRectIntersect(&area, &area, &tmp)) {
+            return TRUE;
+        }
+    }
+    if (clip != NULL) {
+        tmp.left = clip->left + dc->s.org_x;
+        tmp.top = clip->top + dc->s.org_y;
+        tmp.right = clip->right + dc->s.org_x;
+        tmp.bottom = clip->bottom + dc->s.org_y;
+        if (!WBRectIntersect(&area, &area, &tmp)) {
+            return TRUE;
+        }
+    }
+    WBSurfaceScroll(dc->target, (int)area.left, (int)area.top,
+                    (int)area.right, (int)area.bottom, dx, dy);
+    if (update_rect != NULL) {
+        /* Exposed strip (union approximated by the larger of the two
+         * strips; single-rect model). Reported in logical coords. */
+        RECT u = area;
+        if (dy > 0) {
+            u.bottom = u.top + dy;
+        } else if (dy < 0) {
+            u.top = u.bottom + dy;
+        } else if (dx > 0) {
+            u.right = u.left + dx;
+        } else if (dx < 0) {
+            u.left = u.right + dx;
+        } else {
+            u.right = u.left;
+            u.bottom = u.top;
+        }
+        update_rect->left = u.left - dc->s.org_x;
+        update_rect->top = u.top - dc->s.org_y;
+        update_rect->right = u.right - dc->s.org_x;
+        update_rect->bottom = u.bottom - dc->s.org_y;
+    }
+    g_wb.present_dirty = 1;
+    return TRUE;
+}
+
+BOOL ScrollWindow(HWND hwnd, int dx, int dy, const RECT *scroll,
+                  const RECT *clip) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    RECT area, tmp, expose;
+    if (w == NULL) {
+        return FALSE;
+    }
+    WBEnsureInit();
+    area = w->rect; /* screen coords; client == window */
+    if (scroll != NULL) {
+        tmp.left = scroll->left + w->rect.left;
+        tmp.top = scroll->top + w->rect.top;
+        tmp.right = scroll->right + w->rect.left;
+        tmp.bottom = scroll->bottom + w->rect.top;
+        if (!WBRectIntersect(&area, &area, &tmp)) {
+            return TRUE;
+        }
+    }
+    if (clip != NULL) {
+        tmp.left = clip->left + w->rect.left;
+        tmp.top = clip->top + w->rect.top;
+        tmp.right = clip->right + w->rect.left;
+        tmp.bottom = clip->bottom + w->rect.top;
+        if (!WBRectIntersect(&area, &area, &tmp)) {
+            return TRUE;
+        }
+    }
+    WBSurfaceScroll(WBScreen(), (int)area.left, (int)area.top,
+                    (int)area.right, (int)area.bottom, dx, dy);
+    /* Invalidate the exposed strip(s), in client coordinates. */
+    if (dy != 0) {
+        expose = area;
+        if (dy > 0) {
+            expose.bottom = expose.top + dy;
+        } else {
+            expose.top = expose.bottom + dy;
+        }
+        expose.left -= w->rect.left;
+        expose.right -= w->rect.left;
+        expose.top -= w->rect.top;
+        expose.bottom -= w->rect.top;
+        InvalidateRect(hwnd, &expose, TRUE);
+    }
+    if (dx != 0) {
+        expose = area;
+        if (dx > 0) {
+            expose.right = expose.left + dx;
+        } else {
+            expose.left = expose.right + dx;
+        }
+        expose.left -= w->rect.left;
+        expose.right -= w->rect.left;
+        expose.top -= w->rect.top;
+        expose.bottom -= w->rect.top;
+        InvalidateRect(hwnd, &expose, TRUE);
+    }
+    g_wb.present_dirty = 1;
+    return TRUE;
+}
+
+/* ---- clipboard ---------------------------------------------------------- */
+
+#define WB_CLIP_MAX 8
+
+typedef struct WBClipEntry {
+    UINT format;
+    HGLOBAL data;
+} WBClipEntry;
+
+static WBClipEntry g_clip[WB_CLIP_MAX];
+static int g_clip_count;
+static int g_clip_open;
+static void *g_clip_owner; /* raw HWND value passed to OpenClipboard */
+
+BOOL OpenClipboard(HWND hwnd) {
+    if (g_clip_open) {
+        return FALSE;
+    }
+    g_clip_open = 1;
+    g_clip_owner = (void *)hwnd;
+    return TRUE;
+}
+
+BOOL CloseClipboard(void) {
+    g_clip_open = 0;
+    return TRUE;
+}
+
+BOOL EmptyClipboard(void) {
+    int i;
+    for (i = 0; i < g_clip_count; ++i) {
+        if (g_clip[i].data != NULL) {
+            GlobalFree(g_clip[i].data);
+        }
+    }
+    g_clip_count = 0;
+    return TRUE;
+}
+
+HANDLE SetClipboardData(UINT format, HANDLE data) {
+    int i;
+    for (i = 0; i < g_clip_count; ++i) {
+        if (g_clip[i].format == format) {
+            if (g_clip[i].data != NULL && g_clip[i].data != (HGLOBAL)data) {
+                GlobalFree(g_clip[i].data);
+            }
+            g_clip[i].data = (HGLOBAL)data;
+            return data;
+        }
+    }
+    if (g_clip_count >= WB_CLIP_MAX) {
+        return NULL;
+    }
+    g_clip[g_clip_count].format = format;
+    g_clip[g_clip_count].data = (HGLOBAL)data;
+    ++g_clip_count;
+    return data;
+}
+
+HANDLE GetClipboardData(UINT format) {
+    int i;
+    for (i = 0; i < g_clip_count; ++i) {
+        if (g_clip[i].format == format) {
+            return (HANDLE)g_clip[i].data;
+        }
+    }
+    return NULL;
+}
+
+BOOL IsClipboardFormatAvailable(UINT format) {
+    int i;
+    for (i = 0; i < g_clip_count; ++i) {
+        if (g_clip[i].format == format) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+UINT EnumClipboardFormats(UINT format) {
+    int i;
+    if (format == 0) {
+        return g_clip_count > 0 ? g_clip[0].format : 0;
+    }
+    for (i = 0; i < g_clip_count; ++i) {
+        if (g_clip[i].format == format) {
+            return i + 1 < g_clip_count ? g_clip[i + 1].format : 0;
+        }
+    }
+    return 0;
+}
+
+HWND GetClipboardOwner(void) {
+    return (HWND)g_clip_owner;
+}
+
+/* RegisterClipboardFormatA is already a strong atom-table implementation in
+ * win32_stubs2.c; deliberately NOT redefined here. */
+
+/* ---- text / DC queries -------------------------------------------------- */
+
+BOOL GetCharWidth(HDC hdc, UINT first, UINT last, LPINT widths) {
+    UINT c;
+    if (WBDCFromHandle(hdc) == NULL || widths == NULL || last < first) {
+        return FALSE;
+    }
+    for (c = first; c <= last; ++c) {
+        char ch = (char)(c & 0xFF);
+        SIZE sz = {0, 0};
+        if (!GetTextExtentPoint32A(hdc, &ch, 1, &sz)) {
+            return FALSE;
+        }
+        widths[c - first] = (int)sz.cx;
+    }
+    return TRUE;
+}
+
+int GetTextFace(HDC hdc, int count, LPSTR out) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    const char *face = "Arial";
+    int len;
+    if (dc != NULL && dc->s.font != NULL && dc->s.font->lf.lfFaceName[0]) {
+        face = dc->s.font->lf.lfFaceName;
+    }
+    len = (int)strlen(face);
+    if (out == NULL || count <= 0) {
+        return len + 1; /* buffer size needed, incl. NUL */
+    }
+    if (len >= count) {
+        len = count - 1;
+    }
+    memcpy(out, face, (size_t)len);
+    out[len] = '\0';
+    return len;
+}
+
+COLORREF GetTextColor(HDC hdc) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    return dc != NULL ? dc->s.text_color : RGB(0, 0, 0);
+}
+
+COLORREF GetBkColor(HDC hdc) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    return dc != NULL ? dc->s.bk_color : RGB(255, 255, 255);
+}
+
+/* ---- GetObject ---------------------------------------------------------- */
+
+int GetObject(HGDIOBJ handle, int size, void *out) {
+    WBGdiObj *o = WBObjFromHandle(handle);
+    if (o == NULL) {
+        return 0;
+    }
+    switch (o->type) {
+    case WB_OBJ_BITMAP: {
+        BITMAP bm;
+        memset(&bm, 0, sizeof(bm));
+        bm.bmType = 0;
+        bm.bmWidth = o->surface != NULL ? o->surface->w : 0;
+        bm.bmHeight = o->surface != NULL ? o->surface->h : 0;
+        bm.bmWidthBytes = bm.bmWidth * 4;
+        bm.bmPlanes = 1;
+        bm.bmBitsPixel = 32;
+        bm.bmBits = NULL;
+        if (out == NULL) {
+            return (int)sizeof(bm);
+        }
+        if (size > (int)sizeof(bm)) {
+            size = (int)sizeof(bm);
+        }
+        if (size <= 0) {
+            return 0;
+        }
+        memcpy(out, &bm, (size_t)size);
+        return size;
+    }
+    case WB_OBJ_FONT: {
+        if (out == NULL) {
+            return (int)sizeof(LOGFONT);
+        }
+        if (size > (int)sizeof(LOGFONT)) {
+            size = (int)sizeof(LOGFONT);
+        }
+        if (size <= 0) {
+            return 0;
+        }
+        memcpy(out, &o->lf, (size_t)size);
+        return size;
+    }
+    default:
+        return 0; /* pen/brush info not modeled */
+    }
+}
+
+int GetObjectA(HGDIOBJ handle, int size, void *out) {
+    return GetObject(handle, size, out);
+}
+
+/* ---- paint / input queries ---------------------------------------------- */
+
+BOOL ValidateRect(HWND hwnd, const RECT *rect) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    (void)rect; /* single-rect dirty model: clear all pending state */
+    if (w == NULL) {
+        return TRUE;
+    }
+    w->dirty = 0;
+    w->erase_pending = 0;
+    return TRUE;
+}
+
+BOOL GetUpdateRect(HWND hwnd, RECT *rect, BOOL erase) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    (void)erase;
+    if (w == NULL || !w->dirty) {
+        if (rect != NULL) {
+            rect->left = rect->top = rect->right = rect->bottom = 0;
+        }
+        return FALSE;
+    }
+    if (rect != NULL) {
+        /* dirty_rect is screen coords; report client coords. */
+        rect->left = w->dirty_rect.left - w->rect.left;
+        rect->top = w->dirty_rect.top - w->rect.top;
+        rect->right = w->dirty_rect.right - w->rect.left;
+        rect->bottom = w->dirty_rect.bottom - w->rect.top;
+    }
+    return TRUE;
+}
+
+UINT GetCaretBlinkTime(void) {
+    return 500;
+}
+
+UINT GetDoubleClickTime(void) {
+    return 500;
+}
+
+BOOL GetKeyboardState(BYTE *state) {
+    if (state == NULL) {
+        return FALSE;
+    }
+    memset(state, 0, 256);
+    return TRUE;
+}
+
+BOOL GetInputState(void) {
+    return FALSE;
+}
+
+LONG GetMessageTime(void) {
+    return (LONG)SDL_GetTicks();
+}
+
+BOOL AnyPopup(void) {
+    return FALSE;
+}
+
+/* ---- bitmap bits -------------------------------------------------------- */
+
+LONG GetBitmapBits(HBITMAP bitmap, LONG count, void *bits) {
+    WBGdiObj *o = WBObjFromHandle((HGDIOBJ)bitmap);
+    long copied = 0;
+    int y;
+    if (o == NULL || o->type != WB_OBJ_BITMAP || o->surface == NULL ||
+        bits == NULL || count <= 0) {
+        return 0;
+    }
+    for (y = 0; y < o->surface->h && copied < count; ++y) {
+        long n = (long)o->surface->w * 4;
+        if (n > count - copied) {
+            n = count - copied;
+        }
+        memcpy((Uint8 *)bits + copied,
+               (Uint8 *)o->surface->pixels + (size_t)y * o->surface->pitch,
+               (size_t)n);
+        copied += n;
+    }
+    return copied;
+}
+
+LONG SetBitmapBits(HBITMAP bitmap, LONG count, const void *bits) {
+    WBGdiObj *o = WBObjFromHandle((HGDIOBJ)bitmap);
+    long copied = 0;
+    int y;
+    if (o == NULL || o->type != WB_OBJ_BITMAP || o->surface == NULL ||
+        bits == NULL || count <= 0) {
+        return 0;
+    }
+    for (y = 0; y < o->surface->h && copied < count; ++y) {
+        long n = (long)o->surface->w * 4;
+        if (n > count - copied) {
+            n = count - copied;
+        }
+        memcpy((Uint8 *)o->surface->pixels + (size_t)y * o->surface->pitch,
+               (Uint8 *)bits + copied, (size_t)n);
+        copied += n;
+    }
+    g_wb.present_dirty = 1;
+    return copied;
+}
+
+/* ---- CreateDIBitmap ----------------------------------------------------- */
+
+/* Expand DIB pixel data (1/4/8-bit palettized, 24-bit BGR, 32-bit BGRX,
+ * bottom-up when height > 0) into a backend 32bpp bitmap surface. */
+HBITMAP CreateDIBitmap(HDC hdc, const void *hdr, DWORD init, const void *bits,
+                       const void *bmi, UINT usage) {
+    const BITMAPINFOHEADER *bih = (const BITMAPINFOHEADER *)hdr;
+    HBITMAP hbm;
+    WBGdiObj *o;
+    int w, h, bpp, top_down = 0, y, x;
+    size_t stride;
+    const RGBQUAD *pal = NULL;
+    int pal_count = 0;
+    (void)usage; /* DIB_RGB_COLORS assumed; DIB_PAL_COLORS not modeled */
+    if (bih == NULL) {
+        return NULL;
+    }
+    if (bih->biSize == sizeof(BITMAPCOREHEADER)) {
+        const BITMAPCOREHEADER *bch = (const BITMAPCOREHEADER *)hdr;
+        w = bch->bcWidth;
+        h = bch->bcHeight;
+        bpp = bch->bcBitCount;
+    } else {
+        w = (int)bih->biWidth;
+        h = (int)bih->biHeight;
+        bpp = bih->biBitCount;
+    }
+    if (h < 0) {
+        h = -h;
+        top_down = 1;
+    }
+    hbm = CreateBitmap(w, h, 1, 32, NULL);
+    o = WBObjFromHandle((HGDIOBJ)hbm);
+    if (o == NULL || o->surface == NULL) {
+        return hbm;
+    }
+    if ((init & CBM_INIT) == 0 || bits == NULL) {
+        return hbm;
+    }
+    if (bpp <= 8) {
+        const BITMAPINFO *info = (const BITMAPINFO *)bmi;
+        if (info == NULL) {
+            info = (const BITMAPINFO *)hdr; /* header+colors contiguous */
+        }
+        if (info != NULL && info->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER)) {
+            pal = (const RGBQUAD *)((const Uint8 *)info +
+                                    info->bmiHeader.biSize);
+            pal_count = (int)info->bmiHeader.biClrUsed;
+            if (pal_count == 0) {
+                pal_count = 1 << bpp;
+            }
+        }
+    }
+    stride = (((size_t)bpp * (size_t)w + 31) / 32) * 4;
+    for (y = 0; y < h && y < o->surface->h; ++y) {
+        int src_row = top_down ? y : (h - 1 - y);
+        const Uint8 *src = (const Uint8 *)bits + (size_t)src_row * stride;
+        Uint32 *dst = (Uint32 *)((Uint8 *)o->surface->pixels +
+                                 (size_t)y * o->surface->pitch);
+        for (x = 0; x < w && x < o->surface->w; ++x) {
+            Uint8 r = 0, g = 0, b = 0;
+            int idx = -1;
+            switch (bpp) {
+            case 1:
+                idx = (src[x >> 3] >> (7 - (x & 7))) & 1;
+                break;
+            case 4:
+                idx = (x & 1) ? (src[x >> 1] & 0x0F) : (src[x >> 1] >> 4);
+                break;
+            case 8:
+                idx = src[x];
+                break;
+            case 24:
+                b = src[x * 3];
+                g = src[x * 3 + 1];
+                r = src[x * 3 + 2];
+                break;
+            case 32:
+                b = src[x * 4];
+                g = src[x * 4 + 1];
+                r = src[x * 4 + 2];
+                break;
+            default: /* 16-bit etc. not modeled */
+                b = g = r = 0;
+                break;
+            }
+            if (idx >= 0) {
+                if (pal != NULL && idx < pal_count) {
+                    b = pal[idx].rgbBlue;
+                    g = pal[idx].rgbGreen;
+                    r = pal[idx].rgbRed;
+                } else {
+                    /* no color table: mono convention 0=black, max=white */
+                    b = g = r = (Uint8)(idx ? 255 : 0);
+                }
+            }
+            dst[x] = SDL_MapRGB(o->surface->format, r, g, b);
+        }
+    }
+    (void)hdc;
+    return hbm;
+}

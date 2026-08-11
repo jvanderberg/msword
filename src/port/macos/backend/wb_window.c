@@ -43,6 +43,16 @@ void WBEnsureInit(void) {
         SDL_FillRect(g_wb.screen, NULL,
                      SDL_MapRGB(g_wb.screen->format, 255, 255, 255));
     }
+    /* Built-in USER control classes: minimal DefWindowProc-backed
+     * placeholders so dialog/toolbar children create successfully. */
+    {
+        static const char *builtin[] = {"BUTTON", "STATIC", "EDIT",
+                                        "LISTBOX", "COMBOBOX", "SCROLLBAR"};
+        unsigned i;
+        for (i = 0; i < sizeof(builtin) / sizeof(builtin[0]); ++i) {
+            WBRegisterClass(builtin[i], 0, DefWindowProcA, NULL);
+        }
+    }
     if (!g_wb.headless) {
         g_wb.window = SDL_CreateWindow(
             "Microsoft Word", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -204,6 +214,12 @@ HWND CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
     (void)instance;
     WBEnsureInit();
     c = cls != NULL && (uintptr_t)cls >= 0x10000 ? WBFindClass(cls) : NULL;
+    if (getenv("WB_TRACE") != NULL) {
+        fprintf(stderr, "[trace] CreateWindowExA(cls=%s, style=%lx, parent=%p, class %s)\n",
+                (cls != NULL && (uintptr_t)cls >= 0x10000) ? cls : "#atom",
+                (unsigned long)style, (void *)parent,
+                c != NULL ? "found" : "MISSING");
+    }
 
     win = (WBWindow *)WBLowAlloc(sizeof(*win));
     win->magic = WB_MAGIC_WINDOW;
@@ -253,8 +269,13 @@ HWND CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
     cs.lpszClass = cls;
     cs.dwExStyle = ex_style;
     if (win->wndproc != NULL) {
+        LRESULT cr;
         win->wndproc(WBH(win), WM_NCCREATE, 0, (LPARAM)&cs);
-        if (win->wndproc(WBH(win), WM_CREATE, 0, (LPARAM)&cs) == -1) {
+        cr = win->wndproc(WBH(win), WM_CREATE, 0, (LPARAM)&cs);
+        if (getenv("WB_TRACE") != NULL && (uintptr_t)cls >= 0x10000) {
+            fprintf(stderr, "[trace]   %s WM_CREATE -> %ld\n", cls, (long)cr);
+        }
+        if (cr == -1) {
             DestroyWindow(WBH(win));
             return NULL;
         }
@@ -580,6 +601,12 @@ static LONG_PTR WBGetWindowLong(HWND hwnd, int index) {
     if (w == NULL) {
         return 0;
     }
+    if (index >= 0) {
+        /* Byte offset into cbWndExtra; Word uses 0, 2, 4... slots. Map any
+         * offset within one pointer-slot to that slot. */
+        unsigned slot = (unsigned)index / sizeof(LONG_PTR);
+        return slot < 8 ? w->extra[slot] : 0;
+    }
     switch (index) {
     case GWL_WNDPROC:
         return (LONG_PTR)w->wndproc;
@@ -605,6 +632,11 @@ static LONG_PTR WBSetWindowLong(HWND hwnd, int index, LONG_PTR value) {
         return 0;
     }
     prev = WBGetWindowLong(hwnd, index);
+    if (index >= 0) {
+        unsigned slot = (unsigned)index / sizeof(LONG_PTR);
+        if (slot < 8) w->extra[slot] = value;
+        return prev;
+    }
     switch (index) {
     case GWL_WNDPROC:
         w->wndproc = (WNDPROC)value;

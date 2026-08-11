@@ -2257,6 +2257,11 @@ FARPROC SetWindowsHook(int type, FARPROC proc);
 LRESULT DefHookProc(int code, WPARAM wParam, LPARAM lParam, FARPROC *next);
 HANDLE GlobalWire(HGLOBAL mem);
 
+/* Scroll-bar state (wb_user2.c). Set* variants stay unprototyped: the
+ * K&R weak stubs in win32_stubs2.c would conflict with a prototype. */
+int GetScrollPos(HWND hwnd, int bar);
+BOOL GetScrollRange(HWND hwnd, int bar, LPINT min, LPINT max);
+
 /* ---- to be grown on demand -------------------------------------------- */
 
 /* The remaining declarations (GDI structs and functions, USER functions,

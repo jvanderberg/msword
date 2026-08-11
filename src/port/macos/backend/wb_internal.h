@@ -71,6 +71,9 @@ typedef struct WBDC {
 
 typedef struct WBWindow {
     unsigned magic; /* WB_MAGIC_WINDOW */
+    /* Per-window extra data (WNDCLASS cbWndExtra); Word stores heap handles
+     * here (Get/SetWindowLong with byte offsets >= 0). */
+    LONG_PTR extra[8];
     struct WBWindow *next; /* creation-order list */
     struct WBWindow *parent;
     struct WBWndClass *cls;
