@@ -34,6 +34,7 @@ add_library(word_backend STATIC
     backend/wb_text.c
     backend/wb_input.c
     backend/wb_menu.c
+    backend/wb_lowmem.c
 )
 target_include_directories(word_backend PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/win32shim/include"

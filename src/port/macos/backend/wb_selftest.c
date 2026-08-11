@@ -3,6 +3,15 @@
  * text + screenshot, asserting the framebuffer is non-uniform.
  */
 
+#include <execinfo.h>
+#include <signal.h>
+#include <unistd.h>
+static void STCrash(int sig) {
+    void *f[24]; int n = backtrace(f, 24);
+    write(2, "CRASH\n", 6);
+    backtrace_symbols_fd(f, n, 2);
+    _exit(70);
+}
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +46,7 @@ static int Fail(const char *what) {
 }
 
 int main(void) {
+    signal(SIGSEGV, STCrash); signal(SIGBUS, STCrash); signal(SIGTRAP, STCrash);
     WNDCLASSEXA wc;
     HWND hwnd;
     HDC hdc, mem;

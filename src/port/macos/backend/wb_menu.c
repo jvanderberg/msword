@@ -11,6 +11,8 @@
 #include <wchar.h>
 #include <windows.h>
 
+#include "wb_internal.h"
+
 #define WB_MENU_MAGIC 0x57424D55u /* 'WBMU' */
 
 typedef struct WBMenuItem {
@@ -28,7 +30,7 @@ typedef struct WBMenu {
 } WBMenu;
 
 static WBMenu *WBMenuFromHandle(HMENU h) {
-    WBMenu *m = (WBMenu *)h;
+    WBMenu *m = (WBMenu *)WBHandleDecode((void *)h);
     return (m != NULL && m->magic == WB_MENU_MAGIC) ? m : NULL;
 }
 
@@ -72,9 +74,9 @@ static int WBMenuFindByCommand(WBMenu *m, UINT id, WBMenu **owner) {
 }
 
 HMENU CreateMenu(void) {
-    WBMenu *m = calloc(1, sizeof(WBMenu));
+    WBMenu *m = WBLowAlloc(sizeof(WBMenu));
     m->magic = WB_MENU_MAGIC;
-    return (HMENU)m;
+    return (HMENU)WBHandleEncode((void *)(m));
 }
 
 HMENU CreatePopupMenu(void) { return CreateMenu(); }
@@ -90,7 +92,7 @@ BOOL DestroyMenu(HMENU h) {
     }
     free(m->items);
     m->magic = 0;
-    free(m);
+    WBLowFree(m);
     return TRUE;
 }
 
@@ -210,7 +212,7 @@ UINT GetMenuItemID(HMENU h, int position) {
 HMENU GetSubMenu(HMENU h, int position) {
     WBMenu *m = WBMenuFromHandle(h);
     if (m == NULL || position < 0 || position >= m->count) return NULL;
-    return (HMENU)m->items[position].submenu;
+    return (HMENU)WBHandleEncode((void *)(m->items[position].submenu));
 }
 
 UINT GetMenuState(HMENU h, UINT id, UINT flags) {
@@ -266,4 +268,27 @@ int GetMenuStringW(HMENU h, UINT id, wchar_t *out, int max, UINT flags) {
     for (i = 0; i < n; ++i) out[i] = (wchar_t)(unsigned char)buffer[i];
     out[n] = 0;
     return n;
+}
+
+/* Per-process system menu, created on first request with the standard
+ * Win3.x entries; Word appends its "Run..." command to it at startup. */
+HMENU GetSystemMenu(HWND hwnd, BOOL revert) {
+    static WBMenu *sysmenu;
+    (void)hwnd;
+    if (revert && sysmenu != NULL) {
+        DestroyMenu((HMENU)sysmenu);
+        sysmenu = NULL;
+    }
+    if (sysmenu == NULL) {
+        HMENU h = CreateMenu();
+        AppendMenuA(h, MF_STRING, SC_RESTORE, "&Restore");
+        AppendMenuA(h, MF_STRING, SC_MOVE, "&Move");
+        AppendMenuA(h, MF_STRING, SC_SIZE, "&Size");
+        AppendMenuA(h, MF_STRING, SC_MINIMIZE, "Mi&nimize");
+        AppendMenuA(h, MF_STRING, SC_MAXIMIZE, "Ma&ximize");
+        AppendMenuA(h, MF_SEPARATOR, 0, NULL);
+        AppendMenuA(h, MF_STRING, SC_CLOSE, "&Close");
+        sysmenu = (WBMenu *)h;
+    }
+    return (HMENU)WBHandleEncode((void *)(sysmenu));
 }

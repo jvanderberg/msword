@@ -7,6 +7,8 @@
 #include <string.h>
 
 #include "wb_internal.h"
+
+#define WBH(p) ((HWND)WBHandleEncode((void *)(p)))
 #include "../driver/word_driver.h"
 
 /* ---- key mapping -------------------------------------------------------- */

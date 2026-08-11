@@ -9,6 +9,8 @@
 
 #include "wb_internal.h"
 
+#define WBH(p) ((HWND)WBHandleEncode((void *)(p)))
+
 #define WB_FONT_CACHE_MAX 32
 
 typedef struct WBFontCacheEntry {
@@ -112,11 +114,11 @@ HFONT CreateFontIndirectA(const LOGFONTA *lf) {
     if (lf == NULL) {
         return NULL;
     }
-    o = (WBGdiObj *)calloc(1, sizeof(*o));
+    o = (WBGdiObj *)WBLowAlloc(sizeof(*o));
     o->magic = WB_MAGIC_GDI;
     o->type = WB_OBJ_FONT;
     o->lf = *lf;
-    return (HFONT)o;
+    return (HFONT)WBHandleEncode((void *)(o));
 }
 
 HFONT CreateFontIndirect(const LOGFONTA *lf) { return CreateFontIndirectA(lf); }

@@ -195,10 +195,6 @@ WEAK HBITMAP CreateDIBitmap(HDC hdc, const void *hdr, DWORD init,
     (void)hdc; (void)hdr; (void)init; (void)bits; (void)bmi; (void)usage;
     LOG_ONCE(); return (HBITMAP)DUMMY_HANDLE();
 }
-WEAK HMENU GetSystemMenu(HWND hwnd, BOOL revert) {
-    (void)hwnd; (void)revert;
-    LOG_ONCE(); return NULL;
-}
 WEAK HANDLE LoadLibraryA(LPCSTR name) { (void)name; LOG_ONCE(); return NULL; }
 WEAK HWND FindWindowA(LPCSTR c, LPCSTR t) { (void)c; (void)t; LOG_ONCE(); return NULL; }
 WEAK HWND GetTopWindow(HWND h) { (void)h; LOG_ONCE(); return NULL; }

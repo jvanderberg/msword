@@ -9,10 +9,12 @@
 
 #include "wb_internal.h"
 
+#define WBH(p) ((HWND)WBHandleEncode((void *)(p)))
+
 /* ---- object construction ----------------------------------------------- */
 
 static WBGdiObj *WBNewObj(WBObjType type) {
-    WBGdiObj *o = (WBGdiObj *)calloc(1, sizeof(*o));
+    WBGdiObj *o = (WBGdiObj *)WBLowAlloc(sizeof(*o));
     o->magic = WB_MAGIC_GDI;
     o->type = type;
     return o;
@@ -23,20 +25,20 @@ HPEN CreatePen(int style, int width, COLORREF color) {
     o->pen_style = style;
     o->pen_width = width > 0 ? width : 1;
     o->color = color;
-    return (HPEN)o;
+    return (HPEN)WBHandleEncode((void *)(o));
 }
 
 HBRUSH CreateSolidBrush(COLORREF color) {
     WBGdiObj *o = WBNewObj(WB_OBJ_BRUSH);
     o->color = color;
-    return (HBRUSH)o;
+    return (HBRUSH)WBHandleEncode((void *)(o));
 }
 
 HBRUSH CreatePatternBrush(HBITMAP bitmap) {
     WBGdiObj *o = WBNewObj(WB_OBJ_BRUSH);
     o->pattern = WBObjFromHandle((HGDIOBJ)bitmap);
     o->color = RGB(0, 0, 0);
-    return (HBRUSH)o;
+    return (HBRUSH)WBHandleEncode((void *)(o));
 }
 
 static SDL_Surface *WBNewSurface(int w, int h) {
@@ -54,7 +56,7 @@ static SDL_Surface *WBNewSurface(int w, int h) {
 static HBITMAP WBCreateBitmapObj(int w, int h) {
     WBGdiObj *o = WBNewObj(WB_OBJ_BITMAP);
     o->surface = WBNewSurface(w, h);
-    return (HBITMAP)o;
+    return (HBITMAP)WBHandleEncode((void *)(o));
 }
 
 HBITMAP CreateCompatibleBitmap(HDC hdc, int width, int height) {
@@ -112,7 +114,7 @@ HGDIOBJ GetStockObject(int index) {
         return NULL;
     }
     if (stock[index] != NULL) {
-        return (HGDIOBJ)stock[index];
+        return (HGDIOBJ)WBHandleEncode((void *)(stock[index]));
     }
     switch (index) {
     case WHITE_BRUSH:
@@ -156,7 +158,7 @@ HGDIOBJ GetStockObject(int index) {
     }
     o->stock = 1;
     stock[index] = o;
-    return (HGDIOBJ)o;
+    return (HGDIOBJ)WBHandleEncode((void *)(o));
 }
 
 BOOL DeleteObject(HGDIOBJ object) {
@@ -171,7 +173,7 @@ BOOL DeleteObject(HGDIOBJ object) {
         SDL_FreeSurface(o->surface);
     }
     o->magic = 0;
-    free(o);
+    WBLowFree(o);
     return TRUE;
 }
 
@@ -193,7 +195,7 @@ HDC CreateCompatibleDC(HDC hdc) {
     dc->s.clip.h = dc->target->h;
     dc->s.org_x = 0;
     dc->s.org_y = 0;
-    return (HDC)dc;
+    return (HDC)WBHandleEncode((void *)(dc));
 }
 
 BOOL DeleteDC(HDC hdc) {
@@ -243,7 +245,7 @@ HGDIOBJ SelectObject(HDC hdc, HGDIOBJ object) {
         dc->s.clip.h = o->surface->h;
         break;
     }
-    return (HGDIOBJ)prev;
+    return (HGDIOBJ)WBHandleEncode((void *)(prev));
 }
 
 HGDIOBJ GetCurrentObject(HDC hdc, UINT type) {
@@ -253,13 +255,13 @@ HGDIOBJ GetCurrentObject(HDC hdc, UINT type) {
     }
     switch (type) {
     case OBJ_PEN:
-        return (HGDIOBJ)dc->s.pen;
+        return (HGDIOBJ)WBHandleEncode((void *)(dc->s.pen));
     case OBJ_BRUSH:
-        return (HGDIOBJ)dc->s.brush;
+        return (HGDIOBJ)WBHandleEncode((void *)(dc->s.brush));
     case OBJ_FONT:
-        return (HGDIOBJ)dc->s.font;
+        return (HGDIOBJ)WBHandleEncode((void *)(dc->s.font));
     case OBJ_BITMAP:
-        return (HGDIOBJ)dc->s.bitmap;
+        return (HGDIOBJ)WBHandleEncode((void *)(dc->s.bitmap));
     default:
         return NULL;
     }

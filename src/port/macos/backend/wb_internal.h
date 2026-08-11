@@ -144,6 +144,14 @@ int WBIsWindowHandle(HANDLE h);
 WBWindow *WBWindowFromHandle(HWND h); /* NULL if invalid/destroyed */
 WBDC *WBDCFromHandle(HDC h);
 WBGdiObj *WBObjFromHandle(HGDIOBJ h);
+
+/* Low-4GB arena for handle-bearing structs (Win64 handles fit in 32 bits;
+ * the engine truncates them through implicit-int K&R declarations). */
+void *WBLowAlloc(size_t size);
+void *WBHandleEncode(void *ptr);
+void *WBHandleDecode(void *handle);
+void WBHandleRelease(void *ptr);
+void WBLowFree(void *block);
 WBWndClass *WBFindClass(const char *name);
 WBWndClass *WBRegisterClass(const char *name, UINT style, WNDPROC proc,
                             HBRUSH background);

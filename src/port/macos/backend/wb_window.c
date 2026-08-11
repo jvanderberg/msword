@@ -9,6 +9,8 @@
 #include <string.h>
 
 #include "wb_internal.h"
+
+#define WBH(p) ((HWND)WBHandleEncode((void *)(p)))
 #include "../driver/bmp_write.h"
 #include "../driver/word_driver.h"
 
@@ -64,7 +66,7 @@ int WBIsWindowHandle(HANDLE h) {
 }
 
 WBWindow *WBWindowFromHandle(HWND h) {
-    WBWindow *w = (WBWindow *)h;
+    WBWindow *w = (WBWindow *)WBHandleDecode((void *)h);
     if (w == NULL || w->magic != WB_MAGIC_WINDOW || w->destroyed) {
         return NULL;
     }
@@ -72,7 +74,7 @@ WBWindow *WBWindowFromHandle(HWND h) {
 }
 
 WBDC *WBDCFromHandle(HDC h) {
-    WBDC *dc = (WBDC *)h;
+    WBDC *dc = (WBDC *)WBHandleDecode((void *)h);
     if (dc == NULL || dc->magic != WB_MAGIC_DC) {
         return NULL;
     }
@@ -80,7 +82,7 @@ WBDC *WBDCFromHandle(HDC h) {
 }
 
 WBGdiObj *WBObjFromHandle(HGDIOBJ h) {
-    WBGdiObj *o = (WBGdiObj *)h;
+    WBGdiObj *o = (WBGdiObj *)WBHandleDecode((void *)h);
     if (o == NULL || o->magic != WB_MAGIC_GDI) {
         return NULL;
     }
@@ -135,7 +137,7 @@ WBWndClass *WBRegisterClass(const char *name, UINT style, WNDPROC proc,
     }
     c = WBFindClass(name);
     if (c == NULL) {
-        c = (WBWndClass *)calloc(1, sizeof(*c));
+        c = (WBWndClass *)WBLowAlloc(sizeof(*c));
         snprintf(c->name, sizeof(c->name), "%s", name);
         c->next = g_wb.classes;
         g_wb.classes = c;
@@ -203,7 +205,7 @@ HWND CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
     WBEnsureInit();
     c = cls != NULL && (uintptr_t)cls >= 0x10000 ? WBFindClass(cls) : NULL;
 
-    win = (WBWindow *)calloc(1, sizeof(*win));
+    win = (WBWindow *)WBLowAlloc(sizeof(*win));
     win->magic = WB_MAGIC_WINDOW;
     win->parent = par;
     win->cls = c;
@@ -251,18 +253,18 @@ HWND CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
     cs.lpszClass = cls;
     cs.dwExStyle = ex_style;
     if (win->wndproc != NULL) {
-        win->wndproc((HWND)win, WM_NCCREATE, 0, (LPARAM)&cs);
-        if (win->wndproc((HWND)win, WM_CREATE, 0, (LPARAM)&cs) == -1) {
-            DestroyWindow((HWND)win);
+        win->wndproc(WBH(win), WM_NCCREATE, 0, (LPARAM)&cs);
+        if (win->wndproc(WBH(win), WM_CREATE, 0, (LPARAM)&cs) == -1) {
+            DestroyWindow(WBH(win));
             return NULL;
         }
-        win->wndproc((HWND)win, WM_SIZE, SIZE_RESTORED,
+        win->wndproc(WBH(win), WM_SIZE, SIZE_RESTORED,
                      MAKELPARAM(w, h));
     }
     if (win->visible) {
-        InvalidateRect((HWND)win, NULL, TRUE);
+        InvalidateRect(WBH(win), NULL, TRUE);
     }
-    return (HWND)win;
+    return (HWND)WBHandleEncode((void *)(win));
 }
 
 HWND CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title, DWORD style,
@@ -313,7 +315,7 @@ BOOL DestroyWindow(HWND hwnd) {
     /* Destroy children first. */
     for (child = g_wb.windows; child != NULL; child = child->next) {
         if (child->parent == w && !child->destroyed) {
-            DestroyWindow((HWND)child);
+            DestroyWindow(WBH(child));
         }
     }
     if (w->wndproc != NULL) {
@@ -407,7 +409,12 @@ BOOL MoveWindow(HWND hwnd, int x, int y, int w, int h, BOOL repaint) {
 
 BOOL SetWindowPos(HWND hwnd, HWND after, int x, int y, int w, int h,
                   UINT flags) {
-    WBWindow *win = WBWindowFromHandle(hwnd);
+    WBWindow *win;
+    if (getenv("WB_TRACE") != NULL) {
+        fprintf(stderr, "[trace] SetWindowPos(%p, %p, %d,%d,%d,%d, %x)\n",
+                (void *)hwnd, (void *)after, x, y, w, h, flags);
+    }
+    win = WBWindowFromHandle(hwnd);
     RECT r;
     (void)after;
     if (win == NULL) {
@@ -485,7 +492,7 @@ BOOL ScreenToClient(HWND hwnd, POINT *point) {
 
 HWND GetParent(HWND hwnd) {
     WBWindow *w = WBWindowFromHandle(hwnd);
-    return w != NULL ? (HWND)w->parent : NULL;
+    return w != NULL ? WBH(w->parent) : NULL;
 }
 
 BOOL IsWindow(HWND hwnd) { return WBWindowFromHandle(hwnd) != NULL; }
@@ -509,36 +516,36 @@ BOOL IsChild(HWND parent, HWND hwnd) {
     return FALSE;
 }
 
-HWND GetFocus(void) { return (HWND)g_wb.focus; }
+HWND GetFocus(void) { return (HWND)WBHandleEncode((void *)(g_wb.focus)); }
 
 HWND SetFocus(HWND hwnd) {
     WBWindow *w = WBWindowFromHandle(hwnd);
     WBWindow *prev = g_wb.focus;
     if (prev != NULL && prev != w && prev->wndproc != NULL) {
-        prev->wndproc((HWND)prev, WM_KILLFOCUS, (WPARAM)w, 0);
+        prev->wndproc(WBH(prev), WM_KILLFOCUS, (WPARAM)w, 0);
     }
     g_wb.focus = w;
     if (w != NULL && w != prev && w->wndproc != NULL) {
         w->wndproc(hwnd, WM_SETFOCUS, (WPARAM)prev, 0);
     }
-    return (HWND)prev;
+    return (HWND)WBHandleEncode((void *)(prev));
 }
 
-HWND GetActiveWindow(void) { return (HWND)g_wb.active; }
+HWND GetActiveWindow(void) { return (HWND)WBHandleEncode((void *)(g_wb.active)); }
 
 HWND SetActiveWindow(HWND hwnd) {
     WBWindow *prev = g_wb.active;
     g_wb.active = WBWindowFromHandle(hwnd);
-    return (HWND)prev;
+    return (HWND)WBHandleEncode((void *)(prev));
 }
 
 HWND SetCapture(HWND hwnd) {
     WBWindow *prev = g_wb.capture;
     g_wb.capture = WBWindowFromHandle(hwnd);
-    return (HWND)prev;
+    return (HWND)WBHandleEncode((void *)(prev));
 }
 
-HWND GetCapture(void) { return (HWND)g_wb.capture; }
+HWND GetCapture(void) { return (HWND)WBHandleEncode((void *)(g_wb.capture)); }
 
 BOOL ReleaseCapture(void) {
     g_wb.capture = NULL;
@@ -674,7 +681,7 @@ int GetClassNameA(HWND hwnd, LPSTR out, int max) {
 /* ---- DCs, painting, invalidation --------------------------------------- */
 
 WBDC *WBCreateScreenDC(WBWindow *w) {
-    WBDC *dc = (WBDC *)calloc(1, sizeof(*dc));
+    WBDC *dc = (WBDC *)WBLowAlloc(sizeof(*dc));
     dc->magic = WB_MAGIC_DC;
     dc->is_screen = 1;
     dc->hwnd = w;
@@ -708,7 +715,7 @@ WBDC *WBCreateScreenDC(WBWindow *w) {
 
 void WBDestroyDC(WBDC *dc) {
     dc->magic = 0;
-    free(dc);
+    WBLowFree(dc);
 }
 
 HDC GetDC(HWND hwnd) {
@@ -786,7 +793,7 @@ HDC BeginPaint(HWND hwnd, struct tagPAINTSTRUCT *ps) {
         }
         w->dirty = 0;
     }
-    return (HDC)dc;
+    return (HDC)WBHandleEncode((void *)(dc));
 }
 
 BOOL EndPaint(HWND hwnd, const struct tagPAINTSTRUCT *ps) {

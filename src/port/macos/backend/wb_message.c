@@ -7,6 +7,8 @@
 #include <string.h>
 
 #include "wb_internal.h"
+
+#define WBH(p) ((HWND)WBHandleEncode((void *)(p)))
 #include "../driver/word_driver.h"
 
 /* ---- queue -------------------------------------------------------------- */
@@ -20,7 +22,7 @@ int WBPostMessage(WBWindow *w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0; /* full */
     }
     m = &g_wb.queue[g_wb.q_tail];
-    m->hwnd = (HWND)w;
+    m->hwnd = WBH(w);
     m->message = msg;
     m->wParam = wp;
     m->lParam = lp;
