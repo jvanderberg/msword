@@ -101,7 +101,9 @@ typedef HANDLE HWND, HDC, HMENU, HICON, HCURSOR, HBRUSH, HPEN, HFONT,
     HBITMAP, HRGN, HPALETTE, HGDIOBJ, HINSTANCE, HMODULE, HGLOBAL, HLOCAL,
     HACCEL, HDRVR, HRSRC, HSTR, HTASK;
 typedef HANDLE *LPHANDLE;
-typedef HINSTANCE HINST;
+/* HINST is intentionally NOT typedef'd here: the engine's own lib/dac.h
+ * defines "typedef WORD HINST;" (its Win16 spelling), and the real Win32
+ * SDK likewise leaves HINST to the app. Defining it here collides. */
 
 typedef intptr_t (*FARPROC)(void);
 typedef LRESULT (*WNDPROC)(HWND, UINT, WPARAM, LPARAM);
@@ -348,8 +350,12 @@ BOOL WriteProfileStringA(LPCSTR section, LPCSTR key, LPCSTR value);
 #define WriteProfileString WriteProfileStringA
 
 DWORD GetLastError(void);
+void SetLastError(DWORD code);
 DWORD GetTickCount(void);
 DWORD GetCurrentTime(void);
+
+#define INVALID_HANDLE_VALUE ((HANDLE)(LONG_PTR)-1)
+HMODULE GetModuleHandleW(const unsigned short *name);
 
 int lstrlenA(LPCSTR text);
 LPSTR lstrcpyA(LPSTR out, LPCSTR in);
@@ -929,9 +935,19 @@ typedef HANDLE HMETAFILE, HENHMETAFILE, HDROP, HKEY, HCOLORSPACE;
 #define PS_INSIDEFRAME 6
 #define R2_BLACK 1
 #define R2_NOTMERGEPEN 2
-#define R2_COPYPEN 13
+#define R2_MASKNOTPEN 3
+#define R2_NOTCOPYPEN 4
+#define R2_MASKPENNOT 5
 #define R2_NOT 6
 #define R2_XORPEN 7
+#define R2_NOTMASKPEN 8
+#define R2_MASKPEN 9
+#define R2_NOTXORPEN 10
+#define R2_NOP 11
+#define R2_MERGENOTPEN 12
+#define R2_COPYPEN 13
+#define R2_MERGEPENNOT 14
+#define R2_MERGEPEN 15
 #define R2_WHITE 16
 
 /* ---- stock objects ----------------------------------------------------- */
@@ -1412,6 +1428,32 @@ typedef struct _MEMORYSTATUSEX {
 
 void Beep(void);
 BOOL MessageBeep(UINT type);
+
+/* ---- system error codes (winerror.h subset) --------------------------- */
+
+#define ERROR_SUCCESS 0L
+#define ERROR_INVALID_FUNCTION 1L
+#define ERROR_FILE_NOT_FOUND 2L
+#define ERROR_PATH_NOT_FOUND 3L
+#define ERROR_TOO_MANY_OPEN_FILES 4L
+#define ERROR_ACCESS_DENIED 5L
+#define ERROR_INVALID_HANDLE 6L
+#define ERROR_NOT_ENOUGH_MEMORY 8L
+#define ERROR_INVALID_PARAMETER 87L
+#define ERROR_DISK_FULL 112L
+#define ERROR_ALREADY_EXISTS 183L
+
+/* ---- USER window-procedure entry points ------------------------------- */
+
+LRESULT DefWindowProcA(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+LRESULT CallWindowProcA(WNDPROC prev, HWND hwnd, UINT message, WPARAM wParam,
+                        LPARAM lParam);
+LRESULT SendMessageA(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+BOOL PostMessageA(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+#define DefWindowProc DefWindowProcA
+#define CallWindowProc CallWindowProcA
+#define SendMessage SendMessageA
+#define PostMessage PostMessageA
 
 /* ---- to be grown on demand -------------------------------------------- */
 
