@@ -65,15 +65,36 @@ HBITMAP CreateCompatibleBitmap(HDC hdc, int width, int height) {
     return WBCreateBitmapObj(width, height);
 }
 
-/* Win16 CreateBitmap(w, h, planes, bpp, bits). Bits ignored (monochrome
- * checker/glyph patterns come through LoadBitmap instead). */
+static void WBSetPx(SDL_Surface *s, int x, int y, Uint32 c);
+
+/* Win16 CreateBitmap(w, h, planes, bpp, bits). For monochrome bitmaps we
+ * honor the bit data (Word builds its dithered "lit button" pattern brush
+ * this way: initwin.c rgchPatDither). Win16 scan lines are WORD-aligned.
+ * Mono convention: bit 1 -> white, bit 0 -> black. */
 HBITMAP CreateBitmap(int width, int height, UINT planes, UINT bpp,
                      const void *bits) {
-    (void)planes;
-    (void)bpp;
-    (void)bits;
+    HBITMAP bm;
     WBEnsureInit();
-    return WBCreateBitmapObj(width, height);
+    bm = WBCreateBitmapObj(width, height);
+    if (bits != NULL && planes == 1 && bpp == 1) {
+        WBGdiObj *o = WBObjFromHandle((HGDIOBJ)bm);
+        if (o != NULL && o->surface != NULL) {
+            SDL_Surface *s = o->surface;
+            const unsigned char *rows = (const unsigned char *)bits;
+            int stride = ((width + 15) / 16) * 2; /* WORD-aligned rows */
+            Uint32 white = SDL_MapRGB(s->format, 255, 255, 255);
+            Uint32 black = SDL_MapRGB(s->format, 0, 0, 0);
+            int x, y;
+            for (y = 0; y < height && y < s->h; ++y) {
+                const unsigned char *row = rows + (size_t)y * stride;
+                for (x = 0; x < width && x < s->w; ++x) {
+                    int bit = (row[x >> 3] >> (7 - (x & 7))) & 1;
+                    WBSetPx(s, x, y, bit ? white : black);
+                }
+            }
+        }
+    }
+    return bm;
 }
 
 /* LoadBitmap: resource loading is not wired up. For the OEM (OBM_*) stock
@@ -944,6 +965,12 @@ BOOL PatBlt(HDC hdc, int x, int y, int w, int h, DWORD rop) {
         WBFillOp(dc, x, y, w, h,
                  b != NULL ? WBMapColor(dc->target, b->color) : 0, 2,
                  b != NULL ? b->pattern : NULL);
+        break;
+    case 0x00FA0089: /* ROP_DPo (P|D) — Word's "lit button" dither fill */
+        if (b != NULL && !b->brush_null) {
+            WBFillOp(dc, x, y, w, h, WBMapColor(dc->target, b->color), 4,
+                     b->pattern);
+        }
         break;
     case PATCOPY:
     default:

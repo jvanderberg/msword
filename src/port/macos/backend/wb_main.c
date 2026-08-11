@@ -24,6 +24,26 @@ static void CrashHandler(int sig) {
 extern int OpusOriginalWinMain(HINSTANCE instance, HINSTANCE previous,
                                LPSTR command_line, int show);
 
+/* The SDM runtime owns the native combo/list controls, but Microsoft's
+ * original callbacks own the font/point-size/color/style lists and the
+ * text<->value conversions.  The Windows build registers these in its
+ * wWinMain probe (opus_original_startup_probe.cpp); mirror that here or
+ * ribbon combo picks apply the raw list INDEX as the property value
+ * (e.g. "12 pt" applied as hps 4 == 2pt). */
+typedef unsigned short (*WBListProcT)();
+typedef int (*WBFontValueT)(const char *);
+typedef void (*WBFontNameFromValueT)();
+extern void OpusRegisterOriginalDialogCallbacks(
+    WBListProcT, WBListProcT, WBListProcT, WBListProcT, WBFontValueT,
+    WBFontValueT, WBFontNameFromValueT);
+extern unsigned short WListFontName();
+extern unsigned short WListFontSize();
+extern unsigned short WListStyles();
+extern unsigned short Look1WListEntbl();
+extern int OpusX64FtcFromFontName(const char *);
+extern int OpusX64HpsFromFontSize(const char *);
+extern void OpusX64FontNameFromFtc();
+
 int main(int argc, char **argv) {
     static char command_line[1024];
     int i;
@@ -40,6 +60,12 @@ int main(int argc, char **argv) {
         }
         strlcat(command_line, argv[i], sizeof(command_line));
     }
+
+    OpusRegisterOriginalDialogCallbacks(WListFontName, WListFontSize,
+                                        WListStyles, Look1WListEntbl,
+                                        OpusX64FtcFromFontName,
+                                        OpusX64HpsFromFontSize,
+                                        OpusX64FontNameFromFtc);
 
     return OpusOriginalWinMain((HINSTANCE)1, NULL, command_line, 1 /*SW_SHOWNORMAL*/);
 }

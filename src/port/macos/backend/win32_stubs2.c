@@ -11,6 +11,7 @@
 #include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 
@@ -293,7 +294,37 @@ STUB0(IsClipboardFormatAvailable)
 STUB0(IsIconic)
 STUB0(OpenClipboard)
 STUB0(OpenIcon)
-STUB0(OpusX64TraceRibbon)
+/* Wide-char window text: STRONG so they override the zero stubs in
+ * win32_stubs.c.  The SDM runtime's ValGetTmc reads the ribbon combo text
+ * through the W APIs to convert it to a property value; zero stubs made
+ * every un-touched ribbon combo read back as value 0 (e.g. committing a
+ * Font pick also applied hps 0). */
+int GetWindowTextLengthW(HWND hwnd) { return GetWindowTextLengthA(hwnd); }
+int GetWindowTextW(HWND hwnd, LPWSTR out, int max) {
+    char buf[512];
+    int n, i;
+    if (out == NULL || max <= 0) {
+        return 0;
+    }
+    n = GetWindowTextA(hwnd, buf, max < (int)sizeof(buf) ? max : (int)sizeof(buf));
+    for (i = 0; i < n && i < max - 1; ++i) {
+        out[i] = (wchar_t)(unsigned char)buf[i];
+    }
+    out[i] = 0;
+    return i;
+}
+
+/* Ribbon/SDM diagnostic trace: stderr when WB_TRACE_RIBBON is set. */
+WEAK intptr_t OpusX64TraceRibbon(const char *stage, int message, int tmc,
+                                 int a, int b, long cp_first, long cp_lim,
+                                 int ins) {
+    if (getenv("WB_TRACE_RIBBON") != NULL) {
+        fprintf(stderr, "[ribbon] %s msg=%d tmc=%d a=%d b=%d sel=%ld,%ld ins=%d\n",
+                stage != NULL ? stage : "", message, tmc, a, b, cp_first,
+                cp_lim, ins);
+    }
+    return 0;
+}
 STUB0(PlayMetaFileRecord)
 STUB0(RtlCaptureStackBackTrace)
 STUB0(ScrollDC)

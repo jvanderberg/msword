@@ -10,6 +10,7 @@
  * control implementation.  List storage exists so CB_/LB_ getters round-trip.
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,6 +29,8 @@ typedef struct WBCtl {
     int sel;     /* combo/list current selection (CB_ERR when none) */
     int count, cap;
     WBCtlItem *items;
+    WBWindow *drop;        /* COMBOBOX: open dropdown popup listbox */
+    WBWindow *owner_combo; /* LISTBOX: combo that owns this dropdown popup */
 } WBCtl;
 
 static WBCtl *g_ctl_list;
@@ -440,6 +443,110 @@ static void CtlSetSelText(WBWindow *w, WBCtl *c) {
     }
 }
 
+#define WB_DROP_LINE_H 16
+#define WB_DROP_MAX_VIS 12
+
+/* Close an open dropdown.  Destroys the popup and repaints whatever it
+ * covered (this backend has no z-clipping, so re-invalidate every window
+ * the popup rect overlapped). */
+static void CtlComboCloseDrop(WBWindow *combo, WBCtl *c) {
+    WBWindow *pop = c->drop;
+    RECT dead;
+    WBWindow *t;
+    (void)combo;
+    if (pop == NULL) {
+        return;
+    }
+    c->drop = NULL;
+    dead = pop->rect;
+    ReleaseCapture();
+    DestroyWindow(WBHandleEncode(pop));
+    for (t = g_wb.windows; t != NULL; t = t->next) {
+        RECT hit;
+        if (!t->destroyed && WBWindowVisible(t) &&
+            WBRectIntersect(&hit, &t->rect, &dead)) {
+            InvalidateRect(WBHandleEncode(t), NULL, TRUE);
+        }
+    }
+}
+
+/* Open the dropdown: notify the parent (Word fills the Font list on
+ * CBN_DROPDOWN), then float a WS_POPUP LISTBOX just below the combo's
+ * closed field, mirror the items into it, and capture the mouse so a
+ * click outside closes it. */
+static void CtlComboOpenDrop(HWND hwnd, WBWindow *w, WBCtl *c) {
+    HWND pop;
+    WBWindow *popw;
+    WBCtl *pc;
+    int i, vis, width, height, top;
+    if (c->drop != NULL) {
+        return;
+    }
+    if (w->parent != NULL) {
+        HWND hparent = WBHandleEncode(w->parent);
+        /* Real combos send CBN_SETFOCUS on click, which lets the SDM
+         * runtime run the engine's set-focus callbacks BEFORE the pick;
+         * running them later (inside CBN_SELCHANGE) resets the combo's
+         * selection before the runtime reads it. */
+        SendMessageA(hparent, WM_COMMAND, MAKEWPARAM(w->id, CBN_SETFOCUS),
+                     (LPARAM)(LONG_PTR)hwnd);
+        SendMessageA(hparent, WM_COMMAND, MAKEWPARAM(w->id, CBN_DROPDOWN),
+                     (LPARAM)(LONG_PTR)hwnd);
+    }
+    vis = c->count > 0 ? c->count : 1;
+    if (vis > WB_DROP_MAX_VIS) {
+        vis = WB_DROP_MAX_VIS;
+    }
+    width = (int)(w->rect.right - w->rect.left);
+    height = vis * WB_DROP_LINE_H + 4;
+    top = (int)w->rect.top + 21; /* just below the closed field (20px + edge) */
+    pop = CreateWindowExA(0, "LISTBOX", "", WS_POPUP | WS_VISIBLE,
+                          (int)w->rect.left, top, width, height, hwnd, NULL,
+                          NULL, NULL);
+    popw = WBWindowFromHandle(pop);
+    if (popw == NULL) {
+        return;
+    }
+    pc = CtlGet(popw, 1);
+    if (pc == NULL) {
+        DestroyWindow(pop);
+        return;
+    }
+    pc->owner_combo = w;
+    for (i = 0; i < c->count; i++) {
+        SendMessageA(pop, LB_ADDSTRING, 0, (LPARAM)c->items[i].text);
+    }
+    SendMessageA(pop, LB_SETCURSEL, (WPARAM)c->sel, 0);
+    c->drop = popw;
+    SetCapture(pop);
+}
+
+/* Dropdown item picked: update the combo, close the popup, tell the app.
+ * The SDM runtime applies the choice on CBN_SELCHANGE and commits it on
+ * CBN_SELENDOK (see opus_sdm_runtime handle_dialog_command). */
+static void CtlComboPick(WBWindow *combo, int idx) {
+    WBCtl *c = CtlGet(combo, 0);
+    HWND hcombo = WBHandleEncode(combo);
+    if (c == NULL) {
+        return;
+    }
+    if (idx >= 0 && idx < c->count) {
+        c->sel = idx;
+        CtlSetSelText(combo, c);
+        InvalidateRect(hcombo, NULL, TRUE);
+    }
+    CtlComboCloseDrop(combo, c);
+    if (idx >= 0 && combo->parent != NULL) {
+        HWND hparent = WBHandleEncode(combo->parent);
+        SendMessageA(hparent, WM_COMMAND,
+                     MAKEWPARAM(combo->id, CBN_SELCHANGE),
+                     (LPARAM)(LONG_PTR)hcombo);
+        SendMessageA(hparent, WM_COMMAND,
+                     MAKEWPARAM(combo->id, CBN_SELENDOK),
+                     (LPARAM)(LONG_PTR)hcombo);
+    }
+}
+
 static LRESULT CALLBACK WBComboProc(HWND hwnd, UINT msg, WPARAM wp,
                                     LPARAM lp) {
     WBWindow *w = WBWindowFromHandle(hwnd);
@@ -554,12 +661,33 @@ static LRESULT CALLBACK WBComboProc(HWND hwnd, UINT msg, WPARAM wp,
         }
         return idx >= 0 ? idx : -1;
     }
-    case CB_SHOWDROPDOWN: /* no dropdown UI yet */
+    case CB_SHOWDROPDOWN:
+        if (wp) {
+            CtlComboOpenDrop(hwnd, w, c);
+        } else {
+            CtlComboCloseDrop(w, c);
+        }
+        return TRUE;
+    case WM_LBUTTONDOWN:
+        if (c->drop != NULL) {
+            CtlComboCloseDrop(w, c);
+        } else {
+            CtlComboOpenDrop(hwnd, w, c);
+        }
+        return 0;
     case CB_SETEDITSEL:
         return TRUE;
     case CB_GETEDITSEL:
         return 0;
     case WM_DESTROY:
+        CtlComboCloseDrop(w, c);
+        if (c->owner_combo != NULL) {
+            /* popup dying: unhook from its owner combo */
+            WBCtl *oc = CtlGet(c->owner_combo, 0);
+            if (oc != NULL && oc->drop == w) {
+                oc->drop = NULL;
+            }
+        }
         CtlDestroy(w);
         return 0;
     default:
@@ -602,6 +730,35 @@ static LRESULT CALLBACK WBListProc(HWND hwnd, UINT msg, WPARAM wp,
     if (msg == WM_LBUTTONDOWN) {
         WBWindow *w = WBWindowFromHandle(hwnd);
         WBCtl *c = w != NULL ? CtlGet(w, 1) : NULL;
+        if (w != NULL && c != NULL && c->owner_combo != NULL) {
+            /* dropdown popup: mouse is captured, so coords may be outside */
+            int mx = (int)(short)LOWORD(lp);
+            int my = (int)(short)HIWORD(lp);
+            int ww = (int)(w->rect.right - w->rect.left);
+            int wh = (int)(w->rect.bottom - w->rect.top);
+            if (mx < 0 || my < 0 || mx >= ww || my >= wh) {
+                /* Click outside: close without selecting, and send
+                 * CBN_KILLFOCUS so the SDM runtime terminates the combo
+                 * session it opened on CBN_SETFOCUS (otherwise the engine
+                 * keeps routing keystrokes to the dialog). */
+                WBWindow *combo = c->owner_combo;
+                WBCtl *oc = CtlGet(combo, 0);
+                if (oc != NULL) {
+                    CtlComboCloseDrop(combo, oc);
+                }
+                if (combo->parent != NULL) {
+                    SendMessageA(WBHandleEncode(combo->parent), WM_COMMAND,
+                                 MAKEWPARAM(combo->id, CBN_KILLFOCUS),
+                                 (LPARAM)(LONG_PTR)WBHandleEncode(combo));
+                }
+            } else {
+                int idx = (my - 2) / WB_DROP_LINE_H;
+                if (idx >= 0 && idx < c->count) {
+                    CtlComboPick(c->owner_combo, idx);
+                }
+            }
+            return 0;
+        }
         if (w != NULL && c != NULL) {
             int idx = ((int)(short)HIWORD(lp) - 2) / 16;
             if (idx >= 0 && idx < c->count && idx != c->sel) {
