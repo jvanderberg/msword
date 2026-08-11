@@ -15,6 +15,22 @@
 
 int WBQueueEmpty(void) { return g_wb.q_head == g_wb.q_tail; }
 
+/* Drop every queued message addressed to hwnd (called by DestroyWindow). */
+void WBQueuePurgeWindow(HWND hwnd) {
+    int src = g_wb.q_head;
+    int dst = g_wb.q_head;
+    while (src != g_wb.q_tail) {
+        if (g_wb.queue[src].hwnd != hwnd) {
+            if (dst != src) {
+                g_wb.queue[dst] = g_wb.queue[src];
+            }
+            dst = (dst + 1) % WB_QUEUE_MAX;
+        }
+        src = (src + 1) % WB_QUEUE_MAX;
+    }
+    g_wb.q_tail = dst;
+}
+
 int WBPostMessage(WBWindow *w, UINT msg, WPARAM wp, LPARAM lp) {
     int next = (g_wb.q_tail + 1) % WB_QUEUE_MAX;
     MSG *m;
@@ -400,8 +416,31 @@ BOOL GetMessage(MSG *msg, HWND hwnd, UINT first, UINT last) {
     return GetMessageA(msg, hwnd, first, last);
 }
 
+/* Minimal dialog-manager keyboard semantics for the SDM modal loop:
+ * Enter fires the default (OK, id 1) command; Escape fires Cancel (id 2).
+ * IDs 1/2 match both Windows IDOK/IDCANCEL and SDM's tmcOk/tmcCancel.
+ * Everything else falls through to normal dispatch. */
 BOOL IsDialogMessageA(HWND dlg, MSG *msg) {
-    (void)dlg;
-    (void)msg;
+    if (dlg == NULL || msg == NULL) {
+        return FALSE;
+    }
+    if (msg->hwnd != dlg && !IsChild(dlg, msg->hwnd)) {
+        return FALSE;
+    }
+    if (msg->message == WM_KEYDOWN) {
+        if (msg->wParam == VK_RETURN) {
+            SendMessageA(dlg, WM_COMMAND, 1 /* IDOK */, 0);
+            return TRUE;
+        }
+        if (msg->wParam == VK_ESCAPE) {
+            SendMessageA(dlg, WM_COMMAND, 2 /* IDCANCEL */, 0);
+            return TRUE;
+        }
+    }
+    /* Swallow the paired WM_CHAR for keys we handled above. */
+    if (msg->message == WM_CHAR &&
+        (msg->wParam == '\r' || msg->wParam == 0x1B)) {
+        return TRUE;
+    }
     return FALSE;
 }

@@ -177,6 +177,7 @@ void WBRebaseWindowDCs(WBWindow *w, int dx, int dy);
 /* Message queue */
 int WBPostMessage(WBWindow *w, UINT msg, WPARAM wp, LPARAM lp);
 int WBQueueEmpty(void);
+void WBQueuePurgeWindow(HWND hwnd);
 
 /* Pump one iteration of SDL + driver + timers; present if needed.
  * block!=0 waits a few ms when nothing happened. */

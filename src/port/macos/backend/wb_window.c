@@ -360,17 +360,43 @@ BOOL DestroyWindow(HWND hwnd) {
             g_wb.timers[i].active = 0;
         }
     }
+    /* USER semantics: posted messages for a destroyed window are discarded.
+     * Without this they sit in the ring forever and the queue never drains
+     * (breaks the driver's wait_idle). */
+    WBQueuePurgeWindow(hwnd);
     /* Keep the record allocated (handles may still float around) but mark
      * destroyed and unlink from the z-order list. */
-    w->destroyed = 1;
-    w->visible = 0;
     {
-        WBWindow **pp;
-        for (pp = &g_wb.windows; *pp != NULL; pp = &(*pp)->next) {
-            if (*pp == w) {
-                *pp = w->next;
-                break;
+        RECT gone = w->rect;
+        int was_visible = w->visible;
+        w->destroyed = 1;
+        w->visible = 0;
+        {
+            WBWindow **pp;
+            for (pp = &g_wb.windows; *pp != NULL; pp = &(*pp)->next) {
+                if (*pp == w) {
+                    *pp = w->next;
+                    break;
+                }
             }
+        }
+        /* USER invalidates whatever the vanished window uncovered.  This
+         * backend has no real z-buffer, so repaint every remaining visible
+         * window overlapping the freed rect (dialogs, editor, chrome). */
+        if (was_visible) {
+            WBWindow *c;
+            for (c = g_wb.windows; c != NULL; c = c->next) {
+                RECT hit;
+                if (c->destroyed || !WBWindowVisible(c)) {
+                    continue;
+                }
+                if (WBRectIntersect(&hit, &c->rect, &gone)) {
+                    c->dirty = 1;
+                    c->dirty_rect = c->rect;
+                    c->erase_pending = 1;
+                }
+            }
+            g_wb.present_dirty = 1;
         }
     }
     return TRUE;

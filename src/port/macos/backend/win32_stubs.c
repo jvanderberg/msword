@@ -54,13 +54,32 @@ WEAK void SetLastError(DWORD code) { stub_last_error = code; }
 /* ---- path helper: strip a leading "C:" (any drive letter) -------------- */
 
 static const char *stub_path(const char *path) {
-    if (path != NULL && ((path[0] >= 'A' && path[0] <= 'Z') ||
-                         (path[0] >= 'a' && path[0] <= 'z')) &&
+    static char buf[1040];
+    size_t i;
+    int has_backslash = 0;
+    if (path == NULL) {
+        return path;
+    }
+    if (((path[0] >= 'A' && path[0] <= 'Z') ||
+         (path[0] >= 'a' && path[0] <= 'z')) &&
         path[1] == ':') {
         path += 2;
-        if (path[0] == '\0') path = "/";
+        if (path[0] == '\0') return "/";
     }
-    return path;
+    /* Windows paths use '\' separators; POSIX open() needs '/'. Normalize
+     * into a static buffer only when a backslash is present so simple
+     * already-POSIX paths are returned unchanged. */
+    for (i = 0; path[i] != '\0'; ++i) {
+        if (path[i] == '\\') { has_backslash = 1; break; }
+    }
+    if (!has_backslash) {
+        return path;
+    }
+    for (i = 0; path[i] != '\0' && i < sizeof(buf) - 1; ++i) {
+        buf[i] = (path[i] == '\\') ? '/' : path[i];
+    }
+    buf[i] = '\0';
+    return buf;
 }
 
 /* ---- global / heap memory: real, size tracked in a small header -------- */
