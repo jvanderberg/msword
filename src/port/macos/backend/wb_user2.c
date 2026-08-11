@@ -20,6 +20,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "wb_internal.h"
@@ -274,6 +275,9 @@ BOOL ScrollWindow(HWND hwnd, int dx, int dy, const RECT *scroll,
 
 #define WB_CLIP_MAX 8
 
+BOOL IsClipboardFormatAvailable(UINT format);
+HANDLE GetClipboardData(UINT format);
+
 typedef struct WBClipEntry {
     UINT format;
     HGLOBAL data;
@@ -282,23 +286,11 @@ typedef struct WBClipEntry {
 static WBClipEntry g_clip[WB_CLIP_MAX];
 static int g_clip_count;
 static int g_clip_open;
-static void *g_clip_owner; /* raw HWND value passed to OpenClipboard */
+static void *g_clip_opener; /* HWND that has the clipboard open right now */
+static void *g_clip_owner;  /* HWND that called EmptyClipboard (Win owner) */
+static char *g_clip_sdl_pushed; /* last text we exported to the SDL pasteboard */
 
-BOOL OpenClipboard(HWND hwnd) {
-    if (g_clip_open) {
-        return FALSE;
-    }
-    g_clip_open = 1;
-    g_clip_owner = (void *)hwnd;
-    return TRUE;
-}
-
-BOOL CloseClipboard(void) {
-    g_clip_open = 0;
-    return TRUE;
-}
-
-BOOL EmptyClipboard(void) {
+static void WBClipDropAll(void) {
     int i;
     for (i = 0; i < g_clip_count; ++i) {
         if (g_clip[i].data != NULL) {
@@ -306,6 +298,100 @@ BOOL EmptyClipboard(void) {
         }
     }
     g_clip_count = 0;
+}
+
+/* If another app changed the macOS pasteboard since we last exported to it,
+ * surrender ownership and expose the external text as CF_TEXT. */
+/* The SDL clipboard needs a live video device; in headless mode (software
+ * framebuffer only, no SDL window) SDL_*ClipboardText faults. */
+static int WBClipCanBridgeSDL(void) {
+    return !g_wb.headless && g_wb.window != NULL;
+}
+
+static void WBClipImportExternalText(void) {
+    char *text = NULL;
+    if (!WBClipCanBridgeSDL()) {
+        return;
+    }
+    text = SDL_HasClipboardText() ? SDL_GetClipboardText() : NULL;
+    if (text == NULL || text[0] == '\0' ||
+        (g_clip_sdl_pushed != NULL && strcmp(text, g_clip_sdl_pushed) == 0)) {
+        SDL_free(text);
+        return;
+    }
+    /* External clipboard content wins: previous owner loses the clipboard. */
+    if (g_clip_owner != NULL) {
+        SendMessageA((HWND)g_clip_owner, WM_DESTROYCLIPBOARD, 0, 0);
+        g_clip_owner = NULL;
+    }
+    WBClipDropAll();
+    {
+        size_t len = strlen(text);
+        /* LF -> CRLF for Word's CF_TEXT reader; len*2+1 upper bound. */
+        HGLOBAL h = GlobalAlloc(GMEM_ZEROINIT, len * 2 + 1);
+        char *p = (char *)GlobalLock(h);
+        size_t r = 0, w = 0;
+        for (r = 0; r < len; ++r) {
+            if (text[r] == '\n' && (r == 0 || text[r - 1] != '\r')) {
+                p[w++] = '\r';
+            }
+            p[w++] = text[r];
+        }
+        p[w] = '\0';
+        GlobalUnlock(h);
+        g_clip[0].format = CF_TEXT;
+        g_clip[0].data = h;
+        g_clip_count = 1;
+    }
+    free(g_clip_sdl_pushed);
+    g_clip_sdl_pushed = strdup(text);
+    SDL_free(text);
+}
+
+BOOL OpenClipboard(HWND hwnd) {
+    if (g_clip_open) {
+        return FALSE;
+    }
+    g_clip_open = 1;
+    g_clip_opener = (void *)hwnd;
+    WBClipImportExternalText();
+    return TRUE;
+}
+
+BOOL CloseClipboard(void) {
+    if (!g_clip_open) {
+        return FALSE;
+    }
+    /* Export CF_TEXT to the macOS pasteboard when the closer's app owns the
+     * clipboard.  This forces a delayed render of CF_TEXT (cheap for text). */
+    if (WBClipCanBridgeSDL() &&
+        g_clip_owner != NULL && IsClipboardFormatAvailable(CF_TEXT)) {
+        HANDLE h = GetClipboardData(CF_TEXT);
+        const char *p = (h != NULL) ? (const char *)GlobalLock((HGLOBAL)h) : NULL;
+        if (p != NULL) {
+            SDL_SetClipboardText(p);
+            free(g_clip_sdl_pushed);
+            g_clip_sdl_pushed = strdup(p);
+            GlobalUnlock((HGLOBAL)h);
+        }
+    }
+    g_clip_open = 0;
+    g_clip_opener = NULL;
+    return TRUE;
+}
+
+BOOL EmptyClipboard(void) {
+    if (!g_clip_open) {
+        return FALSE;
+    }
+    /* Notify the owner it is losing the clipboard contents.  Windows sends
+     * this even when the owner is re-emptying its own clipboard; Word guards
+     * that case with vsab.fDontDestroyClip. */
+    if (g_clip_owner != NULL) {
+        SendMessageA((HWND)g_clip_owner, WM_DESTROYCLIPBOARD, 0, 0);
+    }
+    WBClipDropAll();
+    g_clip_owner = g_clip_opener; /* opener becomes the owner (Win semantics) */
     return TRUE;
 }
 
@@ -333,6 +419,15 @@ HANDLE GetClipboardData(UINT format) {
     int i;
     for (i = 0; i < g_clip_count; ++i) {
         if (g_clip[i].format == format) {
+            /* Delayed rendering: SetClipboardData(fmt, NULL) means "ask the
+             * owner to render on demand" via WM_RENDERFORMAT (Word's copy
+             * path always defers; raremsg.c routes this to FRenderFormat).
+             * CF_OWNERDISPLAY is only ever painted, never rendered. */
+            if (g_clip[i].data == NULL && g_clip_owner != NULL &&
+                format != CF_OWNERDISPLAY) {
+                SendMessageA((HWND)g_clip_owner, WM_RENDERFORMAT,
+                             (WPARAM)format, 0);
+            }
             return (HANDLE)g_clip[i].data;
         }
     }

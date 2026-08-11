@@ -318,6 +318,27 @@ int scaled_y(const int value) {
     return MulDiv(value, dac.dySysFontChar == 0 ? 16 : dac.dySysFontChar, 8);
 }
 
+/* Win3.x-style dialog frame drawn by the port backend: the SDL2 backend has
+ * no non-client area, so top-level SDM dialogs reserve an in-window margin
+ * (border + title bar) and offset every child control into the client
+ * area below the caption. Child dialogs (ribbon/ruler icon bars) get no
+ * frame. */
+constexpr int kDlgFrameEdge = 4;      /* border margin on all sides */
+constexpr int kDlgCaptionH = 19;      /* title bar height */
+
+bool dialog_has_frame(HWND window) {
+    return window != nullptr && IsWindow(window) &&
+           (GetWindowLongPtrA(window, GWL_STYLE) & WS_CHILD) == 0;
+}
+
+int dialog_client_dx(HWND window) {
+    return dialog_has_frame(window) ? kDlgFrameEdge : 0;
+}
+
+int dialog_client_dy(HWND window) {
+    return dialog_has_frame(window) ? kDlgFrameEdge + kDlgCaptionH : 0;
+}
+
 ATOM ensure_native_dialog_class() {
     static ATOM atom = 0;
     if (atom != 0) {
@@ -369,10 +390,10 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
         constexpr DWORD extended_style =
             WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
-        RECT window_rect{0, 0, client_width, client_height};
-        AdjustWindowRectEx(&window_rect, style, false, extended_style);
-        const int width = window_rect.right - window_rect.left;
-        const int height = window_rect.bottom - window_rect.top;
+        /* The SDL2 backend has no non-client area (AdjustWindowRectEx is a
+         * no-op); reserve the frame + caption inside the window instead. */
+        const int width = client_width + 2 * kDlgFrameEdge;
+        const int height = client_height + 2 * kDlgFrameEdge + kDlgCaptionH;
 
         RECT anchor{};
         if (owner == nullptr || !GetWindowRect(owner, &anchor)) {
@@ -455,7 +476,8 @@ HWND create_native_control(DialogState& dialog, const Tmc tmc,
     state.window = CreateWindowExA(
         0, window_class, state.text.c_str(),
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | control_style,
-        scaled_x(rectangle.x), scaled_y(rectangle.y),
+        scaled_x(rectangle.x) + dialog_client_dx(dialog.window),
+        scaled_y(rectangle.y) + dialog_client_dy(dialog.window),
         (std::max)(1, scaled_x(rectangle.dx)),
         (std::max)(1, scaled_y(rectangle.dy)), dialog.window,
         reinterpret_cast<HMENU>(static_cast<std::uintptr_t>(tmc)),
@@ -476,7 +498,8 @@ void create_static_text(DialogState& dialog, const char* caption,
     const HWND window = CreateWindowExA(
         0, "STATIC", caption,
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_LEFT,
-        scaled_x(rectangle.x), scaled_y(rectangle.y),
+        scaled_x(rectangle.x) + dialog_client_dx(dialog.window),
+        scaled_y(rectangle.y) + dialog_client_dy(dialog.window),
         (std::max)(1, scaled_x(rectangle.dx)),
         (std::max)(1, scaled_y(rectangle.dy)), dialog.window, nullptr,
         GetModuleHandleW(nullptr), nullptr);
@@ -496,7 +519,8 @@ void create_untracked_control(DialogState& dialog, const char* window_class,
     const HWND window = CreateWindowExA(
         0, window_class, caption,
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | control_style,
-        scaled_x(rectangle.x), scaled_y(rectangle.y),
+        scaled_x(rectangle.x) + dialog_client_dx(dialog.window),
+        scaled_y(rectangle.y) + dialog_client_dy(dialog.window),
         (std::max)(1, scaled_x(rectangle.dx)),
         (std::max)(1, scaled_y(rectangle.dy)), dialog.window, nullptr,
         GetModuleHandleW(nullptr), nullptr);
@@ -863,7 +887,9 @@ void materialize_open_template(DialogState& dialog) {
     create_static_text(dialog, "&Directories:", {71, 38, 50, 9});
     dialog.directory_label = CreateWindowExA(
         0, "STATIC", "", WS_CHILD | WS_VISIBLE | SS_LEFT,
-        scaled_x(70), scaled_y(24), scaled_x(78), scaled_y(8),
+        scaled_x(70) + dialog_client_dx(dialog.window),
+        scaled_y(24) + dialog_client_dy(dialog.window),
+        scaled_x(78), scaled_y(8),
         dialog.window, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (dialog.directory_label != nullptr) {
         SendMessageA(dialog.directory_label, WM_SETFONT,
@@ -2336,6 +2362,68 @@ LRESULT CALLBACK native_dialog_window_proc(const HWND window,
     const Hdlg handle = static_cast<Hdlg>(reinterpret_cast<std::uintptr_t>(
         reinterpret_cast<void*>(GetWindowLongPtrA(window, GWLP_USERDATA))));
     switch (message) {
+        case WM_ERASEBKGND:
+            if (!dialog_has_frame(window)) {
+                break; /* icon-bar child dialogs keep default behavior */
+            }
+            return 1; /* WM_PAINT covers the full window */
+        case WM_PAINT: {
+            /* Classic Win3.x dialog frame: gray panel, black outline,
+             * raised 3D edge, navy title bar with centered white caption.
+             * Only for top-level (framed) dialogs; icon-bar children keep
+             * the default paint path. */
+            if (!dialog_has_frame(window)) {
+                break;
+            }
+            PAINTSTRUCT ps{};
+            const HDC hdc = BeginPaint(window, &ps);
+            RECT r{};
+            GetClientRect(window, &r);
+            const HBRUSH face = CreateSolidBrush(RGB(192, 192, 192));
+            FillRect(hdc, &r, face);
+            DeleteObject(face);
+            if (dialog_has_frame(window)) {
+                const HBRUSH black = CreateSolidBrush(RGB(0, 0, 0));
+                const HBRUSH hilite = CreateSolidBrush(RGB(255, 255, 255));
+                const HBRUSH shadow = CreateSolidBrush(RGB(128, 128, 128));
+                const HBRUSH navy = CreateSolidBrush(RGB(0, 0, 128));
+                RECT e;
+                /* 1px black outline */
+                e = {r.left, r.top, r.right, r.top + 1}; FillRect(hdc, &e, black);
+                e = {r.left, r.bottom - 1, r.right, r.bottom}; FillRect(hdc, &e, black);
+                e = {r.left, r.top, r.left + 1, r.bottom}; FillRect(hdc, &e, black);
+                e = {r.right - 1, r.top, r.right, r.bottom}; FillRect(hdc, &e, black);
+                /* raised edge inside the outline */
+                e = {r.left + 1, r.top + 1, r.right - 1, r.top + 2}; FillRect(hdc, &e, hilite);
+                e = {r.left + 1, r.top + 1, r.left + 2, r.bottom - 1}; FillRect(hdc, &e, hilite);
+                e = {r.left + 1, r.bottom - 2, r.right - 1, r.bottom - 1}; FillRect(hdc, &e, shadow);
+                e = {r.right - 2, r.top + 1, r.right - 1, r.bottom - 1}; FillRect(hdc, &e, shadow);
+                /* title bar */
+                RECT cap{r.left + 2, r.top + 2, r.right - 2,
+                         r.top + 2 + kDlgCaptionH};
+                FillRect(hdc, &cap, navy);
+                char caption[128] = {};
+                GetWindowTextA(window, caption,
+                               static_cast<int>(sizeof(caption)));
+                if (caption[0] != '\0') {
+                    SIZE sz{};
+                    GetTextExtentPoint32A(hdc, caption,
+                                          static_cast<int>(strlen(caption)),
+                                          &sz);
+                    SetBkMode(hdc, TRANSPARENT);
+                    SetTextColor(hdc, RGB(255, 255, 255));
+                    TextOutA(hdc, (cap.left + cap.right - sz.cx) / 2,
+                             (cap.top + cap.bottom - sz.cy) / 2, caption,
+                             static_cast<int>(strlen(caption)));
+                }
+                DeleteObject(black);
+                DeleteObject(hilite);
+                DeleteObject(shadow);
+                DeleteObject(navy);
+            }
+            EndPaint(window, &ps);
+            return 0;
+        }
         case WM_COMMAND:
             handle_dialog_command(handle, w_param, l_param);
             return 0;
@@ -2356,8 +2444,9 @@ LRESULT CALLBACK native_dialog_window_proc(const HWND window,
             }
             return 0;
         default:
-            return DefWindowProcA(window, message, w_param, l_param);
+            break;
     }
+    return DefWindowProcA(window, message, w_param, l_param);
 }
 
 }  // namespace

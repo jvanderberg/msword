@@ -502,7 +502,13 @@ BOOL SetWindowPos(HWND hwnd, HWND after, int x, int y, int w, int h,
         w = (int)(r.right - r.left);
         h = (int)(r.bottom - r.top);
     }
-    MoveWindow(hwnd, x, y, w, h, (flags & SWP_NOREDRAW) == 0);
+    if ((flags & (SWP_NOSIZE | SWP_NOMOVE)) != (SWP_NOSIZE | SWP_NOMOVE)) {
+        /* Real USER only sends WM_SIZE/WM_MOVE when geometry changes; a
+         * z-order-only call (SWP_NOSIZE|SWP_NOMOVE) must not re-enter the
+         * wndproc — HwndCreateIconBar calls this mid-construction before
+         * the ruler's RSD window-long exists (PositionMarkWindow crash). */
+        MoveWindow(hwnd, x, y, w, h, (flags & SWP_NOREDRAW) == 0);
+    }
     if (flags & SWP_SHOWWINDOW) {
         ShowWindow(hwnd, SW_SHOW);
     }
@@ -865,14 +871,45 @@ HDC GetDC(HWND hwnd) {
     return (HDC)WBCreateScreenDC(WBWindowFromHandle(hwnd));
 }
 
+/* This backend has no sibling z-clipping: any window's screen drawing can
+ * overdraw a popup (SDM dialog) floating above it.  After a window finishes
+ * drawing, re-invalidate every visible WS_POPUP window it overlaps (unless
+ * the painter is the popup itself or one of its descendants), so the popup
+ * repaints on top.  Terminates: popup repaints don't re-trigger. */
+static void WBShieldPopups(WBWindow *painter) {
+    WBWindow *t;
+    if (painter == NULL) {
+        return;
+    }
+    for (t = g_wb.windows; t != NULL; t = t->next) {
+        RECT hit;
+        WBWindow *a;
+        if (t == painter || t->destroyed || !WBWindowVisible(t) ||
+            (t->style & WS_POPUP) == 0) {
+            continue;
+        }
+        /* painter inside the popup? then it IS the popup repainting */
+        for (a = painter; a != NULL && a != t; a = a->parent) {
+        }
+        if (a == t) {
+            continue;
+        }
+        if (WBRectIntersect(&hit, &t->rect, &painter->rect)) {
+            InvalidateRect(WBH(t), NULL, TRUE);
+        }
+    }
+}
+
 int ReleaseDC(HWND hwnd, HDC hdc) {
     WBDC *dc = WBDCFromHandle(hdc);
+    WBWindow *painter = dc != NULL ? dc->hwnd : NULL;
     (void)hwnd;
     if (dc == NULL || !dc->is_screen) {
         return 0;
     }
     g_wb.present_dirty = 1;
     WBDestroyDC(dc);
+    WBShieldPopups(painter);
     return 1;
 }
 

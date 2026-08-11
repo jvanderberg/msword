@@ -51,12 +51,70 @@ static _Thread_local DWORD stub_last_error;
 WEAK DWORD GetLastError(void) { return stub_last_error; }
 WEAK void SetLastError(DWORD code) { stub_last_error = code; }
 
-/* ---- path helper: strip a leading "C:" (any drive letter) -------------- */
+/* ---- virtual DOS drive: C:\ maps to the executable's directory --------- */
+/*
+ * The Opus engine canonicalizes every filename to DOS form ("X:\PATH\",
+ * uppercase, backslashes) and its normalizer rejects path components that
+ * begin with '.', so raw POSIX paths (e.g. anything under ~/.paseo) can
+ * never round-trip through the engine.  Instead the port boundary speaks
+ * DOS: GetModuleFileNameA / CchCurSzPathNat hand the engine "C:\..." paths
+ * rooted at the executable's directory, and stub_path() translates them
+ * back to POSIX at every open/stat/chdir boundary.
+ */
+
+const char *WBDosRootDir(void) {
+    static char root[PATH_MAX];
+    if (root[0] == '\0') {
+        char exe[PATH_MAX];
+        uint32_t exe_size = sizeof(exe);
+        const char *env = getenv("WB_DOS_ROOT");
+        if (env != NULL && env[0] != '\0') {
+            strlcpy(root, env, sizeof(root));
+        } else if (_NSGetExecutablePath(exe, &exe_size) == 0) {
+            char resolved[PATH_MAX];
+            if (realpath(exe, resolved) == NULL) strlcpy(resolved, exe, sizeof(resolved));
+            char *slash = strrchr(resolved, '/');
+            if (slash != NULL && slash != resolved) *slash = '\0';
+            strlcpy(root, resolved, sizeof(root));
+        } else {
+            strlcpy(root, "/tmp", sizeof(root));
+        }
+        /* no trailing slash */
+        size_t len = strlen(root);
+        while (len > 1 && root[len - 1] == '/') root[--len] = '\0';
+    }
+    return root;
+}
+
+/* Convert a POSIX path into engine-facing DOS form ("C:\REL"). Paths not
+ * under the root map to "C:\" (the engine only needs *some* valid dir). */
+DWORD WBDosPathFromPosix(const char *posix, char *out, DWORD size) {
+    const char *root = WBDosRootDir();
+    size_t rlen = strlen(root);
+    const char *rel = "";
+    if (posix != NULL && strncmp(posix, root, rlen) == 0 &&
+        (posix[rlen] == '/' || posix[rlen] == '\0')) {
+        rel = posix + rlen;
+        if (*rel == '/') rel++;
+    }
+    size_t need = 3 + strlen(rel);
+    if (out == NULL || size <= need) return (DWORD)(need + 1);
+    memcpy(out, "C:\\", 3);
+    size_t o = 3;
+    for (const char *p = rel; *p != '\0'; ++p) {
+        out[o++] = (*p == '/') ? '\\' : *p;
+    }
+    out[o] = '\0';
+    return (DWORD)o;
+}
 
 static const char *stub_path(const char *path) {
-    static char buf[1040];
-    size_t i;
-    int has_backslash = 0;
+    /* Rotating buffers: rename/CopyFile call stub_path twice per call. */
+    static char bufs[4][1040];
+    static unsigned next_buf;
+    char *buf;
+    size_t i, o = 0;
+    int has_backslash = 0, has_drive = 0;
     if (path == NULL) {
         return path;
     }
@@ -64,21 +122,29 @@ static const char *stub_path(const char *path) {
          (path[0] >= 'a' && path[0] <= 'z')) &&
         path[1] == ':') {
         path += 2;
-        if (path[0] == '\0') return "/";
+        has_drive = 1;
+        if (path[0] == '\0') return WBDosRootDir();
     }
-    /* Windows paths use '\' separators; POSIX open() needs '/'. Normalize
-     * into a static buffer only when a backslash is present so simple
-     * already-POSIX paths are returned unchanged. */
     for (i = 0; path[i] != '\0'; ++i) {
         if (path[i] == '\\') { has_backslash = 1; break; }
     }
-    if (!has_backslash) {
+    if (!has_backslash && !has_drive) {
         return path;
     }
-    for (i = 0; path[i] != '\0' && i < sizeof(buf) - 1; ++i) {
-        buf[i] = (path[i] == '\\') ? '/' : path[i];
+    buf = bufs[next_buf++ & 3u];
+    if (has_drive) {
+        /* "C:\FOO" → "<root>/FOO"; drive-relative "C:FOO" → "<root>/FOO" */
+        const char *root = WBDosRootDir();
+        size_t rlen = strlen(root);
+        if (rlen > sizeof(bufs[0]) - 2) rlen = sizeof(bufs[0]) - 2;
+        memcpy(buf, root, rlen);
+        o = rlen;
+        if (path[0] != '\\' && path[0] != '/') buf[o++] = '/';
     }
-    buf[i] = '\0';
+    for (i = 0; path[i] != '\0' && o < sizeof(bufs[0]) - 1; ++i) {
+        buf[o++] = (path[i] == '\\') ? '/' : path[i];
+    }
+    buf[o] = '\0';
     return buf;
 }
 
@@ -482,10 +548,8 @@ WEAK DWORD GetFullPathNameA(LPCSTR name, DWORD size, LPSTR out,
 WEAK DWORD GetCurrentDirectoryA(DWORD size, LPSTR out) {
     char cwd[PATH_MAX];
     if (getcwd(cwd, sizeof(cwd)) == NULL) return 0;
-    DWORD needed = (DWORD)strlen(cwd);
-    if (out == NULL || size <= needed) return needed + 1;
-    memcpy(out, cwd, needed + 1);
-    return needed;
+    /* Engine-facing DOS form on the virtual C: drive. */
+    return WBDosPathFromPosix(cwd, out, size);
 }
 
 WEAK BOOL SetCurrentDirectoryA(LPCSTR path) {
@@ -1071,10 +1135,16 @@ WEAK BOOL FreeLibrary(HMODULE module) {
 
 WEAK DWORD GetModuleFileNameA(HMODULE module, LPSTR out, DWORD size) {
     (void)module;
-    char path[PATH_MAX];
-    uint32_t path_size = sizeof(path);
+    /* Engine-facing DOS form: the exe lives at the root of virtual drive
+     * C:\ (see WBDosRootDir).  CchGetProgramDir (FILE2.C) strips at the
+     * last separator, yielding program dir "C:\". */
+    char exe[PATH_MAX], path[PATH_MAX + 4];
+    uint32_t exe_size = sizeof(exe);
     if (out == NULL || size == 0) return 0;
-    if (_NSGetExecutablePath(path, &path_size) != 0) return 0;
+    if (_NSGetExecutablePath(exe, &exe_size) != 0) return 0;
+    const char *base = strrchr(exe, '/');
+    base = (base != NULL) ? base + 1 : exe;
+    snprintf(path, sizeof(path), "C:\\%s", base);
     size_t len = strlen(path);
     if (len >= size) len = size - 1;
     memcpy(out, path, len);

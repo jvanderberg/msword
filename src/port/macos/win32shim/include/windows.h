@@ -305,6 +305,11 @@ HMODULE GetModuleHandleA(LPCSTR name);
 DWORD GetModuleFileNameA(HMODULE module, LPSTR out, DWORD size);
 #define GetModuleFileName GetModuleFileNameA
 
+/* Port extension (win32_stubs.c): virtual DOS drive C:\ rooted at the
+ * executable's directory. */
+const char *WBDosRootDir(void);
+DWORD WBDosPathFromPosix(const char *posix, char *out, DWORD size);
+
 DWORD GetTempPathA(DWORD size, LPSTR out);
 UINT GetTempFileNameA(LPCSTR dir, LPCSTR prefix, UINT unique, LPSTR out);
 

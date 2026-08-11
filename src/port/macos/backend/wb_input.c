@@ -84,6 +84,23 @@ SHORT GetKeyState(int vk) {
 
 SHORT GetAsyncKeyState(int vk) { return GetKeyState(vk); }
 
+/* Called by PeekMessageA when a key message is removed from the queue. */
+void WBKeyStateDequeue(UINT message, WPARAM vk) {
+    int down = (message == WM_KEYDOWN || message == WM_SYSKEYDOWN);
+    if (vk > 255) {
+        return;
+    }
+    if (down) {
+        BYTE toggle = (BYTE)(g_key_state[vk] & 1);
+        if ((g_key_state[vk] & 0x80) == 0) {
+            toggle ^= 1; /* toggle bit flips on each fresh press */
+        }
+        g_key_state[vk] = (BYTE)(0x80 | toggle);
+    } else {
+        g_key_state[vk] &= 1; /* keep toggle bit */
+    }
+}
+
 static WBWindow *WBKeyTarget(void) {
     if (g_wb.focus != NULL && !g_wb.focus->destroyed) {
         return g_wb.focus;
@@ -164,10 +181,9 @@ static void WBPostKey(int vk, int down) {
         }
         return;
     }
-    g_key_state[vk] = down ? 0x80 : 0;
-    if (down && vk == VK_CAPITAL) {
-        g_key_state[vk] ^= 1;
-    }
+    /* Key state is queue-synchronous: it is updated by WBKeyStateDequeue
+     * when the message is removed from the queue, so GetKeyState sees the
+     * modifier state as of the message currently being processed. */
     if (target == NULL) {
         return;
     }

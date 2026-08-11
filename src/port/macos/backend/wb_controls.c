@@ -154,15 +154,30 @@ static void CtlEdge(HDC hdc, const RECT *r, int sunken) {
 static void CtlDrawText(HDC hdc, const RECT *r, const char *text, int center) {
     SIZE sz = {0, 0};
     int x, y;
+    char clean[256];
+    size_t i, o = 0;
     if (text == NULL || text[0] == '\0') {
         return;
     }
-    GetTextExtentPoint32A(hdc, text, (int)strlen(text), &sz);
+    /* Strip accelerator markers: "&File" draws as "File", "&&" as "&". */
+    for (i = 0; text[i] != '\0' && o < sizeof(clean) - 1; ++i) {
+        if (text[i] == '&' && text[i + 1] != '\0') {
+            if (text[i + 1] == '&') {
+                clean[o++] = '&';
+                ++i;
+            }
+            continue;
+        }
+        clean[o++] = text[i];
+    }
+    clean[o] = '\0';
+    if (o == 0) return;
+    GetTextExtentPoint32A(hdc, clean, (int)o, &sz);
     x = center ? (r->left + r->right - sz.cx) / 2 : r->left + 3;
     y = (r->top + r->bottom - sz.cy) / 2;
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, WB_CLR_BLACK);
-    TextOutA(hdc, x, y, text, (int)strlen(text));
+    TextOutA(hdc, x, y, clean, (int)o);
 }
 
 /* ---- STATIC -------------------------------------------------------------- */
@@ -197,21 +212,131 @@ static LRESULT CALLBACK WBStaticProc(HWND hwnd, UINT msg, WPARAM wp,
 
 /* ---- BUTTON --------------------------------------------------------------- */
 
+#define WB_BTN_TYPE(w) ((w) != NULL ? (int)((w)->style & 0xFu) : 0)
+
+static int WBBtnIsRadio(int t) {
+    return t == BS_RADIOBUTTON || t == BS_AUTORADIOBUTTON;
+}
+static int WBBtnIsCheck(int t) {
+    return t == BS_CHECKBOX || t == BS_AUTOCHECKBOX;
+}
+
+/* Win3.x radio button: 12px circle, white interior, gray outline, black
+ * dot when selected; label to the right on the dialog face. */
+static void WBBtnPaintRadio(HDC hdc, WBWindow *w, const RECT *r, int checked) {
+    int d = 12;
+    int cx = r->left + 1;
+    int cy = (r->top + r->bottom - d) / 2;
+    HBRUSH old_b;
+    HPEN pen, old_p;
+    CtlFill(hdc, r, WB_CLR_FACE);
+    pen = CreatePen(PS_SOLID, 1, WB_CLR_SHADOW);
+    old_p = (HPEN)SelectObject(hdc, pen);
+    old_b = (HBRUSH)SelectObject(hdc, GetStockObject(WHITE_BRUSH));
+    Ellipse(hdc, cx, cy, cx + d, cy + d);
+    if (checked) {
+        HBRUSH dot = CreateSolidBrush(WB_CLR_BLACK);
+        HPEN dpen = CreatePen(PS_SOLID, 1, WB_CLR_BLACK);
+        SelectObject(hdc, dot);
+        SelectObject(hdc, dpen);
+        Ellipse(hdc, cx + 4, cy + 4, cx + d - 4, cy + d - 4);
+        SelectObject(hdc, old_p);
+        DeleteObject(dpen);
+        DeleteObject(dot);
+    }
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_p);
+    DeleteObject(pen);
+    {
+        RECT tr = {r->left + d + 4, r->top, r->right, r->bottom};
+        CtlDrawText(hdc, &tr, w->text, 0);
+    }
+}
+
+/* Win3.x checkbox: 12px sunken white square, X when checked. */
+static void WBBtnPaintCheck(HDC hdc, WBWindow *w, const RECT *r, int checked) {
+    int d = 12;
+    int bx = r->left + 1;
+    int by = (r->top + r->bottom - d) / 2;
+    RECT box = {bx, by, bx + d, by + d};
+    CtlFill(hdc, r, WB_CLR_FACE);
+    CtlFill(hdc, &box, WB_CLR_HILITE);
+    CtlEdge(hdc, &box, 1 /* sunken */);
+    if (checked) {
+        int i;
+        for (i = 2; i < d - 2; i++) {
+            RECT p1 = {bx + i, by + i, bx + i + 1, by + i + 1};
+            RECT p2 = {bx + d - 1 - i, by + i, bx + d - i, by + i + 1};
+            CtlFill(hdc, &p1, WB_CLR_BLACK);
+            CtlFill(hdc, &p2, WB_CLR_BLACK);
+        }
+    }
+    {
+        RECT tr = {r->left + d + 4, r->top, r->right, r->bottom};
+        CtlDrawText(hdc, &tr, w->text, 0);
+    }
+}
+
+/* Win3.x group box: etched (shadow+hilite) rectangle whose top edge runs
+ * through the label's vertical center; label drawn over the face. */
+static void WBBtnPaintGroup(HDC hdc, WBWindow *w, const RECT *r) {
+    int top = r->top + 5;
+    CtlFill(hdc, r, WB_CLR_FACE);
+    /* etched: 1px shadow with 1px hilite below/right of it */
+    CtlHLine(hdc, r->left, r->right - 1, top, WB_CLR_SHADOW);
+    CtlHLine(hdc, r->left + 1, r->right, top + 1, WB_CLR_HILITE);
+    CtlVLine(hdc, r->left, top, r->bottom - 1, WB_CLR_SHADOW);
+    CtlVLine(hdc, r->left + 1, top + 1, r->bottom - 1, WB_CLR_HILITE);
+    CtlHLine(hdc, r->left, r->right - 1, r->bottom - 2, WB_CLR_SHADOW);
+    CtlHLine(hdc, r->left + 1, r->right, r->bottom - 1, WB_CLR_HILITE);
+    CtlVLine(hdc, r->right - 2, top, r->bottom - 1, WB_CLR_SHADOW);
+    CtlVLine(hdc, r->right - 1, top + 1, r->bottom, WB_CLR_HILITE);
+    if (w->text[0] != '\0') {
+        SIZE sz = {0, 0};
+        GetTextExtentPoint32A(hdc, w->text, (int)strlen(w->text), &sz);
+        {
+            RECT lbl = {r->left + 8, r->top, r->left + 12 + sz.cx,
+                        r->top + sz.cy + 1};
+            CtlFill(hdc, &lbl, WB_CLR_FACE); /* punch out the etch line */
+            CtlDrawText(hdc, &lbl, w->text, 0);
+        }
+    }
+}
+
 static LRESULT CALLBACK WBButtonProc(HWND hwnd, UINT msg, WPARAM wp,
                                      LPARAM lp) {
     WBWindow *w = WBWindowFromHandle(hwnd);
     WBCtl *c = w != NULL ? CtlGet(w, 1) : NULL;
+    int type = WB_BTN_TYPE(w);
     switch (msg) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
         RECT r;
-        int pressed = c != NULL && c->check != 0;
+        int checked = c != NULL && c->check != 0;
         GetClientRect(hwnd, &r);
-        CtlFill(hdc, &r, WB_CLR_FACE);
-        CtlEdge(hdc, &r, pressed);
-        if (w != NULL) {
-            CtlDrawText(hdc, &r, w->text, 1 /* centered */);
+        if (w != NULL && WBBtnIsRadio(type)) {
+            WBBtnPaintRadio(hdc, w, &r, checked);
+        } else if (w != NULL && WBBtnIsCheck(type)) {
+            WBBtnPaintCheck(hdc, w, &r, checked);
+        } else if (w != NULL && type == BS_GROUPBOX) {
+            WBBtnPaintGroup(hdc, w, &r);
+        } else {
+            /* Push button.  BS_DEFPUSHBUTTON gets the classic thick black
+             * outline with the 3D edge inset one pixel. */
+            RECT br = r;
+            CtlFill(hdc, &r, WB_CLR_FACE);
+            if (type == BS_DEFPUSHBUTTON) {
+                CtlHLine(hdc, r.left, r.right, r.top, WB_CLR_BLACK);
+                CtlHLine(hdc, r.left, r.right, r.bottom - 1, WB_CLR_BLACK);
+                CtlVLine(hdc, r.left, r.top, r.bottom, WB_CLR_BLACK);
+                CtlVLine(hdc, r.right - 1, r.top, r.bottom, WB_CLR_BLACK);
+                br.left++; br.top++; br.right--; br.bottom--;
+            }
+            CtlEdge(hdc, &br, checked);
+            if (w != NULL) {
+                CtlDrawText(hdc, &r, w->text, 1 /* centered */);
+            }
         }
         EndPaint(hwnd, &ps);
         return 0;
@@ -232,8 +357,31 @@ static LRESULT CALLBACK WBButtonProc(HWND hwnd, UINT msg, WPARAM wp,
         return rv;
     }
     case WM_LBUTTONDOWN:
-        /* Classic click semantics, minimal: notify parent on press. */
-        if (w != NULL && w->parent != NULL) {
+        /* Classic click semantics, minimal: update auto state, then notify
+         * the parent on press. */
+        if (w != NULL && type == BS_AUTORADIOBUTTON) {
+            /* Check self, uncheck every sibling auto-radio. */
+            WBWindow *sib;
+            for (sib = g_wb.windows; sib != NULL; sib = sib->next) {
+                if (sib->parent == w->parent && sib != w &&
+                    sib->cls == w->cls &&
+                    WBBtnIsRadio((int)(sib->style & 0xFu))) {
+                    WBCtl *sc = CtlGet(sib, 0);
+                    if (sc != NULL && sc->check != 0) {
+                        sc->check = 0;
+                        InvalidateRect(WBHandleEncode(sib), NULL, TRUE);
+                    }
+                }
+            }
+            if (c != NULL && c->check == 0) {
+                c->check = 1;
+                InvalidateRect(hwnd, NULL, TRUE);
+            }
+        } else if (w != NULL && type == BS_AUTOCHECKBOX && c != NULL) {
+            c->check = !c->check;
+            InvalidateRect(hwnd, NULL, TRUE);
+        }
+        if (w != NULL && w->parent != NULL && type != BS_GROUPBOX) {
             SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
                          (WPARAM)w->id, (LPARAM)(LONG_PTR)hwnd);
         }
@@ -419,6 +567,59 @@ static LRESULT CALLBACK WBComboProc(HWND hwnd, UINT msg, WPARAM wp,
     }
 }
 
+/* ---- LISTBOX (own paint; storage/messages shared with combo) ------------- */
+
+static LRESULT CALLBACK WBListProc(HWND hwnd, UINT msg, WPARAM wp,
+                                   LPARAM lp) {
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        WBWindow *w = WBWindowFromHandle(hwnd);
+        WBCtl *c = w != NULL ? CtlGet(w, 1) : NULL;
+        RECT r;
+        GetClientRect(hwnd, &r);
+        CtlFill(hdc, &r, WB_CLR_HILITE);
+        CtlEdge(hdc, &r, 1 /* sunken */);
+        if (c != NULL) {
+            int line_h = 16, i, y = r.top + 2;
+            for (i = 0; i < c->count && y + line_h <= r.bottom - 1; i++) {
+                RECT ir = {r.left + 2, y, r.right - 2, y + line_h};
+                if (i == c->sel) {
+                    CtlFill(hdc, &ir, RGB(0, 0, 128));
+                    SetBkMode(hdc, TRANSPARENT);
+                    SetTextColor(hdc, WB_CLR_HILITE);
+                    TextOutA(hdc, ir.left + 1, ir.top + 1, c->items[i].text,
+                             (int)strlen(c->items[i].text));
+                } else {
+                    CtlDrawText(hdc, &ir, c->items[i].text, 0);
+                }
+                y += line_h;
+            }
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_LBUTTONDOWN) {
+        WBWindow *w = WBWindowFromHandle(hwnd);
+        WBCtl *c = w != NULL ? CtlGet(w, 1) : NULL;
+        if (w != NULL && c != NULL) {
+            int idx = ((int)(short)HIWORD(lp) - 2) / 16;
+            if (idx >= 0 && idx < c->count && idx != c->sel) {
+                c->sel = idx;
+                CtlSetSelText(w, c);
+                InvalidateRect(hwnd, NULL, TRUE);
+                if (w->parent != NULL) {
+                    SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
+                                 MAKEWPARAM(w->id, LBN_SELCHANGE),
+                                 (LPARAM)(LONG_PTR)hwnd);
+                }
+            }
+        }
+        return 0;
+    }
+    return WBComboProc(hwnd, msg, wp, lp);
+}
+
 /* ---- registration --------------------------------------------------------- */
 
 void WBRegisterBuiltinControls(void) {
@@ -426,6 +627,6 @@ void WBRegisterBuiltinControls(void) {
     WBRegisterClass("BUTTON", 0, WBButtonProc, NULL);
     WBRegisterClass("EDIT", 0, WBEditProc, NULL);
     WBRegisterClass("COMBOBOX", 0, WBComboProc, NULL);
-    WBRegisterClass("LISTBOX", 0, WBComboProc, NULL);
+    WBRegisterClass("LISTBOX", 0, WBListProc, NULL);
     WBRegisterClass("SCROLLBAR", 0, DefWindowProcA, NULL);
 }

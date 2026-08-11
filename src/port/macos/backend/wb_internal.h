@@ -220,6 +220,10 @@ int WBMeasureText(WBDC *dc, const char *utf8, int nbytes, SIZE *out);
 
 /* Input (wb_input.c): translate SDL/driver events into posted messages. */
 void WBHandleSDLEvent(const SDL_Event *ev);
+/* Queue-synchronous key state: called when a WM_KEYDOWN/WM_KEYUP is removed
+ * from the queue so GetKeyState reflects state as of the message being
+ * processed (Word checks modifiers with GetKeyState during key dispatch). */
+void WBKeyStateDequeue(UINT message, WPARAM vk);
 void WBHandleDriverEvent(void *driver_event /* WordDriverEvent* */);
 
 /* Rect helpers (internal; the exported Win32 ones live in the stub layer

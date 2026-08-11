@@ -360,6 +360,10 @@ BOOL PeekMessageA(MSG *msg, HWND hwnd, UINT first, UINT last, UINT remove) {
         if (remove & PM_REMOVE) {
             /* Compact: shift the ring from head to idx. */
             int i = idx;
+            if (m->message == WM_KEYDOWN || m->message == WM_KEYUP ||
+                m->message == WM_SYSKEYDOWN || m->message == WM_SYSKEYUP) {
+                WBKeyStateDequeue(m->message, m->wParam);
+            }
             while (i != g_wb.q_head) {
                 int prev = (i + WB_QUEUE_MAX - 1) % WB_QUEUE_MAX;
                 g_wb.queue[i] = g_wb.queue[prev];
