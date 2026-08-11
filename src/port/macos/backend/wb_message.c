@@ -1,0 +1,381 @@
+/*
+ * Message queue, pump, dispatch, DefWindowProc, timers, and presentation
+ * for the SDL2 backend.
+ */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "wb_internal.h"
+#include "../driver/word_driver.h"
+
+/* ---- queue -------------------------------------------------------------- */
+
+int WBQueueEmpty(void) { return g_wb.q_head == g_wb.q_tail; }
+
+int WBPostMessage(WBWindow *w, UINT msg, WPARAM wp, LPARAM lp) {
+    int next = (g_wb.q_tail + 1) % WB_QUEUE_MAX;
+    MSG *m;
+    if (next == g_wb.q_head) {
+        return 0; /* full */
+    }
+    m = &g_wb.queue[g_wb.q_tail];
+    m->hwnd = (HWND)w;
+    m->message = msg;
+    m->wParam = wp;
+    m->lParam = lp;
+    m->time = SDL_GetTicks();
+    m->pt.x = 0;
+    m->pt.y = 0;
+    g_wb.q_tail = next;
+    return 1;
+}
+
+BOOL PostMessageA(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    WBEnsureInit();
+    return WBPostMessage(WBWindowFromHandle(hwnd), message, wParam, lParam)
+               ? TRUE
+               : FALSE;
+}
+
+BOOL PostMessageW(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    return PostMessageA(hwnd, message, wParam, lParam);
+}
+
+void PostQuitMessage(int exit_code) {
+    WBEnsureInit();
+    g_wb.quit_posted = 1;
+    g_wb.quit_code = exit_code;
+}
+
+/* ---- send / dispatch ---------------------------------------------------- */
+
+LRESULT SendMessageA(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    WBEnsureInit();
+    if (w == NULL || w->wndproc == NULL) {
+        return 0;
+    }
+    return w->wndproc(hwnd, message, wParam, lParam);
+}
+
+LRESULT SendMessageW(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    return SendMessageA(hwnd, message, wParam, lParam);
+}
+
+LRESULT DispatchMessageA(const MSG *msg) {
+    WBWindow *w;
+    if (msg == NULL) {
+        return 0;
+    }
+    if (msg->message == WM_TIMER && msg->lParam != 0) {
+        TIMERPROC proc = (TIMERPROC)msg->lParam;
+        proc(msg->hwnd, WM_TIMER, msg->wParam, msg->time);
+        return 0;
+    }
+    w = WBWindowFromHandle(msg->hwnd);
+    if (w == NULL || w->wndproc == NULL) {
+        return 0;
+    }
+    return w->wndproc(msg->hwnd, msg->message, msg->wParam, msg->lParam);
+}
+
+LRESULT DispatchMessage(const MSG *msg) { return DispatchMessageA(msg); }
+
+BOOL TranslateMessage(const MSG *msg) {
+    /* SDL_TEXTINPUT already delivers WM_CHAR for printable input; here we
+     * only synthesize WM_CHAR for keys SDL does not report as text. */
+    if (msg == NULL || msg->message != WM_KEYDOWN) {
+        return FALSE;
+    }
+    switch (msg->wParam) {
+    case VK_RETURN:
+        PostMessageA(msg->hwnd, WM_CHAR, '\r', msg->lParam);
+        return TRUE;
+    case VK_BACK:
+        PostMessageA(msg->hwnd, WM_CHAR, '\b', msg->lParam);
+        return TRUE;
+    case VK_TAB:
+        PostMessageA(msg->hwnd, WM_CHAR, '\t', msg->lParam);
+        return TRUE;
+    case VK_ESCAPE:
+        PostMessageA(msg->hwnd, WM_CHAR, 27, msg->lParam);
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+LRESULT CallWindowProcA(WNDPROC prev, HWND hwnd, UINT message, WPARAM wParam,
+                        LPARAM lParam) {
+    if (prev == NULL) {
+        return DefWindowProcA(hwnd, message, wParam, lParam);
+    }
+    return prev(hwnd, message, wParam, lParam);
+}
+
+LRESULT CallWindowProcW(WNDPROC prev, HWND hwnd, UINT message, WPARAM wParam,
+                        LPARAM lParam) {
+    return CallWindowProcA(prev, hwnd, message, wParam, lParam);
+}
+
+/* ---- DefWindowProc ------------------------------------------------------ */
+
+LRESULT DefWindowProcA(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    (void)wParam;
+    (void)lParam;
+    switch (message) {
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_ERASEBKGND: {
+        HBRUSH bg = (w != NULL && w->cls != NULL && w->cls->background != NULL)
+                        ? w->cls->background
+                        : (HBRUSH)GetStockObject(WHITE_BRUSH);
+        RECT client;
+        if (GetClientRect(hwnd, &client)) {
+            FillRect((HDC)wParam, &client, bg);
+        }
+        return 1;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_NCHITTEST:
+        return HTCLIENT;
+    case WM_MOUSEACTIVATE:
+        return MA_ACTIVATE;
+    case WM_SETCURSOR:
+        return 0;
+    case WM_GETTEXT:
+        if (w != NULL && lParam != 0 && wParam > 0) {
+            snprintf((char *)lParam, (size_t)wParam, "%s", w->text);
+            return (LRESULT)strlen((char *)lParam);
+        }
+        return 0;
+    case WM_GETTEXTLENGTH:
+        return w != NULL ? (LRESULT)strlen(w->text) : 0;
+    case WM_SETTEXT:
+        if (w != NULL && lParam != 0) {
+            snprintf(w->text, sizeof(w->text), "%s", (const char *)lParam);
+        }
+        return TRUE;
+    default:
+        return 0;
+    }
+}
+
+LRESULT DefWindowProcW(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    return DefWindowProcA(hwnd, message, wParam, lParam);
+}
+
+/* ---- timers ------------------------------------------------------------- */
+
+UINT_PTR SetTimer(HWND hwnd, UINT_PTR id, UINT elapse, TIMERPROC proc) {
+    int i, free_slot = -1;
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    WBEnsureInit();
+    if (elapse < 10) {
+        elapse = 10;
+    }
+    for (i = 0; i < WB_TIMER_MAX; ++i) {
+        WBTimer *t = &g_wb.timers[i];
+        if (t->active && t->hwnd == w && t->id == id) {
+            t->elapse = elapse;
+            t->proc = proc;
+            t->next_due = SDL_GetTicks() + elapse;
+            return id != 0 ? id : (UINT_PTR)(i + 1);
+        }
+        if (!t->active && free_slot < 0) {
+            free_slot = i;
+        }
+    }
+    if (free_slot < 0) {
+        return 0;
+    }
+    {
+        WBTimer *t = &g_wb.timers[free_slot];
+        t->active = 1;
+        t->hwnd = w;
+        t->id = id != 0 ? id : (UINT_PTR)(free_slot + 1);
+        t->elapse = elapse;
+        t->proc = proc;
+        t->next_due = SDL_GetTicks() + elapse;
+        return t->id;
+    }
+}
+
+BOOL KillTimer(HWND hwnd, UINT_PTR id) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    int i;
+    for (i = 0; i < WB_TIMER_MAX; ++i) {
+        WBTimer *t = &g_wb.timers[i];
+        if (t->active && t->hwnd == w && t->id == id) {
+            t->active = 0;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static void WBCheckTimers(void) {
+    Uint32 now = SDL_GetTicks();
+    int i;
+    for (i = 0; i < WB_TIMER_MAX; ++i) {
+        WBTimer *t = &g_wb.timers[i];
+        if (t->active && (Sint32)(now - t->next_due) >= 0) {
+            t->next_due = now + t->elapse;
+            WBPostMessage(t->hwnd, WM_TIMER, (WPARAM)t->id,
+                          (LPARAM)t->proc);
+        }
+    }
+}
+
+/* ---- present ------------------------------------------------------------ */
+
+void WBPresent(void) {
+    WBEnsureInit();
+    if (g_wb.window == NULL || g_wb.screen == NULL) {
+        g_wb.present_dirty = 0;
+        return;
+    }
+    {
+        SDL_Surface *ws = SDL_GetWindowSurface(g_wb.window);
+        if (ws != NULL) {
+            SDL_BlitSurface(g_wb.screen, NULL, ws, NULL);
+            /* Caret: inverted blinking rect composited into the window
+             * surface only (never into the framebuffer/screenshots). */
+            if (g_wb.caret.exists && g_wb.caret.shown &&
+                ((SDL_GetTicks() / 530) & 1) == 0) {
+                int bx = g_wb.caret.x, by = g_wb.caret.y, x, y;
+                if (g_wb.caret.hwnd != NULL) {
+                    bx += (int)g_wb.caret.hwnd->rect.left;
+                    by += (int)g_wb.caret.hwnd->rect.top;
+                }
+                SDL_LockSurface(ws);
+                for (y = by; y < by + g_wb.caret.h; ++y) {
+                    for (x = bx; x < bx + g_wb.caret.w; ++x) {
+                        if (x >= 0 && y >= 0 && x < ws->w && y < ws->h) {
+                            Uint32 *p =
+                                (Uint32 *)((Uint8 *)ws->pixels +
+                                           (size_t)y * ws->pitch) + x;
+                            *p = ~*p;
+                        }
+                    }
+                }
+                SDL_UnlockSurface(ws);
+            }
+            SDL_UpdateWindowSurface(g_wb.window);
+        }
+    }
+    g_wb.present_dirty = 0;
+}
+
+/* ---- pump --------------------------------------------------------------- */
+
+void WBPumpOnce(int block) {
+    SDL_Event ev;
+    WordDriverEvent cmd;
+    int worked = 0;
+
+    WBEnsureInit();
+
+    while (WordDriverPoll(&cmd)) {
+        WBHandleDriverEvent(&cmd);
+        worked = 1;
+    }
+    while (SDL_PollEvent(&ev)) {
+        WBHandleSDLEvent(&ev);
+        worked = 1;
+    }
+    WBCheckTimers();
+
+    if (g_wb.wait_idle_pending && WBQueueEmpty()) {
+        g_wb.wait_idle_pending = 0;
+        WordDriverReplyOk();
+    }
+    if (g_wb.present_dirty || (g_wb.caret.exists && g_wb.caret.shown)) {
+        WBPresent();
+    }
+    if (block && !worked && WBQueueEmpty()) {
+        SDL_Delay(5);
+    }
+}
+
+BOOL PeekMessageA(MSG *msg, HWND hwnd, UINT first, UINT last, UINT remove) {
+    int idx;
+    WBEnsureInit();
+    WBPumpOnce(0);
+    if (g_wb.quit_posted) {
+        if (msg != NULL) {
+            memset(msg, 0, sizeof(*msg));
+            msg->message = WM_QUIT;
+            msg->wParam = (WPARAM)g_wb.quit_code;
+        }
+        if (remove & PM_REMOVE) {
+            g_wb.quit_posted = 0;
+        }
+        return TRUE;
+    }
+    for (idx = g_wb.q_head; idx != g_wb.q_tail;
+         idx = (idx + 1) % WB_QUEUE_MAX) {
+        MSG *m = &g_wb.queue[idx];
+        WBWindow *target = WBWindowFromHandle(m->hwnd);
+        if (hwnd != NULL && m->hwnd != hwnd) {
+            continue;
+        }
+        if (first != 0 || last != 0) {
+            if (m->message < first || m->message > last) {
+                continue;
+            }
+        }
+        if (m->hwnd != NULL && target == NULL) {
+            continue; /* stale message for a destroyed window */
+        }
+        if (msg != NULL) {
+            *msg = *m;
+        }
+        if (remove & PM_REMOVE) {
+            /* Compact: shift the ring from head to idx. */
+            int i = idx;
+            while (i != g_wb.q_head) {
+                int prev = (i + WB_QUEUE_MAX - 1) % WB_QUEUE_MAX;
+                g_wb.queue[i] = g_wb.queue[prev];
+                i = prev;
+            }
+            g_wb.q_head = (g_wb.q_head + 1) % WB_QUEUE_MAX;
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
+BOOL PeekMessage(MSG *msg, HWND hwnd, UINT first, UINT last, UINT remove) {
+    return PeekMessageA(msg, hwnd, first, last, remove);
+}
+
+BOOL GetMessageA(MSG *msg, HWND hwnd, UINT first, UINT last) {
+    for (;;) {
+        if (PeekMessageA(msg, hwnd, first, last, PM_REMOVE)) {
+            if (msg != NULL && msg->message == WM_QUIT) {
+                return FALSE;
+            }
+            return TRUE;
+        }
+        WBPumpOnce(1);
+    }
+}
+
+BOOL GetMessage(MSG *msg, HWND hwnd, UINT first, UINT last) {
+    return GetMessageA(msg, hwnd, first, last);
+}
+
+BOOL IsDialogMessageA(HWND dlg, MSG *msg) {
+    (void)dlg;
+    (void)msg;
+    return FALSE;
+}

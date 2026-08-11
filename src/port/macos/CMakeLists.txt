@@ -16,6 +16,35 @@ find_package(SDL2 REQUIRED CONFIG)
 add_library(word_driver STATIC driver/word_driver.c)
 target_include_directories(word_driver PUBLIC driver)
 
+# ---- SDL2 backend (real Win32 implementations, strong symbols) ----------
+find_package(SDL2_ttf CONFIG QUIET)
+if(NOT TARGET SDL2_ttf::SDL2_ttf)
+    find_library(SDL2_TTF_LIBRARY NAMES SDL2_ttf sdl2_ttf REQUIRED)
+    find_path(SDL2_TTF_INCLUDE_DIR NAMES SDL_ttf.h PATH_SUFFIXES SDL2 REQUIRED)
+    add_library(SDL2_ttf::SDL2_ttf UNKNOWN IMPORTED)
+    set_target_properties(SDL2_ttf::SDL2_ttf PROPERTIES
+        IMPORTED_LOCATION "${SDL2_TTF_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${SDL2_TTF_INCLUDE_DIR}")
+endif()
+
+add_library(word_backend STATIC
+    backend/wb_window.c
+    backend/wb_message.c
+    backend/wb_gdi.c
+    backend/wb_text.c
+    backend/wb_input.c
+)
+target_include_directories(word_backend PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/win32shim/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/driver"
+)
+target_link_libraries(word_backend PUBLIC word_driver SDL2::SDL2
+    SDL2_ttf::SDL2_ttf)
+set_property(TARGET word_backend PROPERTY C_STANDARD 11)
+
+add_executable(word_backend_selftest backend/wb_selftest.c)
+target_link_libraries(word_backend_selftest PRIVATE word_backend word_driver)
+
 add_executable(word_stub stub/stub_main.c)
 target_link_libraries(word_stub PRIVATE word_driver SDL2::SDL2)
 
@@ -28,6 +57,29 @@ set(MSWORD_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
 set(OPUS_GEN_DIR "${MSWORD_ROOT}/build/macos/generated/original")
 
 include(opus_engine_sources.cmake)
+
+# Engine sources present in the Windows opus_original_engine target but not
+# yet in the generated opus_engine_sources.cmake list. Their LANGUAGE C
+# overrides already exist in that file; only the source entries were missing.
+list(APPEND OPUS_ENGINE_SOURCES
+    "${MSWORD_ROOT}/src/Opus/CLIPBORD.C"
+    "${MSWORD_ROOT}/src/Opus/CLIPBRD2.C"
+    "${MSWORD_ROOT}/src/Opus/CREATE2.C"
+    "${MSWORD_ROOT}/src/Opus/DDESRVR.C"
+    "${MSWORD_ROOT}/src/Opus/DLBENUM.C"
+    "${MSWORD_ROOT}/src/Opus/EDIT.C"
+    "${MSWORD_ROOT}/src/Opus/FIELDCMD.C"
+    "${MSWORD_ROOT}/src/Opus/FILE2.C"
+    "${MSWORD_ROOT}/src/Opus/GRSPEC.C"
+    "${MSWORD_ROOT}/src/Opus/LOADFONT.C"
+    "${MSWORD_ROOT}/src/Opus/PIC2.C"
+    "${MSWORD_ROOT}/src/Opus/RTFIN.C"
+    "${MSWORD_ROOT}/src/Opus/RTFOUT.C"
+    "${MSWORD_ROOT}/src/Opus/RTFRARE.C"
+    "${MSWORD_ROOT}/src/Opus/SCREEN2.C"
+    "${MSWORD_ROOT}/src/Opus/SPELL.C"
+    "${MSWORD_ROOT}/src/Opus/SYSCHG.C"
+)
 
 # Mirrors the opus_x64_runtime target: heap/segment runtime, SDM dialog
 # runtime, translated assembly, and modern-format import/export.
@@ -56,6 +108,13 @@ set(OPUS_RUNTIME_SOURCES
 )
 list(TRANSFORM OPUS_RUNTIME_SOURCES PREPEND "${MSWORD_ROOT}/src/port/")
 
+# Weak default implementations for the whole win32 shim surface. Not linked
+# into anything yet; real backend implementations override them at link time.
+add_library(word_backend_stubs STATIC backend/win32_stubs.c)
+target_include_directories(word_backend_stubs PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/win32shim/include")
+set_target_properties(word_backend_stubs PROPERTIES C_STANDARD 11)
+
 add_library(opus_engine STATIC ${OPUS_ENGINE_SOURCES} ${OPUS_RUNTIME_SOURCES})
 target_include_directories(opus_engine PRIVATE
     "${OPUS_GEN_DIR}"
@@ -78,3 +137,15 @@ target_compile_options(opus_engine PRIVATE
     $<$<COMPILE_LANGUAGE:C>:-std=gnu89>
     $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++17>
 )
+
+# ---- WORD1: the application --------------------------------------------
+add_executable(WORD1 backend/wb_main.c backend/win32_stubs2.c)
+set_target_properties(WORD1 PROPERTIES LINKER_LANGUAGE CXX)
+target_include_directories(WORD1 PRIVATE win32shim/include driver)
+target_link_libraries(WORD1 PRIVATE
+    -Wl,-force_load,$<TARGET_FILE:opus_engine>
+    word_backend
+    word_backend_stubs
+    word_driver
+)
+add_dependencies(WORD1 opus_engine word_backend word_backend_stubs)

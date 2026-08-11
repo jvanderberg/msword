@@ -1055,13 +1055,13 @@ int     rgco[];
 		}
 
 	/* initialize nearest color to first color                      */
-	wdistNear = DistFromCoCo(co, *rgco);
+	wdistNear = DistFromCoCo(co, OpusCoFromValue(*rgco));
 	icoNear = 0;
 
 	for (pco=&rgco[icoMaxM1],icoCur=icoMaxM1; icoCur > 0; --icoCur,--pco) 
 		{
 		/* find nearest color                                   */
-		if (wdistNear > (wdistCur = DistFromCoCo(co, *pco))) 
+		if (wdistNear > (wdistCur = DistFromCoCo(co, OpusCoFromValue(*pco)))) 
 			{
 			wdistNear = wdistCur;
 			icoNear = icoCur;

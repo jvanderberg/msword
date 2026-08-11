@@ -780,7 +780,7 @@ CP cp;
 		Assert (ich < vfli.ichMac);
 		Assert (pchr->chrm);
 		Assert (pchr->chrm != chrmEnd);
-		(char *)pchr += pchr->chrm;
+		pchr = (struct CHR *)((char *)pchr + pchr->chrm);
 		}
 	return ich;
 }

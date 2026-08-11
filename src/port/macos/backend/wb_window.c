@@ -1,0 +1,1003 @@
+/*
+ * Window management for the SDL2 backend: one real SDL window (unless
+ * WORD_HEADLESS=1), all Win32 windows as records drawing into a shared
+ * framebuffer. Strong symbols here override the weak stub layer.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "wb_internal.h"
+#include "../driver/bmp_write.h"
+#include "../driver/word_driver.h"
+
+WBState g_wb;
+
+#define WB_DEFAULT_W 1024
+#define WB_DEFAULT_H 768
+
+/* ---- init / core helpers ---------------------------------------------- */
+
+void WBEnsureInit(void) {
+    const char *env;
+    if (g_wb.initialized) {
+        return;
+    }
+    g_wb.initialized = 1;
+    env = getenv("WORD_HEADLESS");
+    g_wb.headless = env != NULL && env[0] == '1';
+    if (g_wb.headless) {
+        SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
+    }
+    if (SDL_WasInit(SDL_INIT_VIDEO) == 0 && SDL_Init(SDL_INIT_VIDEO) != 0) {
+        fprintf(stderr, "wb: SDL_Init failed: %s\n", SDL_GetError());
+    }
+    g_wb.screen_w = WB_DEFAULT_W;
+    g_wb.screen_h = WB_DEFAULT_H;
+    g_wb.screen = SDL_CreateRGBSurfaceWithFormat(
+        0, g_wb.screen_w, g_wb.screen_h, 32, SDL_PIXELFORMAT_RGBA32);
+    if (g_wb.screen != NULL) {
+        SDL_FillRect(g_wb.screen, NULL,
+                     SDL_MapRGB(g_wb.screen->format, 255, 255, 255));
+    }
+    if (!g_wb.headless) {
+        g_wb.window = SDL_CreateWindow(
+            "Microsoft Word", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+            g_wb.screen_w, g_wb.screen_h, 0);
+        SDL_StartTextInput();
+    }
+    WordDriverInit();
+}
+
+SDL_Surface *WBScreen(void) {
+    WBEnsureInit();
+    return g_wb.screen;
+}
+
+Uint32 WBMapColor(SDL_Surface *s, COLORREF c) {
+    return SDL_MapRGB(s->format, GetRValue(c), GetGValue(c), GetBValue(c));
+}
+
+int WBIsWindowHandle(HANDLE h) {
+    return h != NULL && *(unsigned *)h == WB_MAGIC_WINDOW;
+}
+
+WBWindow *WBWindowFromHandle(HWND h) {
+    WBWindow *w = (WBWindow *)h;
+    if (w == NULL || w->magic != WB_MAGIC_WINDOW || w->destroyed) {
+        return NULL;
+    }
+    return w;
+}
+
+WBDC *WBDCFromHandle(HDC h) {
+    WBDC *dc = (WBDC *)h;
+    if (dc == NULL || dc->magic != WB_MAGIC_DC) {
+        return NULL;
+    }
+    return dc;
+}
+
+WBGdiObj *WBObjFromHandle(HGDIOBJ h) {
+    WBGdiObj *o = (WBGdiObj *)h;
+    if (o == NULL || o->magic != WB_MAGIC_GDI) {
+        return NULL;
+    }
+    return o;
+}
+
+int WBWindowVisible(const WBWindow *w) {
+    while (w != NULL) {
+        if (!w->visible) {
+            return 0;
+        }
+        w = w->parent;
+    }
+    return 1;
+}
+
+WBWindow *WBHitTest(int x, int y) {
+    /* Later-created windows sit "on top"; children are created after their
+     * parents, so scanning the list and keeping the last visible hit gives
+     * the deepest/topmost window. */
+    WBWindow *hit = NULL, *w;
+    for (w = g_wb.windows; w != NULL; w = w->next) {
+        if (w->destroyed || !WBWindowVisible(w)) {
+            continue;
+        }
+        if (x >= w->rect.left && x < w->rect.right && y >= w->rect.top &&
+            y < w->rect.bottom) {
+            hit = w;
+        }
+    }
+    return hit;
+}
+
+/* ---- window classes ---------------------------------------------------- */
+
+WBWndClass *WBFindClass(const char *name) {
+    WBWndClass *c;
+    for (c = g_wb.classes; c != NULL; c = c->next) {
+        if (strcasecmp(c->name, name) == 0) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
+WBWndClass *WBRegisterClass(const char *name, UINT style, WNDPROC proc,
+                            HBRUSH background) {
+    WBWndClass *c;
+    WBEnsureInit();
+    if (name == NULL || (uintptr_t)name < 0x10000) {
+        return NULL; /* atom-by-number registration unsupported */
+    }
+    c = WBFindClass(name);
+    if (c == NULL) {
+        c = (WBWndClass *)calloc(1, sizeof(*c));
+        snprintf(c->name, sizeof(c->name), "%s", name);
+        c->next = g_wb.classes;
+        g_wb.classes = c;
+    }
+    c->style = style;
+    c->wndproc = proc;
+    c->background = background;
+    return c;
+}
+
+static void WBCopyClassName(char *out, size_t out_size, LPCWSTR name) {
+    size_t i = 0;
+    if ((uintptr_t)name < 0x10000) {
+        snprintf(out, out_size, "#%u", (unsigned)(uintptr_t)name);
+        return;
+    }
+    while (name[i] != 0 && i + 1 < out_size) {
+        out[i] = (char)name[i];
+        i++;
+    }
+    out[i] = '\0';
+}
+
+ATOM RegisterClassExA(const WNDCLASSEXA *wc) {
+    return WBRegisterClass(wc->lpszClassName, wc->style, wc->lpfnWndProc,
+                           wc->hbrBackground) != NULL
+               ? 1
+               : 0;
+}
+
+ATOM RegisterClassExW(const WNDCLASSEXW *wc) {
+    char name[64];
+    if ((uintptr_t)wc->lpszClassName < 0x10000) {
+        return 0;
+    }
+    WBCopyClassName(name, sizeof(name), wc->lpszClassName);
+    return WBRegisterClass(name, wc->style, wc->lpfnWndProc,
+                           wc->hbrBackground) != NULL
+               ? 1
+               : 0;
+}
+
+/* Win16-style RegisterClass: the engine calls the plain symbol (no macro in
+ * the shim header). Signature matches ATOM RegisterClass(const WNDCLASS*). */
+ATOM RegisterClassA(const WNDCLASS *wc) {
+    return WBRegisterClass(wc->lpszClassName, wc->style, wc->lpfnWndProc,
+                           wc->hbrBackground) != NULL
+               ? 1
+               : 0;
+}
+
+ATOM RegisterClass(const WNDCLASS *wc) { return RegisterClassA(wc); }
+
+/* ---- window creation / destruction ------------------------------------ */
+
+HWND CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
+                     int x, int y, int w, int h, HWND parent, HMENU menu,
+                     HINSTANCE instance, LPVOID param) {
+    WBWindow *win, **tail;
+    WBWndClass *c;
+    WBWindow *par = WBWindowFromHandle(parent);
+    CREATESTRUCTA cs;
+
+    (void)instance;
+    WBEnsureInit();
+    c = cls != NULL && (uintptr_t)cls >= 0x10000 ? WBFindClass(cls) : NULL;
+
+    win = (WBWindow *)calloc(1, sizeof(*win));
+    win->magic = WB_MAGIC_WINDOW;
+    win->parent = par;
+    win->cls = c;
+    win->wndproc = c != NULL ? c->wndproc : NULL;
+    win->style = style;
+    win->ex_style = ex_style;
+    win->id = (style & WS_CHILD) ? (int)(intptr_t)menu : 0;
+    win->enabled = (style & WS_DISABLED) == 0;
+    if (title != NULL && (uintptr_t)title >= 0x10000) {
+        snprintf(win->text, sizeof(win->text), "%s", title);
+    }
+
+    if (x == CW_USEDEFAULT) x = 0;
+    if (y == CW_USEDEFAULT) y = 0;
+    if (w == CW_USEDEFAULT || w < 0) w = g_wb.screen_w;
+    if (h == CW_USEDEFAULT || h < 0) h = g_wb.screen_h;
+    if (par != NULL && (style & WS_CHILD)) {
+        x += (int)par->rect.left;
+        y += (int)par->rect.top;
+    }
+    win->rect.left = x;
+    win->rect.top = y;
+    win->rect.right = x + w;
+    win->rect.bottom = y + h;
+    win->visible = (style & WS_VISIBLE) != 0;
+
+    /* Append (creation order == z-order for hit testing). */
+    for (tail = &g_wb.windows; *tail != NULL; tail = &(*tail)->next) {
+    }
+    *tail = win;
+
+    if (par == NULL) {
+        g_wb.active = win;
+    }
+
+    memset(&cs, 0, sizeof(cs));
+    cs.lpCreateParams = param;
+    cs.hwndParent = parent;
+    cs.cx = w;
+    cs.cy = h;
+    cs.x = x;
+    cs.y = y;
+    cs.style = (LONG)style;
+    cs.lpszName = title;
+    cs.lpszClass = cls;
+    cs.dwExStyle = ex_style;
+    if (win->wndproc != NULL) {
+        win->wndproc((HWND)win, WM_NCCREATE, 0, (LPARAM)&cs);
+        if (win->wndproc((HWND)win, WM_CREATE, 0, (LPARAM)&cs) == -1) {
+            DestroyWindow((HWND)win);
+            return NULL;
+        }
+        win->wndproc((HWND)win, WM_SIZE, SIZE_RESTORED,
+                     MAKELPARAM(w, h));
+    }
+    if (win->visible) {
+        InvalidateRect((HWND)win, NULL, TRUE);
+    }
+    return (HWND)win;
+}
+
+HWND CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title, DWORD style,
+                     int x, int y, int w, int h, HWND parent, HMENU menu,
+                     HINSTANCE instance, LPVOID param) {
+    char cls8[64], title8[WB_WND_TEXT_MAX];
+    const char *pc = NULL, *pt = NULL;
+    if (cls != NULL) {
+        if ((uintptr_t)cls < 0x10000) {
+            pc = (const char *)cls;
+        } else {
+            WBCopyClassName(cls8, sizeof(cls8), cls);
+            pc = cls8;
+        }
+    }
+    if (title != NULL && (uintptr_t)title >= 0x10000) {
+        WBCopyClassName(title8, sizeof(title8), title);
+        pt = title8;
+    } else {
+        pt = (const char *)title;
+    }
+    return CreateWindowExA(ex_style, pc, pt, style, x, y, w, h, parent, menu,
+                           instance, param);
+}
+
+/* Win16 CreateWindow: plain symbol used by the engine. */
+HWND CreateWindowA(LPCSTR cls, LPCSTR title, DWORD style, int x, int y, int w,
+                   int h, HWND parent, HMENU menu, HINSTANCE instance,
+                   LPVOID param) {
+    return CreateWindowExA(0, cls, title, style, x, y, w, h, parent, menu,
+                           instance, param);
+}
+
+HWND CreateWindow(LPCSTR cls, LPCSTR title, DWORD style, int x, int y, int w,
+                  int h, HWND parent, HMENU menu, HINSTANCE instance,
+                  LPVOID param) {
+    return CreateWindowExA(0, cls, title, style, x, y, w, h, parent, menu,
+                           instance, param);
+}
+
+BOOL DestroyWindow(HWND hwnd) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    WBWindow *child;
+    int i;
+    if (w == NULL) {
+        return FALSE;
+    }
+    /* Destroy children first. */
+    for (child = g_wb.windows; child != NULL; child = child->next) {
+        if (child->parent == w && !child->destroyed) {
+            DestroyWindow((HWND)child);
+        }
+    }
+    if (w->wndproc != NULL) {
+        w->wndproc(hwnd, WM_DESTROY, 0, 0);
+        w->wndproc(hwnd, WM_NCDESTROY, 0, 0);
+    }
+    if (g_wb.focus == w) g_wb.focus = NULL;
+    if (g_wb.capture == w) g_wb.capture = NULL;
+    if (g_wb.active == w) g_wb.active = NULL;
+    if (g_wb.caret.hwnd == w) {
+        g_wb.caret.exists = 0;
+        g_wb.caret.hwnd = NULL;
+    }
+    for (i = 0; i < WB_TIMER_MAX; ++i) {
+        if (g_wb.timers[i].active && g_wb.timers[i].hwnd == w) {
+            g_wb.timers[i].active = 0;
+        }
+    }
+    /* Keep the record allocated (handles may still float around) but mark
+     * destroyed and unlink from the z-order list. */
+    w->destroyed = 1;
+    w->visible = 0;
+    {
+        WBWindow **pp;
+        for (pp = &g_wb.windows; *pp != NULL; pp = &(*pp)->next) {
+            if (*pp == w) {
+                *pp = w->next;
+                break;
+            }
+        }
+    }
+    return TRUE;
+}
+
+/* ---- geometry / visibility -------------------------------------------- */
+
+BOOL ShowWindow(HWND hwnd, int show) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    BOOL was;
+    if (w == NULL) {
+        return FALSE;
+    }
+    was = w->visible;
+    w->visible = show != SW_HIDE;
+    if (w->visible && !was) {
+        InvalidateRect(hwnd, NULL, TRUE);
+        if (w->wndproc != NULL) {
+            w->wndproc(hwnd, WM_SHOWWINDOW, TRUE, 0);
+        }
+    } else if (!w->visible && was && w->wndproc != NULL) {
+        w->wndproc(hwnd, WM_SHOWWINDOW, FALSE, 0);
+    }
+    return was;
+}
+
+BOOL MoveWindow(HWND hwnd, int x, int y, int w, int h, BOOL repaint) {
+    WBWindow *win = WBWindowFromHandle(hwnd);
+    int dx, dy;
+    WBWindow *child;
+    if (win == NULL) {
+        return FALSE;
+    }
+    if (win->parent != NULL && (win->style & WS_CHILD)) {
+        x += (int)win->parent->rect.left;
+        y += (int)win->parent->rect.top;
+    }
+    dx = x - (int)win->rect.left;
+    dy = y - (int)win->rect.top;
+    win->rect.left = x;
+    win->rect.top = y;
+    win->rect.right = x + w;
+    win->rect.bottom = y + h;
+    /* Children move with their parent. */
+    for (child = g_wb.windows; child != NULL; child = child->next) {
+        if (child->parent == win) {
+            child->rect.left += dx;
+            child->rect.top += dy;
+            child->rect.right += dx;
+            child->rect.bottom += dy;
+        }
+    }
+    if (win->wndproc != NULL) {
+        win->wndproc(hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(w, h));
+        win->wndproc(hwnd, WM_MOVE, 0, MAKELPARAM(x, y));
+    }
+    if (repaint) {
+        InvalidateRect(hwnd, NULL, TRUE);
+    }
+    return TRUE;
+}
+
+BOOL SetWindowPos(HWND hwnd, HWND after, int x, int y, int w, int h,
+                  UINT flags) {
+    WBWindow *win = WBWindowFromHandle(hwnd);
+    RECT r;
+    (void)after;
+    if (win == NULL) {
+        return FALSE;
+    }
+    r = win->rect;
+    if (flags & SWP_NOMOVE) {
+        x = (int)r.left;
+        y = (int)r.top;
+        if (win->parent != NULL && (win->style & WS_CHILD)) {
+            x -= (int)win->parent->rect.left;
+            y -= (int)win->parent->rect.top;
+        }
+    }
+    if (flags & SWP_NOSIZE) {
+        w = (int)(r.right - r.left);
+        h = (int)(r.bottom - r.top);
+    }
+    MoveWindow(hwnd, x, y, w, h, (flags & SWP_NOREDRAW) == 0);
+    if (flags & SWP_SHOWWINDOW) {
+        ShowWindow(hwnd, SW_SHOW);
+    }
+    if (flags & SWP_HIDEWINDOW) {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+    return TRUE;
+}
+
+BOOL GetClientRect(HWND hwnd, RECT *out) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    if (out == NULL) {
+        return FALSE;
+    }
+    if (w == NULL) {
+        out->left = out->top = 0;
+        out->right = g_wb.initialized ? g_wb.screen_w : WB_DEFAULT_W;
+        out->bottom = g_wb.initialized ? g_wb.screen_h : WB_DEFAULT_H;
+        return hwnd == NULL ? TRUE : FALSE;
+    }
+    out->left = 0;
+    out->top = 0;
+    out->right = w->rect.right - w->rect.left;
+    out->bottom = w->rect.bottom - w->rect.top;
+    return TRUE;
+}
+
+BOOL GetWindowRect(HWND hwnd, RECT *out) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    if (w == NULL || out == NULL) {
+        return FALSE;
+    }
+    *out = w->rect;
+    return TRUE;
+}
+
+BOOL ClientToScreen(HWND hwnd, POINT *point) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    if (w == NULL || point == NULL) {
+        return FALSE;
+    }
+    point->x += w->rect.left;
+    point->y += w->rect.top;
+    return TRUE;
+}
+
+BOOL ScreenToClient(HWND hwnd, POINT *point) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    if (w == NULL || point == NULL) {
+        return FALSE;
+    }
+    point->x -= w->rect.left;
+    point->y -= w->rect.top;
+    return TRUE;
+}
+
+HWND GetParent(HWND hwnd) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    return w != NULL ? (HWND)w->parent : NULL;
+}
+
+BOOL IsWindow(HWND hwnd) { return WBWindowFromHandle(hwnd) != NULL; }
+
+BOOL IsWindowVisible(HWND hwnd) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    return w != NULL && WBWindowVisible(w);
+}
+
+BOOL IsChild(HWND parent, HWND hwnd) {
+    WBWindow *p = WBWindowFromHandle(parent);
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    if (p == NULL || w == NULL) {
+        return FALSE;
+    }
+    for (w = w->parent; w != NULL; w = w->parent) {
+        if (w == p) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+HWND GetFocus(void) { return (HWND)g_wb.focus; }
+
+HWND SetFocus(HWND hwnd) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    WBWindow *prev = g_wb.focus;
+    if (prev != NULL && prev != w && prev->wndproc != NULL) {
+        prev->wndproc((HWND)prev, WM_KILLFOCUS, (WPARAM)w, 0);
+    }
+    g_wb.focus = w;
+    if (w != NULL && w != prev && w->wndproc != NULL) {
+        w->wndproc(hwnd, WM_SETFOCUS, (WPARAM)prev, 0);
+    }
+    return (HWND)prev;
+}
+
+HWND GetActiveWindow(void) { return (HWND)g_wb.active; }
+
+HWND SetActiveWindow(HWND hwnd) {
+    WBWindow *prev = g_wb.active;
+    g_wb.active = WBWindowFromHandle(hwnd);
+    return (HWND)prev;
+}
+
+HWND SetCapture(HWND hwnd) {
+    WBWindow *prev = g_wb.capture;
+    g_wb.capture = WBWindowFromHandle(hwnd);
+    return (HWND)prev;
+}
+
+HWND GetCapture(void) { return (HWND)g_wb.capture; }
+
+BOOL ReleaseCapture(void) {
+    g_wb.capture = NULL;
+    return TRUE;
+}
+
+BOOL EnableWindow(HWND hwnd, BOOL enable) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    BOOL was;
+    if (w == NULL) {
+        return FALSE;
+    }
+    was = !w->enabled;
+    w->enabled = enable != 0;
+    return was;
+}
+
+BOOL IsWindowEnabled(HWND hwnd) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    return w != NULL && w->enabled;
+}
+
+int GetDlgCtrlID(HWND hwnd) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    return w != NULL ? w->id : 0;
+}
+
+/* ---- window long / text ------------------------------------------------ */
+
+static LONG_PTR WBGetWindowLong(HWND hwnd, int index) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    if (w == NULL) {
+        return 0;
+    }
+    switch (index) {
+    case GWL_WNDPROC:
+        return (LONG_PTR)w->wndproc;
+    case GWL_STYLE:
+        return (LONG_PTR)w->style;
+    case GWL_EXSTYLE:
+        return (LONG_PTR)w->ex_style;
+    case GWL_ID:
+        return w->id;
+    case GWL_HWNDPARENT:
+        return (LONG_PTR)w->parent;
+    case GWL_USERDATA:
+        return w->userdata;
+    default:
+        return 0;
+    }
+}
+
+static LONG_PTR WBSetWindowLong(HWND hwnd, int index, LONG_PTR value) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    LONG_PTR prev;
+    if (w == NULL) {
+        return 0;
+    }
+    prev = WBGetWindowLong(hwnd, index);
+    switch (index) {
+    case GWL_WNDPROC:
+        w->wndproc = (WNDPROC)value;
+        break;
+    case GWL_STYLE:
+        w->style = (DWORD)value;
+        break;
+    case GWL_EXSTYLE:
+        w->ex_style = (DWORD)value;
+        break;
+    case GWL_ID:
+        w->id = (int)value;
+        break;
+    case GWL_USERDATA:
+        w->userdata = value;
+        break;
+    default:
+        break;
+    }
+    return prev;
+}
+
+LONG_PTR GetWindowLongPtrA(HWND hwnd, int index) {
+    return WBGetWindowLong(hwnd, index);
+}
+LONG_PTR GetWindowLongPtrW(HWND hwnd, int index) {
+    return WBGetWindowLong(hwnd, index);
+}
+LONG_PTR SetWindowLongPtrA(HWND hwnd, int index, LONG_PTR value) {
+    return WBSetWindowLong(hwnd, index, value);
+}
+LONG_PTR SetWindowLongPtrW(HWND hwnd, int index, LONG_PTR value) {
+    return WBSetWindowLong(hwnd, index, value);
+}
+
+BOOL SetWindowTextA(HWND hwnd, LPCSTR text) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    if (w == NULL) {
+        return FALSE;
+    }
+    snprintf(w->text, sizeof(w->text), "%s", text != NULL ? text : "");
+    if (w->parent == NULL && g_wb.window != NULL) {
+        SDL_SetWindowTitle(g_wb.window, w->text);
+    }
+    return TRUE;
+}
+
+int GetWindowTextA(HWND hwnd, LPSTR out, int max) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    if (w == NULL || out == NULL || max <= 0) {
+        return 0;
+    }
+    snprintf(out, (size_t)max, "%s", w->text);
+    return (int)strlen(out);
+}
+
+int GetWindowTextLengthA(HWND hwnd) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    return w != NULL ? (int)strlen(w->text) : 0;
+}
+
+int GetClassNameA(HWND hwnd, LPSTR out, int max) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    if (w == NULL || w->cls == NULL || out == NULL || max <= 0) {
+        if (out != NULL && max > 0) {
+            out[0] = '\0';
+        }
+        return 0;
+    }
+    snprintf(out, (size_t)max, "%s", w->cls->name);
+    return (int)strlen(out);
+}
+
+/* ---- DCs, painting, invalidation --------------------------------------- */
+
+WBDC *WBCreateScreenDC(WBWindow *w) {
+    WBDC *dc = (WBDC *)calloc(1, sizeof(*dc));
+    dc->magic = WB_MAGIC_DC;
+    dc->is_screen = 1;
+    dc->hwnd = w;
+    dc->target = WBScreen();
+    dc->s.pen = WBObjFromHandle(GetStockObject(BLACK_PEN));
+    dc->s.brush = WBObjFromHandle(GetStockObject(WHITE_BRUSH));
+    dc->s.font = WBObjFromHandle(GetStockObject(SYSTEM_FONT));
+    dc->s.text_color = RGB(0, 0, 0);
+    dc->s.bk_color = RGB(255, 255, 255);
+    dc->s.bk_mode = OPAQUE;
+    dc->s.rop2 = R2_COPYPEN;
+    dc->s.stretch_mode = BLACKONWHITE;
+    if (w != NULL) {
+        RECT scr = {0, 0, g_wb.screen_w, g_wb.screen_h};
+        RECT clip;
+        WBRectIntersect(&clip, &w->rect, &scr);
+        dc->s.org_x = (int)w->rect.left;
+        dc->s.org_y = (int)w->rect.top;
+        dc->s.clip.x = (int)clip.left;
+        dc->s.clip.y = (int)clip.top;
+        dc->s.clip.w = (int)(clip.right - clip.left);
+        dc->s.clip.h = (int)(clip.bottom - clip.top);
+    } else {
+        dc->s.clip.x = 0;
+        dc->s.clip.y = 0;
+        dc->s.clip.w = g_wb.screen_w;
+        dc->s.clip.h = g_wb.screen_h;
+    }
+    return dc;
+}
+
+void WBDestroyDC(WBDC *dc) {
+    dc->magic = 0;
+    free(dc);
+}
+
+HDC GetDC(HWND hwnd) {
+    WBEnsureInit();
+    return (HDC)WBCreateScreenDC(WBWindowFromHandle(hwnd));
+}
+
+int ReleaseDC(HWND hwnd, HDC hdc) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    (void)hwnd;
+    if (dc == NULL || !dc->is_screen) {
+        return 0;
+    }
+    g_wb.present_dirty = 1;
+    WBDestroyDC(dc);
+    return 1;
+}
+
+BOOL InvalidateRect(HWND hwnd, const RECT *rect, BOOL erase) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    RECT r;
+    if (w == NULL) {
+        return FALSE;
+    }
+    if (rect != NULL) {
+        r.left = w->rect.left + rect->left;
+        r.top = w->rect.top + rect->top;
+        r.right = w->rect.left + rect->right;
+        r.bottom = w->rect.top + rect->bottom;
+    } else {
+        r = w->rect;
+    }
+    if (w->dirty) {
+        if (r.left < w->dirty_rect.left) w->dirty_rect.left = r.left;
+        if (r.top < w->dirty_rect.top) w->dirty_rect.top = r.top;
+        if (r.right > w->dirty_rect.right) w->dirty_rect.right = r.right;
+        if (r.bottom > w->dirty_rect.bottom) w->dirty_rect.bottom = r.bottom;
+    } else {
+        w->dirty = 1;
+        w->dirty_rect = r;
+    }
+    if (erase) {
+        w->erase_pending = 1;
+    }
+    return TRUE;
+}
+
+HDC BeginPaint(HWND hwnd, struct tagPAINTSTRUCT *ps) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    WBDC *dc;
+    WBEnsureInit();
+    dc = WBCreateScreenDC(w);
+    if (ps != NULL) {
+        memset(ps, 0, sizeof(*ps));
+        ps->hdc = (HDC)dc;
+        if (w != NULL && w->dirty) {
+            ps->rcPaint.left = w->dirty_rect.left - w->rect.left;
+            ps->rcPaint.top = w->dirty_rect.top - w->rect.top;
+            ps->rcPaint.right = w->dirty_rect.right - w->rect.left;
+            ps->rcPaint.bottom = w->dirty_rect.bottom - w->rect.top;
+        } else {
+            GetClientRect(hwnd, &ps->rcPaint);
+        }
+        ps->fErase = w != NULL && w->erase_pending;
+    }
+    if (w != NULL) {
+        if (w->erase_pending) {
+            HBRUSH bg = w->cls != NULL && w->cls->background != NULL
+                            ? w->cls->background
+                            : (HBRUSH)GetStockObject(WHITE_BRUSH);
+            RECT client;
+            GetClientRect(hwnd, &client);
+            FillRect((HDC)dc, &client, bg);
+            w->erase_pending = 0;
+        }
+        w->dirty = 0;
+    }
+    return (HDC)dc;
+}
+
+BOOL EndPaint(HWND hwnd, const struct tagPAINTSTRUCT *ps) {
+    (void)hwnd;
+    if (ps != NULL && ps->hdc != NULL) {
+        ReleaseDC(hwnd, ps->hdc);
+    }
+    g_wb.present_dirty = 1;
+    return TRUE;
+}
+
+BOOL UpdateWindow(HWND hwnd) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    if (w == NULL) {
+        return FALSE;
+    }
+    if (w->dirty && w->wndproc != NULL && WBWindowVisible(w)) {
+        w->wndproc(hwnd, WM_PAINT, 0, 0);
+    }
+    WBPresent();
+    return TRUE;
+}
+
+BOOL RedrawWindow(HWND hwnd, const RECT *update, HRGN region, UINT flags) {
+    (void)region;
+    if (flags & RDW_INVALIDATE) {
+        InvalidateRect(hwnd, update, (flags & RDW_ERASE) != 0);
+    }
+    if (flags & RDW_UPDATENOW) {
+        UpdateWindow(hwnd);
+    }
+    return TRUE;
+}
+
+/* ---- screenshot --------------------------------------------------------- */
+
+int WBScreenshot(const char *path) {
+    SDL_Surface *s = WBScreen();
+    if (s == NULL) {
+        return 0;
+    }
+    return BmpWriteRgba(path, (const uint8_t *)s->pixels, s->w, s->h,
+                        s->pitch);
+}
+
+/* ---- caret -------------------------------------------------------------- */
+
+BOOL CreateCaret(HWND hwnd, HBITMAP bitmap, int width, int height) {
+    (void)bitmap;
+    WBEnsureInit();
+    g_wb.caret.hwnd = WBWindowFromHandle(hwnd);
+    g_wb.caret.w = width > 0 ? width : 2;
+    g_wb.caret.h = height > 0 ? height : 16;
+    g_wb.caret.exists = 1;
+    g_wb.caret.shown = 0;
+    return TRUE;
+}
+
+BOOL ShowCaret(HWND hwnd) {
+    (void)hwnd;
+    if (!g_wb.caret.exists) {
+        return FALSE;
+    }
+    g_wb.caret.shown = 1;
+    g_wb.present_dirty = 1;
+    return TRUE;
+}
+
+BOOL HideCaret(HWND hwnd) {
+    (void)hwnd;
+    g_wb.caret.shown = 0;
+    g_wb.present_dirty = 1;
+    return TRUE;
+}
+
+BOOL SetCaretPos(int x, int y) {
+    g_wb.caret.x = x;
+    g_wb.caret.y = y;
+    g_wb.present_dirty = 1;
+    return TRUE;
+}
+
+BOOL DestroyCaret(void) {
+    g_wb.caret.exists = 0;
+    g_wb.caret.shown = 0;
+    g_wb.caret.hwnd = NULL;
+    return TRUE;
+}
+
+/* ---- cursors / message box / metrics ----------------------------------- */
+
+static char g_wb_cursor_dummy;
+
+HCURSOR LoadCursorA(HINSTANCE instance, LPCSTR name) {
+    (void)instance;
+    (void)name;
+    return (HCURSOR)&g_wb_cursor_dummy;
+}
+
+HCURSOR LoadCursorW(HINSTANCE instance, LPCWSTR name) {
+    (void)instance;
+    (void)name;
+    return (HCURSOR)&g_wb_cursor_dummy;
+}
+
+HCURSOR SetCursor(HCURSOR cursor) {
+    static HCURSOR current;
+    HCURSOR prev = current;
+    current = cursor;
+    return prev;
+}
+
+int MessageBoxA(HWND hwnd, LPCSTR text, LPCSTR caption, UINT type) {
+    (void)hwnd;
+    fprintf(stderr, "[MessageBox] %s: %s\n",
+            caption != NULL ? caption : "Word",
+            text != NULL ? text : "");
+    switch (type & MB_TYPEMASK) {
+    case MB_YESNO:
+    case MB_YESNOCANCEL:
+        return IDYES;
+    case MB_RETRYCANCEL:
+        return IDCANCEL;
+    case MB_ABORTRETRYIGNORE:
+        return IDIGNORE;
+    default:
+        return IDOK;
+    }
+}
+
+int GetSystemMetrics(int index) {
+    WBEnsureInit();
+    switch (index) {
+    case SM_CXSCREEN:
+    case SM_CXFULLSCREEN:
+        return g_wb.screen_w;
+    case SM_CYSCREEN:
+        return g_wb.screen_h;
+    case SM_CYFULLSCREEN:
+        return g_wb.screen_h - 19;
+    case SM_CXVSCROLL:
+    case SM_CYVSCROLL:
+    case SM_CYHSCROLL:
+    case SM_CXHSCROLL:
+    case SM_CYVTHUMB:
+    case SM_CXHTHUMB:
+        return 16;
+    case SM_CYCAPTION:
+    case SM_CYMENU:
+        return 19;
+    case SM_CXBORDER:
+    case SM_CYBORDER:
+        return 1;
+    case SM_CXDLGFRAME:
+    case SM_CYDLGFRAME:
+        return 3;
+    case SM_CXFRAME:
+    case SM_CYFRAME:
+        return 4;
+    case SM_CXICON:
+    case SM_CYICON:
+    case SM_CXCURSOR:
+    case SM_CYCURSOR:
+        return 32;
+    case SM_CXSMICON:
+    case SM_CYSMICON:
+        return 16;
+    case SM_CXSIZE:
+    case SM_CYSIZE:
+        return 18;
+    case SM_MOUSEPRESENT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+DWORD GetSysColor(int index) {
+    switch (index) {
+    case COLOR_WINDOW:
+    case COLOR_BTNHIGHLIGHT:
+        return RGB(255, 255, 255);
+    case COLOR_WINDOWTEXT:
+    case COLOR_MENUTEXT:
+    case COLOR_BTNTEXT:
+    case COLOR_CAPTIONTEXT:
+    case COLOR_WINDOWFRAME:
+        return RGB(0, 0, 0);
+    case COLOR_HIGHLIGHT:
+    case COLOR_ACTIVECAPTION:
+        return RGB(0, 0, 128);
+    case COLOR_HIGHLIGHTTEXT:
+        return RGB(255, 255, 255);
+    case COLOR_APPWORKSPACE:
+    case COLOR_BTNSHADOW:
+    case COLOR_GRAYTEXT:
+        return RGB(128, 128, 128);
+    case COLOR_BACKGROUND:
+        return RGB(0, 128, 128);
+    default:
+        return RGB(192, 192, 192); /* menu, button face, scrollbars */
+    }
+}
+
+HBRUSH GetSysColorBrush(int index) {
+    static HBRUSH cache[32];
+    if (index < 0 || index >= 32) {
+        index = COLOR_WINDOW;
+    }
+    if (cache[index] == NULL) {
+        cache[index] = CreateSolidBrush(GetSysColor(index));
+    }
+    return cache[index];
+}

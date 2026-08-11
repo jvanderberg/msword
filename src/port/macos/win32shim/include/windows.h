@@ -1025,6 +1025,47 @@ typedef HANDLE HMETAFILE, HENHMETAFILE, HDROP, HKEY, HCOLORSPACE;
 #define NUMRESERVED 106
 #define COLORRES 108
 
+/* TEXTCAPS bit flags */
+#define TC_OP_CHARACTER 0x0001
+#define TC_OP_STROKE 0x0002
+#define TC_CP_STROKE 0x0004
+#define TC_CR_90 0x0008
+#define TC_CR_ANY 0x0010
+#define TC_SF_X_YINDEP 0x0020
+#define TC_SA_DOUBLE 0x0040
+#define TC_SA_INTEGER 0x0080
+#define TC_SA_CONTIN 0x0100
+#define TC_EA_DOUBLE 0x0200
+#define TC_IA_ABLE 0x0400
+#define TC_UA_ABLE 0x0800
+#define TC_SO_ABLE 0x1000
+#define TC_RA_ABLE 0x2000
+#define TC_VA_ABLE 0x4000
+
+/* EnumFonts font types */
+#define RASTER_FONTTYPE 0x0001
+#define DEVICE_FONTTYPE 0x0002
+#define TRUETYPE_FONTTYPE 0x0004
+
+/* RASTERCAPS bit flags */
+#define RC_BITBLT 1
+#define RC_BANDING 2
+#define RC_SCALING 4
+#define RC_BITMAP64 8
+#define RC_DI_BITMAP 0x0080
+#define RC_PALETTE 0x0100
+#define RC_DIBTODEV 0x0200
+#define RC_STRETCHBLT 0x0800
+#define RC_STRETCHDIB 0x2000
+
+/* ---- metafile record function codes ----------------------------------- */
+
+#define META_SETBKCOLOR 0x0201
+#define META_SETTEXTCOLOR 0x0209
+#define META_SETWINDOWORG 0x020B
+#define META_SETWINDOWEXT 0x020C
+#define META_STRETCHDIB 0x0F43
+
 /* ---- printer Escape codes --------------------------------------------- */
 
 #define NEWFRAME 1
