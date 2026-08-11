@@ -13,6 +13,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #ifdef __cplusplus
@@ -1680,6 +1681,8 @@ HFONT CreateFontIndirectW(const LOGFONTW *lf);
 BOOL TextOutW(HDC hdc, int x, int y, LPCWSTR text, int count);
 LPWSTR lstrcpyW(LPWSTR out, LPCWSTR in);
 LONG_PTR GetWindowLongPtrW(HWND hwnd, int index);
+LONG_PTR GetWindowLongPtrA(HWND hwnd, int index);
+LONG_PTR SetWindowLongPtrA(HWND hwnd, int index, LONG_PTR value);
 BOOL FreeLibrary(HMODULE module);
 BOOL SetMenuInfo(HMENU menu, const MENUINFO *info);
 void GetLocalTime(SYSTEMTIME *out);
@@ -1844,6 +1847,278 @@ BOOL EnumThreadWindows(DWORD thread, WNDENUMPROC proc, LPARAM lParam);
 #define WM_CONTEXTMENU 0x007B
 #define WM_CAPTURECHANGED 0x0215
 #define WS_EX_NOACTIVATE 0x08000000L
+
+/* ---- heap, process, debug output, file handles, locks ----------------- */
+
+#define HEAP_ZERO_MEMORY 0x0008
+HANDLE GetProcessHeap(void);
+HANDLE GetCurrentProcess(void);
+LPVOID HeapAlloc(HANDLE heap, DWORD flags, SIZE_T bytes);
+LPVOID HeapReAlloc(HANDLE heap, DWORD flags, LPVOID mem, SIZE_T bytes);
+BOOL HeapFree(HANDLE heap, DWORD flags, LPVOID mem);
+SIZE_T HeapSize(HANDLE heap, DWORD flags, LPCVOID mem);
+SIZE_T HeapCompact(HANDLE heap, DWORD flags);
+
+#define EXCEPTION_NONCONTINUABLE 0x1
+
+/* Win32 slim reader/writer lock: one pthread mutex fits the usage. */
+typedef struct _SRWLOCK { void *opaque; } SRWLOCK, *PSRWLOCK;
+#define SRWLOCK_INIT { 0 }
+void AcquireSRWLockExclusive(PSRWLOCK lock);
+void ReleaseSRWLockExclusive(PSRWLOCK lock);
+void AcquireSRWLockShared(PSRWLOCK lock);
+void ReleaseSRWLockShared(PSRWLOCK lock);
+void RaiseException(DWORD code, DWORD flags, DWORD arg_count,
+                    const ULONG_PTR *arguments);
+BOOL TerminateProcess(HANDLE process, UINT exit_code);
+HGDIOBJ GetCurrentObject(HDC hdc, UINT type);
+
+void OutputDebugStringA(LPCSTR text);
+#define OutputDebugString OutputDebugStringA
+#define FORMAT_MESSAGE_FROM_SYSTEM 0x00001000
+#define FORMAT_MESSAGE_IGNORE_INSERTS 0x00000200
+DWORD FormatMessageA(DWORD flags, LPCVOID source, DWORD message_id,
+                     DWORD language_id, LPSTR out, DWORD size,
+                     va_list *arguments);
+#define FormatMessage FormatMessageA
+
+#define _TRUNCATE ((size_t)-1)
+/* MSVC secure-CRT truncating snprintf: with _TRUNCATE it truncates and
+ * NUL-terminates, which is exactly what snprintf does. */
+#define _snprintf_s(buffer, size, count, ...) \
+    snprintf((buffer), (size), __VA_ARGS__)
+
+#define GENERIC_READ 0x80000000L
+#define GENERIC_WRITE 0x40000000L
+#define FILE_APPEND_DATA 0x0004
+#define FILE_SHARE_READ 0x00000001
+#define FILE_SHARE_WRITE 0x00000002
+#define CREATE_NEW 1
+#define CREATE_ALWAYS 2
+#define OPEN_EXISTING 3
+#define OPEN_ALWAYS 4
+#define TRUNCATE_EXISTING 5
+#define FILE_BEGIN 0
+#define FILE_CURRENT 1
+#define FILE_END 2
+HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD share, void *security,
+                   DWORD disposition, DWORD flags, HANDLE template_file);
+BOOL WriteFile(HANDLE file, LPCVOID buffer, DWORD bytes, LPDWORD written,
+               void *overlapped);
+BOOL ReadFile(HANDLE file, LPVOID buffer, DWORD bytes, LPDWORD read_bytes,
+              void *overlapped);
+DWORD SetFilePointer(HANDLE file, LONG distance, PLONG high, DWORD method);
+BOOL CloseHandle(HANDLE object);
+
+/* ---- ctype/locale, menus (ANSI), mapping-mode extents ----------------- */
+
+#define LOCALE_USER_DEFAULT 0x0400
+#define CT_CTYPE1 1
+#define C1_UPPER 0x0001
+#define C1_LOWER 0x0002
+#define C1_DIGIT 0x0004
+#define C1_ALPHA 0x0100
+DWORD CharUpperBuffA(LPSTR text, DWORD length);
+BOOL GetStringTypeA(DWORD locale, DWORD info_type, LPCSTR src, int count,
+                    LPWORD out);
+
+BOOL AppendMenuA(HMENU menu, UINT flags, UINT_PTR id, LPCSTR text);
+BOOL InsertMenuA(HMENU menu, UINT position, UINT flags, UINT_PTR id,
+                 LPCSTR text);
+BOOL ModifyMenuA(HMENU menu, UINT position, UINT flags, UINT_PTR id,
+                 LPCSTR text);
+BOOL DeleteMenu(HMENU menu, UINT position, UINT flags);
+UINT GetMenuItemID(HMENU menu, int position);
+UINT RegisterClipboardFormatA(LPCSTR name);
+HANDLE ShellExecuteA(HWND hwnd, LPCSTR verb, LPCSTR file, LPCSTR params,
+                     LPCSTR dir, int show);
+
+#define OBJ_PEN 1
+#define OBJ_BRUSH 2
+#define OBJ_FONT 6
+#define OBJ_BITMAP 7
+
+BOOL GetTextExtentPoint32A(HDC hdc, LPCSTR text, int count, SIZE *out);
+BOOL GetBitmapDimensionEx(HBITMAP bitmap, SIZE *out);
+BOOL SetBitmapDimensionEx(HBITMAP bitmap, int w, int h, SIZE *previous);
+BOOL SetViewportExtEx(HDC hdc, int x, int y, SIZE *previous);
+BOOL GetViewportExtEx(HDC hdc, SIZE *out);
+BOOL SetViewportOrgEx(HDC hdc, int x, int y, POINT *previous);
+BOOL GetViewportOrgEx(HDC hdc, POINT *out);
+BOOL SetWindowExtEx(HDC hdc, int x, int y, SIZE *previous);
+BOOL SetWindowOrgEx(HDC hdc, int x, int y, POINT *previous);
+
+/* ---- ANSI window classes, window metrics ------------------------------ */
+
+typedef struct tagWNDCLASSEXA {
+    UINT cbSize;
+    UINT style;
+    WNDPROC lpfnWndProc;
+    int cbClsExtra;
+    int cbWndExtra;
+    HINSTANCE hInstance;
+    HICON hIcon;
+    HCURSOR hCursor;
+    HBRUSH hbrBackground;
+    LPCSTR lpszMenuName;
+    LPCSTR lpszClassName;
+    HICON hIconSm;
+} WNDCLASSEXA;
+
+ATOM RegisterClassExA(const WNDCLASSEXA *wc);
+HWND CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
+                     int x, int y, int w, int h, HWND parent, HMENU menu,
+                     HINSTANCE instance, LPVOID param);
+HCURSOR LoadCursorA(HINSTANCE instance, LPCSTR name);
+HWND GetActiveWindow(void);
+HWND SetActiveWindow(HWND hwnd);
+BOOL AdjustWindowRectEx(RECT *rect, DWORD style, BOOL menu, DWORD ex_style);
+BOOL GetWindowRect(HWND hwnd, RECT *out);
+#define WS_EX_CONTROLPARENT 0x00010000L
+#define SPI_GETWORKAREA 0x0030
+BOOL SystemParametersInfoA(UINT action, UINT param, PVOID pv, UINT ini);
+#define SystemParametersInfo SystemParametersInfoA
+
+/* ---- listboxes, statics, paths, ANSI class query ---------------------- */
+
+#define BS_PUSHBUTTON 0x0000L
+#define BS_DEFPUSHBUTTON 0x0001L
+#define BS_CHECKBOX 0x0002L
+#define BS_AUTOCHECKBOX 0x0003L
+#define BS_RADIOBUTTON 0x0004L
+#define BS_GROUPBOX 0x0007L
+#define BS_AUTORADIOBUTTON 0x0009L
+#define BM_GETCHECK 0x00F0
+#define BM_SETCHECK 0x00F1
+#define BST_UNCHECKED 0
+#define BST_CHECKED 1
+#define SS_ETCHEDHORZ 0x0010L
+#define ES_AUTOHSCROLL 0x0080L
+#define LBS_NOTIFY 0x0001L
+#define LBS_SORT 0x0002L
+#define LBS_NOINTEGRALHEIGHT 0x0100L
+#define CBS_DROPDOWNLIST 0x0003L
+#define SS_LEFT 0x0000L
+#define SS_CENTER 0x0001L
+#define SS_RIGHT 0x0002L
+#define LB_ADDSTRING 0x0180
+#define LB_INSERTSTRING 0x0181
+#define LB_DELETESTRING 0x0182
+#define LB_RESETCONTENT 0x0184
+#define LB_SETCURSEL 0x0186
+#define LB_GETCURSEL 0x0188
+#define LB_GETTEXT 0x0189
+#define LB_GETTEXTLEN 0x018A
+#define LB_GETCOUNT 0x018B
+#define LB_FINDSTRING 0x018F
+#define LB_SETTOPINDEX 0x0197
+#define LB_GETTOPINDEX 0x018E
+
+int GetClassNameA(HWND hwnd, LPSTR out, int max);
+DWORD GetFullPathNameA(LPCSTR name, DWORD size, LPSTR out, LPSTR *file_part);
+DWORD GetCurrentDirectoryA(DWORD size, LPSTR out);
+BOOL SetCurrentDirectoryA(LPCSTR path);
+int _stricmp(const char *a, const char *b);
+int _strnicmp(const char *a, const char *b, size_t n);
+
+/* ---- ANSI font aliases, combobox info, notifications ------------------ */
+
+/* The shim's LOGFONT/TEXTMETRIC are the ANSI layouts. */
+typedef struct tagLOGFONT LOGFONTA;
+typedef struct tagTEXTMETRIC TEXTMETRICA;
+typedef int (*FONTENUMPROCA)(const void *lf, const void *tm, DWORD type,
+                             LPARAM lParam);
+int EnumFontFamiliesA(HDC hdc, LPCSTR family, FONTENUMPROCA proc,
+                      LPARAM lParam);
+
+typedef struct tagCOMBOBOXINFO {
+    DWORD cbSize;
+    RECT rcItem;
+    RECT rcButton;
+    DWORD stateButton;
+    HWND hwndCombo;
+    HWND hwndItem;
+    HWND hwndList;
+} COMBOBOXINFO;
+BOOL GetComboBoxInfo(HWND combo, COMBOBOXINFO *info);
+
+BOOL EnableWindow(HWND hwnd, BOOL enable);
+BOOL IsWindowEnabled(HWND hwnd);
+#define CBN_SETFOCUS 3
+#define LBN_SELCHANGE 1
+#define LBN_DBLCLK 2
+
+/* ---- message loop (ANSI), common dialogs, environment ----------------- */
+
+BOOL GetMessageA(MSG *msg, HWND hwnd, UINT first, UINT last);
+BOOL PeekMessageA(MSG *msg, HWND hwnd, UINT first, UINT last, UINT remove);
+LRESULT DispatchMessageA(const MSG *msg);
+BOOL TranslateMessage(const MSG *msg);
+BOOL IsDialogMessageA(HWND dlg, MSG *msg);
+void PostQuitMessage(int exit_code);
+int MessageBoxA(HWND hwnd, LPCSTR text, LPCSTR caption, UINT type);
+DWORD GetSysColor(int index);
+int GetSystemMetrics(int index);
+HWND GetWindow(HWND hwnd, UINT cmd);
+#define BN_CLICKED 0
+#define CB_INSERTSTRING 0x014A
+#define CB_DELETESTRING 0x0144
+
+typedef struct tagCREATESTRUCTA {
+    LPVOID lpCreateParams;
+    HINSTANCE hInstance;
+    HMENU hMenu;
+    HWND hwndParent;
+    int cy;
+    int cx;
+    int y;
+    int x;
+    LONG style;
+    LPCSTR lpszName;
+    LPCSTR lpszClass;
+    DWORD dwExStyle;
+} CREATESTRUCTA;
+
+typedef struct tagOPENFILENAMEA {
+    DWORD lStructSize;
+    HWND hwndOwner;
+    HINSTANCE hInstance;
+    LPCSTR lpstrFilter;
+    LPSTR lpstrCustomFilter;
+    DWORD nMaxCustFilter;
+    DWORD nFilterIndex;
+    LPSTR lpstrFile;
+    DWORD nMaxFile;
+    LPSTR lpstrFileTitle;
+    DWORD nMaxFileTitle;
+    LPCSTR lpstrInitialDir;
+    LPCSTR lpstrTitle;
+    DWORD Flags;
+    WORD nFileOffset;
+    WORD nFileExtension;
+    LPCSTR lpstrDefExt;
+    LPARAM lCustData;
+    FARPROC lpfnHook;
+    LPCSTR lpTemplateName;
+} OPENFILENAMEA, *LPOPENFILENAMEA;
+#define OFN_READONLY 0x00000001
+#define OFN_OVERWRITEPROMPT 0x00000002
+#define OFN_NOCHANGEDIR 0x00000008
+#define OFN_NOREADONLYRETURN 0x00008000
+#define OFN_PATHMUSTEXIST 0x00000800
+#define OFN_FILEMUSTEXIST 0x00001000
+#define OFN_EXPLORER 0x00080000
+#define OFN_LONGNAMES 0x00200000
+#define OFN_ENABLESIZING 0x00800000
+BOOL GetOpenFileNameA(OPENFILENAMEA *ofn);
+BOOL GetSaveFileNameA(OPENFILENAMEA *ofn);
+DWORD CommDlgExtendedError(void);
+
+BOOL CopyFileA(LPCSTR from, LPCSTR to, BOOL fail_if_exists);
+DWORD GetEnvironmentVariableA(LPCSTR name, LPSTR out, DWORD size);
+BOOL SetEnvironmentVariableA(LPCSTR name, LPCSTR value);
+int EnumFontFamiliesExA(HDC hdc, void *lf, FONTENUMPROCA proc, LPARAM lParam,
+                        DWORD flags);
 
 /* ---- to be grown on demand -------------------------------------------- */
 

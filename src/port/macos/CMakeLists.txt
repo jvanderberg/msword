@@ -29,7 +29,34 @@ set(OPUS_GEN_DIR "${MSWORD_ROOT}/build/macos/generated/original")
 
 include(opus_engine_sources.cmake)
 
-add_library(opus_engine STATIC ${OPUS_ENGINE_SOURCES})
+# Mirrors the opus_x64_runtime target: heap/segment runtime, SDM dialog
+# runtime, translated assembly, and modern-format import/export.
+set(OPUS_RUNTIME_SOURCES
+    original/opus_original_chupper.c
+    original/opus_elx_dispatch.cpp
+    original/opus_startup_diagnostics.cpp
+    original/opus_win16_platform.cpp
+    original/opus_x64_heap.cpp
+    original/opus_x64_layout.c
+    original/opus_asm_fetchn2.cpp
+    original/opus_asm_resn.cpp
+    original/opus_asm_resn_core.cpp
+    original/opus_asm_resn_plc.cpp
+    original/opus_asm_resn2.cpp
+    original/opus_asm_resn2_access.cpp
+    original/opus_asm_resn2_pl.cpp
+    original/opus_asm_resn2_sttb.cpp
+    original/opus_asm_sttb.cpp
+    original/opus_asm_search.cpp
+    original/opus_sdm_cab.cpp
+    original/opus_sdm_runtime.cpp
+    # opus_modern_formats.cpp (DOCX/PDF export) requires Windows OPC COM
+    # (msopc.h); excluded on macOS until replaced. Link stubs live in the
+    # backend.
+)
+list(TRANSFORM OPUS_RUNTIME_SOURCES PREPEND "${MSWORD_ROOT}/src/port/")
+
+add_library(opus_engine STATIC ${OPUS_ENGINE_SOURCES} ${OPUS_RUNTIME_SOURCES})
 target_include_directories(opus_engine PRIVATE
     "${OPUS_GEN_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/win32shim/include"
