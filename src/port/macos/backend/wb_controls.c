@@ -31,6 +31,10 @@ typedef struct WBCtl {
     WBCtlItem *items;
     WBWindow *drop;        /* COMBOBOX: open dropdown popup listbox */
     WBWindow *owner_combo; /* LISTBOX: combo that owns this dropdown popup */
+    int top;               /* LISTBOX: first visible item (scroll offset) */
+    int thumb_drag;        /* LISTBOX: dragging the scrollbar thumb */
+    Uint32 last_click_ms;  /* LISTBOX: double-click detection */
+    int last_click_idx;
 } WBCtl;
 
 static WBCtl *g_ctl_list;
@@ -51,6 +55,7 @@ static WBCtl *CtlGet(WBWindow *w, int create) {
     }
     c->win = w;
     c->sel = -1;
+    c->last_click_idx = -1;
     c->next = g_ctl_list;
     g_ctl_list = c;
     return c;
@@ -697,6 +702,121 @@ static LRESULT CALLBACK WBComboProc(HWND hwnd, UINT msg, WPARAM wp,
 
 /* ---- LISTBOX (own paint; storage/messages shared with combo) ------------- */
 
+#define WB_LIST_SB_W 9 /* minimal scrollbar strip on the right edge */
+
+/* Visible whole lines in the client rect (paint keeps a 2px top inset and
+ * a 1px bottom edge, exactly like the paint loop's y + 16 <= bottom - 1). */
+static int WBListVisible(const WBWindow *w) {
+    int h = (int)(w->rect.bottom - w->rect.top);
+    int vis = (h - 3) / WB_DROP_LINE_H;
+    return vis > 0 ? vis : 1;
+}
+
+static int WBListMaxTop(const WBWindow *w, const WBCtl *c) {
+    int m = c->count - WBListVisible(w);
+    return m > 0 ? m : 0;
+}
+
+static int WBListNeedsBar(const WBWindow *w, const WBCtl *c) {
+    return c->count > WBListVisible(w);
+}
+
+static void WBListClampTop(WBWindow *w, WBCtl *c) {
+    int max_top = WBListMaxTop(w, c);
+    if (c->top > max_top) c->top = max_top;
+    if (c->top < 0) c->top = 0;
+}
+
+static void WBListScrollBy(HWND hwnd, WBWindow *w, WBCtl *c, int lines) {
+    int prev = c->top;
+    c->top += lines;
+    WBListClampTop(w, c);
+    if (c->top != prev) {
+        InvalidateRect(hwnd, NULL, TRUE);
+    }
+}
+
+/* Keep c->sel visible (used by keyboard navigation and LB_SETCURSEL). */
+static void WBListEnsureVisible(HWND hwnd, WBWindow *w, WBCtl *c) {
+    int vis = WBListVisible(w), prev = c->top;
+    if (c->sel < 0) {
+        return;
+    }
+    if (c->sel < c->top) {
+        c->top = c->sel;
+    } else if (c->sel >= c->top + vis) {
+        c->top = c->sel - vis + 1;
+    }
+    WBListClampTop(w, c);
+    if (c->top != prev) {
+        InvalidateRect(hwnd, NULL, TRUE);
+    }
+}
+
+/* Thumb geometry in client coords: track runs top+1..bottom-1. */
+static void WBListThumb(const WBWindow *w, const WBCtl *c, int *track_y,
+                        int *track_h, int *thumb_y, int *thumb_h) {
+    int h = (int)(w->rect.bottom - w->rect.top);
+    int vis = WBListVisible(w);
+    int max_top = WBListMaxTop(w, c);
+    *track_y = 1;
+    *track_h = h - 2;
+    *thumb_h = c->count > 0 ? *track_h * vis / c->count : *track_h;
+    if (*thumb_h < 8) *thumb_h = 8;
+    if (*thumb_h > *track_h) *thumb_h = *track_h;
+    *thumb_y = *track_y +
+               (max_top > 0 ? (*track_h - *thumb_h) * c->top / max_top : 0);
+}
+
+static void WBListDragTo(HWND hwnd, WBWindow *w, WBCtl *c, int my) {
+    int track_y, track_h, thumb_y, thumb_h, span, prev = c->top;
+    int max_top = WBListMaxTop(w, c);
+    WBListThumb(w, c, &track_y, &track_h, &thumb_y, &thumb_h);
+    span = track_h - thumb_h;
+    if (span <= 0 || max_top == 0) {
+        return;
+    }
+    c->top = (my - track_y - thumb_h / 2) * max_top / span;
+    WBListClampTop(w, c);
+    if (c->top != prev) {
+        InvalidateRect(hwnd, NULL, TRUE);
+    }
+}
+
+static void WBListNotify(WBWindow *w, HWND hwnd, int code) {
+    if (getenv("WB_TRACE") != NULL) {
+        fprintf(stderr, "[trace] LISTBOX id=%d notify %s\n", w->id,
+                code == LBN_DBLCLK ? "LBN_DBLCLK" : "LBN_SELCHANGE");
+    }
+    if (w->parent != NULL) {
+        SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
+                     MAKEWPARAM(w->id, code), (LPARAM)(LONG_PTR)hwnd);
+    }
+}
+
+/* Regular (non-dropdown) listbox click: select, and turn a second click on
+ * the same row within the double-click interval into LBN_DBLCLK (the Save
+ * As dialog navigates directories on it). */
+static void WBListClick(HWND hwnd, WBWindow *w, WBCtl *c, int my) {
+    int idx = c->top + (my - 2) / WB_DROP_LINE_H;
+    Uint32 now = SDL_GetTicks();
+    int dbl = idx == c->last_click_idx && c->last_click_ms != 0 &&
+              now - c->last_click_ms < 500;
+    c->last_click_idx = idx;
+    c->last_click_ms = now;
+    if (idx < 0 || idx >= c->count) {
+        return;
+    }
+    if (idx != c->sel) {
+        c->sel = idx;
+        CtlSetSelText(w, c);
+        InvalidateRect(hwnd, NULL, TRUE);
+        WBListNotify(w, hwnd, LBN_SELCHANGE);
+    } else if (dbl) {
+        WBListNotify(w, hwnd, LBN_DBLCLK);
+    }
+}
+
 static LRESULT CALLBACK WBListProc(HWND hwnd, UINT msg, WPARAM wp,
                                    LPARAM lp) {
     if (msg == WM_PAINT) {
@@ -709,9 +829,13 @@ static LRESULT CALLBACK WBListProc(HWND hwnd, UINT msg, WPARAM wp,
         CtlFill(hdc, &r, WB_CLR_HILITE);
         CtlEdge(hdc, &r, 1 /* sunken */);
         if (c != NULL) {
-            int line_h = 16, i, y = r.top + 2;
-            for (i = 0; i < c->count && y + line_h <= r.bottom - 1; i++) {
-                RECT ir = {r.left + 2, y, r.right - 2, y + line_h};
+            int line_h = WB_DROP_LINE_H, i, y = r.top + 2;
+            int bar = WBListNeedsBar(w, c);
+            int right = bar ? r.right - 1 - WB_LIST_SB_W : r.right - 2;
+            WBListClampTop(w, c);
+            for (i = c->top; i < c->count && y + line_h <= r.bottom - 1;
+                 i++) {
+                RECT ir = {r.left + 2, y, right, y + line_h};
                 if (i == c->sel) {
                     CtlFill(hdc, &ir, RGB(0, 0, 128));
                     SetBkMode(hdc, TRANSPARENT);
@@ -723,11 +847,97 @@ static LRESULT CALLBACK WBListProc(HWND hwnd, UINT msg, WPARAM wp,
                 }
                 y += line_h;
             }
+            if (bar) {
+                int track_y, track_h, thumb_y, thumb_h;
+                RECT strip = {r.right - 1 - WB_LIST_SB_W, r.top + 1,
+                              r.right - 1, r.bottom - 1};
+                RECT thumb;
+                WBListThumb(w, c, &track_y, &track_h, &thumb_y, &thumb_h);
+                CtlFill(hdc, &strip, WB_CLR_FACE);
+                CtlVLine(hdc, strip.left, strip.top, strip.bottom,
+                         WB_CLR_SHADOW);
+                thumb.left = strip.left + 1;
+                thumb.right = strip.right;
+                thumb.top = track_y + thumb_y - 1;
+                thumb.bottom = thumb.top + thumb_h;
+                if (thumb.top < strip.top) thumb.top = strip.top;
+                if (thumb.bottom > strip.bottom) thumb.bottom = strip.bottom;
+                CtlFill(hdc, &thumb, WB_CLR_SHADOW);
+            }
         }
         EndPaint(hwnd, &ps);
         return 0;
     }
-    if (msg == WM_LBUTTONDOWN) {
+    if (msg == WM_MOUSEWHEEL) {
+        WBWindow *w = WBWindowFromHandle(hwnd);
+        WBCtl *c = w != NULL ? CtlGet(w, 1) : NULL;
+        if (w != NULL && c != NULL) {
+            int delta = (int)(short)HIWORD(wp);
+            WBListScrollBy(hwnd, w, c, delta > 0 ? -3 : 3);
+        }
+        return 0;
+    }
+    if (msg == WM_KEYDOWN) {
+        WBWindow *w = WBWindowFromHandle(hwnd);
+        WBCtl *c = w != NULL ? CtlGet(w, 1) : NULL;
+        if (w != NULL && c != NULL && c->count > 0) {
+            int vis = WBListVisible(w);
+            int sel = c->sel, step = 0;
+            switch (wp) {
+            case VK_UP: step = -1; break;
+            case VK_DOWN: step = 1; break;
+            case VK_PRIOR: step = -vis; break;
+            case VK_NEXT: step = vis; break;
+            default:
+                return WBComboProc(hwnd, msg, wp, lp);
+            }
+            sel = (sel < 0 ? 0 : sel) + (c->sel < 0 ? 0 : step);
+            if (sel < 0) sel = 0;
+            if (sel >= c->count) sel = c->count - 1;
+            if (sel != c->sel) {
+                c->sel = sel;
+                CtlSetSelText(w, c);
+                InvalidateRect(hwnd, NULL, TRUE);
+                WBListEnsureVisible(hwnd, w, c);
+                WBListNotify(w, hwnd, LBN_SELCHANGE);
+            }
+            return 0;
+        }
+        return WBComboProc(hwnd, msg, wp, lp);
+    }
+    if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP) {
+        WBWindow *w = WBWindowFromHandle(hwnd);
+        WBCtl *c = w != NULL ? CtlGet(w, 0) : NULL;
+        if (w != NULL && c != NULL && c->thumb_drag) {
+            if (msg == WM_MOUSEMOVE) {
+                WBListDragTo(hwnd, w, c, (int)(short)HIWORD(lp));
+            } else {
+                c->thumb_drag = 0;
+                ReleaseCapture();
+            }
+            return 0;
+        }
+        return WBComboProc(hwnd, msg, wp, lp);
+    }
+    if (msg == LB_RESETCONTENT) {
+        WBWindow *w = WBWindowFromHandle(hwnd);
+        WBCtl *c = w != NULL ? CtlGet(w, 0) : NULL;
+        if (c != NULL) {
+            c->top = 0;
+        }
+        return WBComboProc(hwnd, msg, wp, lp);
+    }
+    if (msg == LB_SETCURSEL) {
+        /* shared combo handler stores the selection; keep it in view */
+        LRESULT rv = WBComboProc(hwnd, msg, wp, lp);
+        WBWindow *w = WBWindowFromHandle(hwnd);
+        WBCtl *c = w != NULL ? CtlGet(w, 0) : NULL;
+        if (w != NULL && c != NULL && c->owner_combo == NULL) {
+            WBListEnsureVisible(hwnd, w, c);
+        }
+        return rv;
+    }
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
         WBWindow *w = WBWindowFromHandle(hwnd);
         WBCtl *c = w != NULL ? CtlGet(w, 1) : NULL;
         if (w != NULL && c != NULL && c->owner_combo != NULL) {
@@ -752,7 +962,7 @@ static LRESULT CALLBACK WBListProc(HWND hwnd, UINT msg, WPARAM wp,
                                  (LPARAM)(LONG_PTR)WBHandleEncode(combo));
                 }
             } else {
-                int idx = (my - 2) / WB_DROP_LINE_H;
+                int idx = c->top + (my - 2) / WB_DROP_LINE_H;
                 if (idx >= 0 && idx < c->count) {
                     CtlComboPick(c->owner_combo, idx);
                 }
@@ -760,21 +970,46 @@ static LRESULT CALLBACK WBListProc(HWND hwnd, UINT msg, WPARAM wp,
             return 0;
         }
         if (w != NULL && c != NULL) {
-            int idx = ((int)(short)HIWORD(lp) - 2) / 16;
-            if (idx >= 0 && idx < c->count && idx != c->sel) {
-                c->sel = idx;
-                CtlSetSelText(w, c);
-                InvalidateRect(hwnd, NULL, TRUE);
-                if (w->parent != NULL) {
-                    SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
-                                 MAKEWPARAM(w->id, LBN_SELCHANGE),
-                                 (LPARAM)(LONG_PTR)hwnd);
-                }
+            int mx = (int)(short)LOWORD(lp);
+            int my = (int)(short)HIWORD(lp);
+            int ww = (int)(w->rect.right - w->rect.left);
+            SetFocus(hwnd); /* real listboxes take focus on click, which
+                             * routes arrow/PgUp/PgDn keys here */
+            if (WBListNeedsBar(w, c) && mx >= ww - 1 - WB_LIST_SB_W) {
+                /* scrollbar strip: jump the thumb there and start a drag */
+                c->thumb_drag = 1;
+                SetCapture(hwnd);
+                WBListDragTo(hwnd, w, c, my);
+            } else {
+                WBListClick(hwnd, w, c, my);
             }
         }
         return 0;
     }
     return WBComboProc(hwnd, msg, wp, lp);
+}
+
+/* Escape while a combo dropdown popup is open: close it without picking
+ * and send CBN_KILLFOCUS (same as a click outside), so the SDM runtime
+ * terminates the combo session it opened on CBN_SETFOCUS.  Called from
+ * the key-input path (wb_input.c); returns 1 when a popup was closed and
+ * the keystroke must be swallowed. */
+int WBComboCancelDropdown(void) {
+    WBCtl *c;
+    for (c = g_ctl_list; c != NULL; c = c->next) {
+        WBWindow *combo = c->win;
+        if (c->drop == NULL || combo == NULL || combo->destroyed) {
+            continue;
+        }
+        CtlComboCloseDrop(combo, c);
+        if (combo->parent != NULL) {
+            SendMessageA(WBHandleEncode(combo->parent), WM_COMMAND,
+                         MAKEWPARAM(combo->id, CBN_KILLFOCUS),
+                         (LPARAM)(LONG_PTR)WBHandleEncode(combo));
+        }
+        return 1;
+    }
+    return 0;
 }
 
 /* ---- registration --------------------------------------------------------- */

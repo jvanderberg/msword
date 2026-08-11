@@ -352,6 +352,8 @@ WEAK LONG _llseek(HFILE file, LONG offset, int origin) {
 
 WEAK HFILE OpenFile(LPCSTR name, OFSTRUCT *ofs, UINT style) {
     const char *path = stub_path(name);
+    fprintf(stderr, "[trace] OpenFile('%s' -> '%s', style=0x%x)\n",
+            name ? name : "(null)", path ? path : "(null)", style);
     if (ofs != NULL) {
         memset(ofs, 0, sizeof(*ofs));
         ofs->cBytes = sizeof(*ofs);
@@ -377,19 +379,26 @@ WEAK HFILE OpenFile(LPCSTR name, OFSTRUCT *ofs, UINT style) {
         fd = open(path, flags);
     }
     if (fd < 0) {
+        fprintf(stderr, "[trace] OpenFile FAILED errno=%d (%s)\n", errno,
+                strerror(errno));
         if (ofs != NULL) ofs->nErrCode = (WORD)errno;
         return HFILE_ERROR;
     }
+    fprintf(stderr, "[trace] OpenFile OK fd=%d\n", fd);
     return fd;
 }
 
-/* ---- HANDLE file api: fd encoded as (fd + 1) --------------------------- */
+/* ---- HANDLE file api: fd encoded 1:1 ------------------------------------
+ * Win32 invariant: an HFILE from OpenFile/_lopen and a HANDLE from
+ * CreateFileA are the same kernel handle; Word's FDoshndIsFile casts its
+ * DOS handle (our POSIX fd) straight to HANDLE for GetFileType.  So the
+ * encoding must be identity (fd 0 never appears: stdin holds it). */
 
 static HANDLE stub_fd_to_handle(int fd) {
-    return (HANDLE)(intptr_t)(fd + 1);
+    return (HANDLE)(intptr_t)fd;
 }
 
-static int stub_handle_to_fd(HANDLE h) { return (int)(intptr_t)h - 1; }
+static int stub_handle_to_fd(HANDLE h) { return (int)(intptr_t)h; }
 
 WEAK HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD share,
                         void *security, DWORD disposition, DWORD flags,

@@ -179,8 +179,9 @@ STUBH(LoadImage)
 
 WEAK HCURSOR CreateCursor(HINSTANCE inst, int xhot, int yhot, int w, int h,
                           const void *am, const void *xm) {
+    /* Silent: cursor visuals are SDL-level; headless doesn't need them. */
     (void)inst; (void)xhot; (void)yhot; (void)w; (void)h; (void)am; (void)xm;
-    LOG_ONCE(); return (HCURSOR)DUMMY_HANDLE();
+    return (HCURSOR)DUMMY_HANDLE();
 }
 WEAK HICON CreateIcon(HINSTANCE inst, int w, int h, BYTE planes, BYTE bpp,
                       const BYTE *ab, const BYTE *xb) {
@@ -199,10 +200,19 @@ WEAK HBITMAP CreateDIBitmap(HDC hdc, const void *hdr, DWORD init,
 WEAK HANDLE LoadLibraryA(LPCSTR name) { (void)name; LOG_ONCE(); return NULL; }
 WEAK HWND FindWindowA(LPCSTR c, LPCSTR t) { (void)c; (void)t; LOG_ONCE(); return NULL; }
 WEAK HWND GetTopWindow(HWND h) { (void)h; LOG_ONCE(); return NULL; }
-WEAK HWND GetNextWindow(HWND h, UINT c) { (void)h; (void)c; LOG_ONCE(); return NULL; }
 WEAK HWND WindowFromPoint(POINT p) { (void)p; LOG_ONCE(); return NULL; }
 WEAK HANDLE GetClipboardData(UINT f) { (void)f; LOG_ONCE(); return NULL; }
-WEAK FARPROC SetWindowsHook(int t, FARPROC p) { (void)t; (void)p; LOG_ONCE(); return NULL; }
+/* No hook dispatch in this backend; hand back a dummy non-NULL "hook"
+ * so installation looks successful.  Trace-only logging. */
+WEAK FARPROC SetWindowsHook(int t, FARPROC p) {
+    (void)t; (void)p;
+    static int logged;
+    if (!logged && getenv("WB_TRACE") != NULL) {
+        logged = 1;
+        fprintf(stderr, "[stub2] SetWindowsHook (dummy hook)\n");
+    }
+    return (FARPROC)DUMMY_HANDLE();
+}
 WEAK LRESULT DefHookProc(int c, WPARAM w, LPARAM l, FARPROC *n) {
     (void)c; (void)w; (void)l; (void)n; LOG_ONCE(); return 0;
 }
@@ -252,7 +262,6 @@ WEAK HDC CreateIC(LPCSTR driver, LPCSTR device, LPCSTR port, const void *init) {
     }
 
 STUB0(AddFontResource)
-STUB0(AdjustWindowRect)
 STUB0(AnyPopup)
 STUB0(BringWindowToTop)
 STUB0(CloseClipboard)
@@ -278,7 +287,6 @@ STUB0(GetClipboardFormatName)
 STUB0(GetClipboardOwner)
 STUB0(GetDoubleClickTime)
 STUB0(GetInputState)
-STUB0(GetKeyboardState)
 STUB0(GetMenuString)
 STUB0(GetMessageTime)
 STUB0(GetObject)
@@ -339,11 +347,21 @@ STUB0(SetRectRgn)
 STUB0(SetScrollPos)
 STUB0(SetScrollRange)
 STUB0(SetSwapAreaSize)
-STUB0(ShowCursor)
 STUB0(UnhookWindowsHook)
 STUB0(ValidateRect)
-STUB0(VkKeyScanA)
 STUB0(WaitMessage)
+
+/* Silent no-ops: cursor show-count and window-rect adjustment (client ==
+ * window rect in this backend, so AdjustWindowRect is the identity). */
+WEAK int ShowCursor(BOOL show) {
+    static int count;
+    count += show ? 1 : -1;
+    return count;
+}
+WEAK BOOL AdjustWindowRect(RECT *rc, DWORD style, BOOL menu) {
+    (void)rc; (void)style; (void)menu;
+    return TRUE;
+}
 
 /* Yield: called from the engine's idle loops (OurYield/quit paths); a real
  * silent no-op — cooperative multitasking has no meaning here, and logging

@@ -66,10 +66,79 @@ static int WBVkFromSDLKey(SDL_Keycode sym) {
         return VK_MENU;
     case SDLK_CAPSLOCK:
         return VK_CAPITAL;
+    /* US-layout OEM punctuation keys (VK_OEM_* values). */
+    case SDLK_SEMICOLON:
+        return 0xBA; /* VK_OEM_1 ;: */
+    case SDLK_EQUALS:
+        return 0xBB; /* VK_OEM_PLUS =+ */
+    case SDLK_COMMA:
+        return 0xBC; /* VK_OEM_COMMA ,< */
+    case SDLK_MINUS:
+        return 0xBD; /* VK_OEM_MINUS -_ */
+    case SDLK_PERIOD:
+        return 0xBE; /* VK_OEM_PERIOD .> */
+    case SDLK_SLASH:
+        return 0xBF; /* VK_OEM_2 /? */
+    case SDLK_BACKQUOTE:
+        return 0xC0; /* VK_OEM_3 `~ */
+    case SDLK_LEFTBRACKET:
+        return 0xDB; /* VK_OEM_4 [{ */
+    case SDLK_BACKSLASH:
+        return 0xDC; /* VK_OEM_5 \| */
+    case SDLK_RIGHTBRACKET:
+        return 0xDD; /* VK_OEM_6 ]} */
+    case SDLK_QUOTE:
+        return 0xDE; /* VK_OEM_7 '" */
     default:
         return 0;
     }
 }
+
+/* VkKeyScanA: char -> VK in the low byte, Win16 shift state in the high
+ * byte (1 = Shift, 2 = Ctrl, 4 = Alt).  US layout.  The engine uses it at
+ * startup to locate the +, - and * keys for the Ctrl+=/Ctrl+Shift+=
+ * sub/superscript chords (initwin.c). */
+SHORT VkKeyScanA(CHAR ch) {
+    static const struct { char ch; unsigned char vk; unsigned char shift; }
+    oem[] = {
+        { ';', 0xBA, 0 }, { ':', 0xBA, 1 },
+        { '=', 0xBB, 0 }, { '+', 0xBB, 1 },
+        { ',', 0xBC, 0 }, { '<', 0xBC, 1 },
+        { '-', 0xBD, 0 }, { '_', 0xBD, 1 },
+        { '.', 0xBE, 0 }, { '>', 0xBE, 1 },
+        { '/', 0xBF, 0 }, { '?', 0xBF, 1 },
+        { '`', 0xC0, 0 }, { '~', 0xC0, 1 },
+        { '[', 0xDB, 0 }, { '{', 0xDB, 1 },
+        { '\\', 0xDC, 0 }, { '|', 0xDC, 1 },
+        { ']', 0xDD, 0 }, { '}', 0xDD, 1 },
+        { '\'', 0xDE, 0 }, { '"', 0xDE, 1 },
+        /* shifted digit row */
+        { ')', '0', 1 }, { '!', '1', 1 }, { '@', '2', 1 }, { '#', '3', 1 },
+        { '$', '4', 1 }, { '%', '5', 1 }, { '^', '6', 1 }, { '&', '7', 1 },
+        { '*', '8', 1 }, { '(', '9', 1 },
+    };
+    size_t i;
+    unsigned char c = (unsigned char)ch;
+    if (c >= 'a' && c <= 'z') return (SHORT)(c - 'a' + 'A');
+    if (c >= 'A' && c <= 'Z') return (SHORT)(0x100 | c);
+    if (c >= '0' && c <= '9') return (SHORT)c;
+    switch (c) {
+    case ' ':   return VK_SPACE;
+    case '\t':  return VK_TAB;
+    case '\r':  return VK_RETURN;
+    case '\b':  return VK_BACK;
+    case 0x1B:  return VK_ESCAPE;
+    default:    break;
+    }
+    for (i = 0; i < sizeof(oem) / sizeof(oem[0]); ++i) {
+        if (oem[i].ch == ch) {
+            return (SHORT)((oem[i].shift << 8) | oem[i].vk);
+        }
+    }
+    return -1;
+}
+
+SHORT VkKeyScan(CHAR ch) { return VkKeyScanA(ch); }
 
 static BYTE g_key_state[256];
 
@@ -78,11 +147,51 @@ SHORT GetKeyState(int vk) {
     if (vk < 0 || vk > 255) {
         return 0;
     }
-    return (SHORT)(g_key_state[vk] ? 0x8000 : 0) |
+    /* Bit 0x80 is "down"; bit 0x01 is the sticky toggle bit — a key that
+     * was pressed once must not read as down forever. */
+    return (SHORT)((g_key_state[vk] & 0x80) ? 0x8000 : 0) |
            (SHORT)(g_key_state[vk] & 1);
 }
 
 SHORT GetAsyncKeyState(int vk) { return GetKeyState(vk); }
+
+/* SetKeyboardState: the DDE layer saves/restores the full 256-byte VK
+ * table around message replay (eldde.c, quit.c); back it with the same
+ * table GetKeyState reads. */
+BOOL SetKeyboardState(BYTE *state) {
+    if (state == NULL) {
+        return FALSE;
+    }
+    memcpy(g_key_state, state, 256);
+    return TRUE;
+}
+
+/* GetNextWindow / GetWindow(GW_HWNDNEXT/PREV): siblings in creation
+ * order over the backend's singly linked window list. */
+HWND GetNextWindow(HWND hwnd, UINT cmd) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    WBWindow *it, *prev = NULL;
+    if (w == NULL) {
+        return NULL;
+    }
+    if (cmd == GW_HWNDNEXT) {
+        for (it = w->next; it != NULL; it = it->next) {
+            if (!it->destroyed && it->parent == w->parent) {
+                return WBH(it);
+            }
+        }
+        return NULL;
+    }
+    if (cmd == GW_HWNDPREV) {
+        for (it = g_wb.windows; it != NULL && it != w; it = it->next) {
+            if (!it->destroyed && it->parent == w->parent) {
+                prev = it;
+            }
+        }
+        return prev != NULL ? WBH(prev) : NULL;
+    }
+    return NULL;
+}
 
 /* Called by PeekMessageA when a key message is removed from the queue. */
 void WBKeyStateDequeue(UINT message, WPARAM vk) {
@@ -181,6 +290,11 @@ static void WBPostKey(int vk, int down) {
         }
         return;
     }
+    /* Escape closes an open combo dropdown popup (close-and-cancel, like
+     * click-outside); swallow it so IsDialogMessageA never sees it. */
+    if (vk == VK_ESCAPE && down && WBComboCancelDropdown()) {
+        return;
+    }
     /* Key state is queue-synchronous: it is updated by WBKeyStateDequeue
      * when the message is removed from the queue, so GetKeyState sees the
      * modifier state as of the message currently being processed. */
@@ -224,6 +338,21 @@ void WBHandleSDLEvent(const SDL_Event *ev) {
     case SDL_MOUSEMOTION:
         WBPostMouse(ev->motion.x, ev->motion.y, WM_MOUSEMOVE, 0, 0);
         break;
+    case SDL_MOUSEWHEEL: {
+        /* WM_MOUSEWHEEL to the window under the cursor (wheel events carry
+         * no position; ask SDL for the current pointer). */
+        int mx = 0, my = 0;
+        WBWindow *target;
+        SDL_GetMouseState(&mx, &my);
+        target = WBMouseTarget(mx, my);
+        if (target != NULL) {
+            int delta = ev->wheel.y * 120;
+            WBPostMessage(target, WM_MOUSEWHEEL,
+                          MAKEWPARAM(0, (WORD)(short)delta),
+                          MAKELPARAM(mx, my));
+        }
+        break;
+    }
     case SDL_MOUSEBUTTONDOWN:
     case SDL_MOUSEBUTTONUP: {
         int down = ev->type == SDL_MOUSEBUTTONDOWN;
@@ -265,11 +394,10 @@ static int WBVkFromName(const char *name) {
         }
     }
     if (name[0] != '\0' && name[1] == '\0') {
-        char c = name[0];
-        if (c >= 'a' && c <= 'z') return 'A' + (c - 'a');
-        if (c >= 'A' && c <= 'Z') return c;
-        if (c >= '0' && c <= '9') return c;
-        if (c == ' ') return VK_SPACE;
+        SHORT scan = VkKeyScanA(name[0]);
+        if (scan != -1) {
+            return scan & 0xff;
+        }
     }
     return 0;
 }

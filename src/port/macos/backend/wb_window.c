@@ -826,9 +826,24 @@ WBDC *WBCreateScreenDC(WBWindow *w) {
         RECT scr = {0, 0, g_wb.screen_w, g_wb.screen_h};
         RECT clip;
         int bar = WBMenuBarHeight(w);
+        WBWindow *a;
         WBRectIntersect(&clip, &w->rect, &scr);
         /* Client origin sits below the nonclient menu bar. */
         if (clip.top < w->rect.top + bar) clip.top = w->rect.top + bar;
+        /* Real USER clips a child to every ancestor's client area.  Word's
+         * chrome children deliberately sit at -1,-1 to share a border row
+         * with the parent's edge (the goldens include that overdraw), so we
+         * only clip the bottom/right overflow: without it, the vertical
+         * scrollbar (whose bottom edge pokes one row past its OpusMwd
+         * parent) repaints its black border over the status line's top row
+         * after dialogs are dismissed. */
+        for (a = w; a->parent != NULL && (a->style & WS_CHILD) != 0;
+             a = a->parent) {
+            const RECT *pr = &a->parent->rect;
+            if (clip.right > pr->right) clip.right = pr->right;
+            if (clip.bottom > pr->bottom) clip.bottom = pr->bottom;
+        }
+        if (clip.right < clip.left) clip.right = clip.left;
         if (clip.bottom < clip.top) clip.bottom = clip.top;
         dc->s.org_x = (int)w->rect.left;
         dc->s.org_y = (int)w->rect.top + bar;

@@ -2228,6 +2228,10 @@ HWND CreateWindow(LPCSTR cls, LPCSTR title, DWORD style, int x, int y,
                   int w, int h, HWND parent, HMENU menu, HINSTANCE instance,
                   LPVOID param);
 SHORT GetKeyState(int vk);
+SHORT VkKeyScanA(CHAR ch);
+SHORT VkKeyScan(CHAR ch);
+int ShowCursor(BOOL show);
+BOOL AdjustWindowRect(RECT *rc, DWORD style, BOOL menu);
 SHORT GetAsyncKeyState(int vk);
 BOOL GetMessage(MSG *msg, HWND hwnd, UINT first, UINT last);
 BOOL PeekMessage(MSG *msg, HWND hwnd, UINT first, UINT last, UINT remove);

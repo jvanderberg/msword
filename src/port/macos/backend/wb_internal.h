@@ -162,6 +162,9 @@ WBWndClass *WBRegisterClass(const char *name, UINT style, WNDPROC proc,
                             HBRUSH background);
 /* Built-in USER control classes (wb_controls.c). */
 void WBRegisterBuiltinControls(void);
+/* Escape pressed while a combo dropdown popup is open: close-and-cancel
+ * (sends CBN_KILLFOCUS like click-outside).  Returns 1 if one was closed. */
+int WBComboCancelDropdown(void);
 
 /* Effective-visibility (self and ancestors) */
 int WBWindowVisible(const WBWindow *w);

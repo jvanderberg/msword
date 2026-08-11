@@ -24,9 +24,15 @@ struct PRM
 				{
 				int     prm;
 				struct  {
-						int     fComplex : 1; /* == fFalse */
-						int     sprm : 7;
-						int     val : 8;
+						/* port dialect: old MS C bitfields were unsigned;
+						   a signed 7-bit sprm reads sprm >= 64 back as
+						   negative (sprmCHpsPos 76 became -52), so the
+						   simple-PRM sprm indexed dnsprm[] negatively and
+						   the property was silently dropped (sub/super,
+						   kul, ... never displayed). */
+						unsigned int     fComplex : 1; /* == fFalse */
+						unsigned int     sprm : 7;
+						unsigned int     val : 8;
 						};
 				struct
 						{

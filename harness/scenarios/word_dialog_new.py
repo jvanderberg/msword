@@ -15,13 +15,6 @@ from word_harness.scenario import ARTIFACTS_DIR
 FILE_MENU = (17, 9)
 FILE_NEW_ITEM = (30, 28)
 
-# KNOWN BUG (backend repaint, present at a3144cf + local build): after the
-# dialog is dismissed, the separator line above the vertical scrollbar's
-# down-arrow button is redrawn one pixel lower — exactly one extra black
-# row at y=744, x=1009..1023. The restore assertion tolerates precisely
-# this bbox; delete the allowance once the repaint off-by-one is fixed.
-KNOWN_SCROLLBAR_ARTIFACT_BBOX = (1009, 744, 1024, 745)
-
 
 def _settle(scenario, tries=10, delay=0.2):
     """The dialog's buttons appear asynchronously (wait_idle returns before
@@ -63,7 +56,7 @@ def run(scenario):
     _settle(scenario)  # uncover repaint may take a beat
     after = _capture(scenario, "post-cancel")
     bbox = ImageChops.difference(before, after).getbbox()
-    if bbox is not None and bbox != KNOWN_SCROLLBAR_ARTIFACT_BBOX:
+    if bbox is not None:
         raise AssertionError(
             f"screen after cancelling New dialog differs from pre-dialog "
             f"screen (diff bbox {bbox})")
