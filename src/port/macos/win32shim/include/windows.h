@@ -1260,6 +1260,10 @@ typedef struct tagBITMAPFILEHEADER {
     DWORD bfOffBits;
 } BITMAPFILEHEADER, *LPBITMAPFILEHEADER;
 
+typedef struct tagHANDLETABLE {
+    HGDIOBJ objectHandle[1];
+} HANDLETABLE, *PHANDLETABLE, *LPHANDLETABLE;
+
 typedef struct tagMETARECORD {
     DWORD rdSize;
     WORD rdFunction;

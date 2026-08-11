@@ -1495,13 +1495,14 @@ LTmError:
 						extern long LWholeFromNum();
 						NUM numT;
 						BLTBH(&hpev->num, &numT, cbNUM);
-						*((long *) pwArgs)++ = 
-								LWholeFromNum(&numT, TRUE);
+						*pwArgs = (int) LWholeFromNum(&numT, TRUE);
+						pwArgs++;
 						}
 					break;
 
 				case dktDouble:
-					*((NUM *) pwArgs)++ = hpev->num;
+					*((NUM *) pwArgs) = hpev->num;
+					pwArgs += cbNUM / sizeof(int);
 					break;
 
 				case dktString:

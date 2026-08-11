@@ -649,7 +649,7 @@ int grpf;
 							!FNeHprgch((char HUGE *)pchProp, hpch + 1,
 							cchPropShare))
 						{ /* share existing property */
-						bCur = hpch - hpfkp;
+						bCur = hpch - (char HUGE *)hpfkp;
 						cchPropShare = 0;
 						break;  /* exit while */
 						}
@@ -1681,10 +1681,10 @@ struct CHP *pchp, *pchpBase;
 		{
 /* some bitfield is different from base */
 #ifdef MAC   /* this is bitfield order dependent! */
-		for (isprm = 0; w != 0; (uns)w <<= 1, isprm++)
+		for (isprm = 0; w != 0; w = (int)((uns)w << 1), isprm++)
 			if (w < 0 &&
 #else  /* WIN */			    
-					for (isprm = 0; w != 0; (uns)w >>= 1, isprm++)
+					for (isprm = 0; w != 0; w = (int)((uns)w >> 1), isprm++)
 					if (w & 1 &&
 #endif /* MAC */
 					(cbPrl = CbGenPrl(pchp, pchpBase, rgsprmChp[isprm], rgb))

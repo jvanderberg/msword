@@ -821,16 +821,13 @@ int *pza;
 
 
 /* %%Function:FEqualPt %%Owner:davidbo */
-FEqualPt(lpt1,lpt2)
-long lpt1,lpt2;
+FEqualPt(pt1, pt2)
+struct PT pt1, pt2;
 {
 	/* Returns true if pt1 == pt2 */
-	/*
-	*  Note: using longs so we can do one comparison rather than
-	*  having to individually compare each element of the PT struct.
-	*/
-	Assert(sizeof(long) == sizeof(struct PT));
-	return(lpt1 == lpt2);
+	/* Win16 compared the 4-byte PT as one long; PT is 8 bytes in the
+	 * flat ports, so compare the coordinates directly. */
+	return pt1.xp == pt2.xp && pt1.yp == pt2.yp;
 }
 
 

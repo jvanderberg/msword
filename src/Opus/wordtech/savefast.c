@@ -3844,7 +3844,7 @@ QuicksaveCommands()
 
 /* %%Function:QuicksaveSttb %%Owner:davidlu */
 QuicksaveSttb(hsttb, pfc, pcb, pfcDestLim)
-struct STTB * hsttb;
+struct STTB ** hsttb;
 FC * pfc;
 int * pcb;
 FC * pfcDestLim;

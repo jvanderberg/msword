@@ -1827,7 +1827,7 @@ int doc;
 	pdod = PdodDoc(doc);
 	ipcdMac = IMacPlc(hplcpcd = pdod->hplcpcd);
 	GetPlc(hplcpcd, ipcdMac - 1, &pcd);
-	pgrpprl = PprlPrmFS(pcd.prm, &cb, grpprl);
+	pgrpprl = PprlPrmFS(*(struct PRM *)&pcd.prm, &cb, grpprl);
 	pchSep = grpprlSep;
 	while (cb > 0)
 		{
