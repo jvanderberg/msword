@@ -105,7 +105,13 @@ typedef HANDLE *LPHANDLE;
  * defines "typedef WORD HINST;" (its Win16 spelling), and the real Win32
  * SDK likewise leaves HINST to the app. Defining it here collides. */
 
-typedef intptr_t (*FARPROC)(void);
+/* Win32 FARPROC is unprototyped: Opus calls through it with arbitrary
+ * argument lists (GetProcAddress results). K&R parens in C, (...) in C++. */
+#ifdef __cplusplus
+typedef intptr_t (*FARPROC)(...);
+#else
+typedef intptr_t (*FARPROC)();
+#endif
 typedef LRESULT (*WNDPROC)(HWND, UINT, WPARAM, LPARAM);
 typedef BOOL (*DLGPROC)(HWND, UINT, WPARAM, LPARAM);
 typedef VOID (*TIMERPROC)(HWND, UINT, UINT_PTR, DWORD);
@@ -355,7 +361,7 @@ DWORD GetTickCount(void);
 DWORD GetCurrentTime(void);
 
 #define INVALID_HANDLE_VALUE ((HANDLE)(LONG_PTR)-1)
-HMODULE GetModuleHandleW(const unsigned short *name);
+HMODULE GetModuleHandleW(const wchar_t *name);
 
 int lstrlenA(LPCSTR text);
 LPSTR lstrcpyA(LPSTR out, LPCSTR in);
@@ -1454,6 +1460,386 @@ BOOL PostMessageA(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 #define CallWindowProc CallWindowProcA
 #define SendMessage SendMessageA
 #define PostMessage PostMessageA
+
+/* ---- kernel: file attributes, drives, find, wide-char ----------------- */
+
+#define ERROR_NOT_READY 21L
+#define ERROR_WRITE_PROTECT 19L
+#define ERROR_SHARING_VIOLATION 32L
+#define ERROR_HANDLE_DISK_FULL 39L
+#define ERROR_NOT_SAME_DEVICE 17L
+#define ERROR_NO_MORE_FILES 18L
+
+#define FILE_ATTRIBUTE_READONLY 0x0001
+#define FILE_ATTRIBUTE_HIDDEN 0x0002
+#define FILE_ATTRIBUTE_SYSTEM 0x0004
+#define FILE_ATTRIBUTE_DIRECTORY 0x0010
+#define FILE_ATTRIBUTE_ARCHIVE 0x0020
+#define FILE_ATTRIBUTE_NORMAL 0x0080
+#define INVALID_FILE_ATTRIBUTES ((DWORD)-1)
+
+#define DRIVE_UNKNOWN 0
+#define DRIVE_NO_ROOT_DIR 1
+#define DRIVE_REMOVABLE 2
+#define DRIVE_FIXED 3
+#define DRIVE_REMOTE 4
+#define DRIVE_CDROM 5
+#define DRIVE_RAMDISK 6
+
+#define FILE_TYPE_UNKNOWN 0x0000
+#define FILE_TYPE_DISK 0x0001
+#define FILE_TYPE_CHAR 0x0002
+#define FILE_TYPE_PIPE 0x0003
+
+BOOL CreateDirectoryA(LPCSTR path, void *security);
+BOOL RemoveDirectoryA(LPCSTR path);
+BOOL DeleteFileA(LPCSTR path);
+BOOL MoveFileA(LPCSTR from, LPCSTR to);
+DWORD GetFileAttributesA(LPCSTR path);
+UINT GetDriveTypeA(LPCSTR root);
+BOOL FindClose(HANDLE find);
+DWORD GetFileType(HANDLE file);
+LPSTR lstrcpynA(LPSTR out, LPCSTR in, int max);
+#define lstrcpyn lstrcpynA
+
+HMODULE LoadLibraryW(const wchar_t *name);
+int lstrcmpW(const wchar_t *a, const wchar_t *b);
+int lstrcmpiW(const wchar_t *a, const wchar_t *b);
+int GetClassNameW(HWND hwnd, wchar_t *out, int max);
+int GetMenuStringW(HMENU menu, UINT item, wchar_t *out, int max, UINT flags);
+
+/* ---- USER menus / window queries / painting --------------------------- */
+
+HMENU GetMenu(HWND hwnd);
+HMENU GetSubMenu(HMENU menu, int position);
+int GetMenuItemCount(HMENU menu);
+BOOL IsWindowVisible(HWND hwnd);
+int MulDiv(int number, int numerator, int denominator);
+
+#define RDW_INVALIDATE 0x0001
+#define RDW_ERASE 0x0004
+#define RDW_ALLCHILDREN 0x0080
+#define RDW_UPDATENOW 0x0100
+#define RDW_FRAME 0x0400
+
+#define MIM_BACKGROUND 0x00000002
+#define MIM_APPLYTOSUBMENUS 0x80000000
+
+/* ---- find-file, hooks, COM basics ------------------------------------- */
+
+typedef struct _FILETIME {
+    DWORD dwLowDateTime;
+    DWORD dwHighDateTime;
+} FILETIME;
+
+typedef struct _WIN32_FIND_DATAA {
+    DWORD dwFileAttributes;
+    FILETIME ftCreationTime;
+    FILETIME ftLastAccessTime;
+    FILETIME ftLastWriteTime;
+    DWORD nFileSizeHigh;
+    DWORD nFileSizeLow;
+    DWORD dwReserved0;
+    DWORD dwReserved1;
+    CHAR cFileName[MAX_PATH];
+    CHAR cAlternateFileName[14];
+} WIN32_FIND_DATAA, *LPWIN32_FIND_DATAA;
+#define WIN32_FIND_DATA WIN32_FIND_DATAA
+
+HANDLE FindFirstFileA(LPCSTR pattern, WIN32_FIND_DATAA *data);
+BOOL FindNextFileA(HANDLE find, WIN32_FIND_DATAA *data);
+#define FindFirstFile FindFirstFileA
+#define FindNextFile FindNextFileA
+
+typedef const CHAR *LPCCH;
+typedef CHAR *LPCH;
+
+#define HC_ACTION 0
+#define HC_GETNEXT 1
+#define HC_SKIP 2
+
+typedef LONG HRESULT;
+#define S_OK ((HRESULT)0L)
+#define E_FAIL ((HRESULT)0x80004005L)
+#define SUCCEEDED(hr) ((HRESULT)(hr) >= 0)
+#define FAILED(hr) ((HRESULT)(hr) < 0)
+
+/* ---- time, hooks, wide menus ------------------------------------------ */
+
+typedef union _ULARGE_INTEGER {
+    struct {
+        DWORD LowPart;
+        DWORD HighPart;
+    };
+    ULONGLONG QuadPart;
+} ULARGE_INTEGER;
+
+typedef struct _SYSTEMTIME {
+    WORD wYear;
+    WORD wMonth;
+    WORD wDayOfWeek;
+    WORD wDay;
+    WORD wHour;
+    WORD wMinute;
+    WORD wSecond;
+    WORD wMilliseconds;
+} SYSTEMTIME;
+
+BOOL FileTimeToLocalFileTime(const FILETIME *in, FILETIME *out);
+BOOL FileTimeToDosDateTime(const FILETIME *in, WORD *fat_date, WORD *fat_time);
+
+typedef struct tagEVENTMSG {
+    UINT message;
+    UINT paramL;
+    UINT paramH;
+    DWORD time;
+    HWND hwnd;
+} EVENTMSG;
+
+LRESULT CallNextHookEx(HANDLE hook, int code, WPARAM wParam, LPARAM lParam);
+BOOL SetKeyboardState(BYTE *state);
+
+typedef const wchar_t *LPCWSTR;
+typedef wchar_t *LPWSTR;
+
+typedef struct tagMENUINFO {
+    DWORD cbSize;
+    DWORD fMask;
+    DWORD dwStyle;
+    UINT cyMax;
+    HBRUSH hbrBack;
+    DWORD dwContextHelpID;
+    ULONG_PTR dwMenuData;
+} MENUINFO;
+
+HMENU CreatePopupMenu(void);
+BOOL IsMenu(HMENU menu);
+UINT GetMenuState(HMENU menu, UINT id, UINT flags);
+BOOL RemoveMenu(HMENU menu, UINT position, UINT flags);
+BOOL AppendMenuW(HMENU menu, UINT flags, UINT_PTR id, LPCWSTR text);
+BOOL InsertMenuW(HMENU menu, UINT position, UINT flags, UINT_PTR id,
+                 LPCWSTR text);
+BOOL ModifyMenuW(HMENU menu, UINT position, UINT flags, UINT_PTR id,
+                 LPCWSTR text);
+BOOL RedrawWindow(HWND hwnd, const RECT *update, HRGN region, UINT flags);
+
+/* ---- GDI core functions (the SDL2 backend's primary surface) ---------- */
+
+HGDIOBJ SelectObject(HDC hdc, HGDIOBJ object);
+BOOL DeleteObject(HGDIOBJ object);
+HGDIOBJ GetStockObject(int index);
+HPEN CreatePen(int style, int width, COLORREF color);
+HBRUSH CreateSolidBrush(COLORREF color);
+BOOL MoveToEx(HDC hdc, int x, int y, POINT *previous);
+BOOL LineTo(HDC hdc, int x, int y);
+BOOL Ellipse(HDC hdc, int left, int top, int right, int bottom);
+BOOL Polygon(HDC hdc, const POINT *points, int count);
+int FillRect(HDC hdc, const RECT *rect, HBRUSH brush);
+BOOL StretchBlt(HDC dest, int dx, int dy, int dw, int dh, HDC src, int sx,
+                int sy, int sw, int sh, DWORD rop);
+int SetBkMode(HDC hdc, int mode);
+int SetStretchBltMode(HDC hdc, int mode);
+COLORREF SetTextColor(HDC hdc, COLORREF color);
+
+#define FW_DONTCARE 0
+#define FW_NORMAL 400
+#define FW_BOLD 700
+
+#define DT_TOP 0x0000
+#define DT_LEFT 0x0000
+#define DT_CENTER 0x0001
+#define DT_RIGHT 0x0002
+#define DT_VCENTER 0x0004
+#define DT_BOTTOM 0x0008
+#define DT_SINGLELINE 0x0020
+#define DT_NOCLIP 0x0100
+
+#define LF_FACESIZE_W 32
+typedef struct tagLOGFONTW {
+    LONG lfHeight;
+    LONG lfWidth;
+    LONG lfEscapement;
+    LONG lfOrientation;
+    LONG lfWeight;
+    BYTE lfItalic;
+    BYTE lfUnderline;
+    BYTE lfStrikeOut;
+    BYTE lfCharSet;
+    BYTE lfOutPrecision;
+    BYTE lfClipPrecision;
+    BYTE lfQuality;
+    BYTE lfPitchAndFamily;
+    wchar_t lfFaceName[LF_FACESIZE_W];
+} LOGFONTW;
+
+HFONT CreateFontIndirectW(const LOGFONTW *lf);
+BOOL TextOutW(HDC hdc, int x, int y, LPCWSTR text, int count);
+LPWSTR lstrcpyW(LPWSTR out, LPCWSTR in);
+LONG_PTR GetWindowLongPtrW(HWND hwnd, int index);
+BOOL FreeLibrary(HMODULE module);
+BOOL SetMenuInfo(HMENU menu, const MENUINFO *info);
+void GetLocalTime(SYSTEMTIME *out);
+BOOL GetDiskFreeSpaceExA(LPCSTR path, ULARGE_INTEGER *free_caller,
+                         ULARGE_INTEGER *total, ULARGE_INTEGER *free_total);
+
+/* ---- USER painting / window tree / DCs -------------------------------- */
+
+HDC BeginPaint(HWND hwnd, struct tagPAINTSTRUCT *ps);
+BOOL EndPaint(HWND hwnd, const struct tagPAINTSTRUCT *ps);
+HDC GetDC(HWND hwnd);
+int ReleaseDC(HWND hwnd, HDC hdc);
+HDC CreateCompatibleDC(HDC hdc);
+BOOL DeleteDC(HDC hdc);
+HBITMAP CreateCompatibleBitmap(HDC hdc, int width, int height);
+BOOL InvalidateRect(HWND hwnd, const RECT *rect, BOOL erase);
+BOOL UpdateWindow(HWND hwnd);
+BOOL GetClientRect(HWND hwnd, RECT *out);
+BOOL ClientToScreen(HWND hwnd, POINT *point);
+BOOL PtInRect(const RECT *rect, POINT point);
+BOOL Rectangle(HDC hdc, int left, int top, int right, int bottom);
+int FrameRect(HDC hdc, const RECT *rect, HBRUSH brush);
+HBRUSH GetSysColorBrush(int index);
+
+HWND GetParent(HWND hwnd);
+HWND GetFocus(void);
+HWND SetFocus(HWND hwnd);
+BOOL IsWindow(HWND hwnd);
+BOOL IsChild(HWND parent, HWND hwnd);
+typedef BOOL (*WNDENUMPROC)(HWND, LPARAM);
+BOOL EnumChildWindows(HWND parent, WNDENUMPROC proc, LPARAM lParam);
+#define GA_PARENT 1
+#define GA_ROOT 2
+#define GA_ROOTOWNER 3
+HWND GetAncestor(HWND hwnd, UINT flags);
+
+int GetWindowTextA(HWND hwnd, LPSTR out, int max);
+int GetWindowTextW(HWND hwnd, LPWSTR out, int max);
+int GetWindowTextLengthA(HWND hwnd);
+int GetWindowTextLengthW(HWND hwnd);
+BOOL SetWindowTextW(HWND hwnd, LPCWSTR text);
+int DrawTextW(HDC hdc, LPCWSTR text, int count, RECT *rect, UINT format);
+
+DWORD CheckMenuItem(HMENU menu, UINT id, UINT flags);
+BOOL DestroyMenu(HMENU menu);
+BOOL SetMenuItemBitmaps(HMENU menu, UINT position, UINT flags,
+                        HBITMAP unchecked, HBITMAP checked);
+
+#define TPM_LEFTALIGN 0x0000
+#define TPM_TOPALIGN 0x0000
+#define TPM_RIGHTBUTTON 0x0002
+#define TPM_RETURNCMD 0x0100
+
+#define CP_ACP 0
+
+#define CB_ADDSTRING 0x0143
+#define CB_RESETCONTENT 0x014B
+#define CB_GETCOUNT 0x0146
+#define CB_GETCURSEL 0x0147
+#define CB_SETCURSEL 0x014E
+#define CB_GETLBTEXT 0x0148
+#define CB_GETLBTEXTLEN 0x0149
+#define CB_FINDSTRINGEXACT 0x0158
+#define CB_SETEDITSEL 0x0142
+
+/* ---- blits, clipping, rect helpers, text conversion ------------------- */
+
+BOOL BitBlt(HDC dest, int dx, int dy, int w, int h, HDC src, int sx, int sy,
+            DWORD rop);
+COLORREF SetPixel(HDC hdc, int x, int y, COLORREF color);
+int SaveDC(HDC hdc);
+BOOL RestoreDC(HDC hdc, int saved);
+int IntersectClipRect(HDC hdc, int left, int top, int right, int bottom);
+int ExcludeClipRect(HDC hdc, int left, int top, int right, int bottom);
+BOOL IntersectRect(RECT *out, const RECT *a, const RECT *b);
+BOOL OffsetRect(RECT *rect, int dx, int dy);
+BOOL ScreenToClient(HWND hwnd, POINT *point);
+BOOL MoveWindow(HWND hwnd, int x, int y, int w, int h, BOOL repaint);
+BOOL ShowWindow(HWND hwnd, int show);
+BOOL IsZoomed(HWND hwnd);
+int GetDlgCtrlID(HWND hwnd);
+HANDLE GetPropW(HWND hwnd, LPCWSTR name);
+HWND FindWindowExW(HWND parent, HWND after, LPCWSTR cls, LPCWSTR title);
+LRESULT SendMessageW(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+BOOL SetWindowTextA(HWND hwnd, LPCSTR text);
+BOOL DrawMenuBar(HWND hwnd);
+BOOL DrawEdge(HDC hdc, RECT *rect, UINT edge, UINT flags);
+BOOL TrackPopupMenu(HMENU menu, UINT flags, int x, int y, int reserved,
+                    HWND hwnd, const RECT *rect);
+ULONGLONG GetTickCount64(void);
+
+#define MAKEWPARAM(l, h) ((WPARAM)(DWORD)MAKELONG(l, h))
+#define DEFAULT_GUI_FONT 17
+
+int MultiByteToWideChar(UINT codepage, DWORD flags, LPCSTR in, int in_len,
+                        LPWSTR out, int out_len);
+int WideCharToMultiByte(UINT codepage, DWORD flags, LPCWSTR in, int in_len,
+                        LPSTR out, int out_len, LPCSTR default_char,
+                        LPBOOL used_default);
+
+#define CBS_DROPDOWN 0x0002L
+#define CBS_AUTOHSCROLL 0x0040L
+#define CBN_SELCHANGE 1
+#define CBN_DROPDOWN 7
+#define CBN_EDITCHANGE 5
+#define CBN_KILLFOCUS 4
+#define CBN_SELENDOK 9
+
+/* ---- wide window classes, capture, timers, props ---------------------- */
+
+typedef struct tagWNDCLASSEXW {
+    UINT cbSize;
+    UINT style;
+    WNDPROC lpfnWndProc;
+    int cbClsExtra;
+    int cbWndExtra;
+    HINSTANCE hInstance;
+    HICON hIcon;
+    HCURSOR hCursor;
+    HBRUSH hbrBackground;
+    LPCWSTR lpszMenuName;
+    LPCWSTR lpszClassName;
+    HICON hIconSm;
+} WNDCLASSEXW;
+
+ATOM RegisterClassExW(const WNDCLASSEXW *wc);
+HWND CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title, DWORD style,
+                     int x, int y, int w, int h, HWND parent, HMENU menu,
+                     HINSTANCE instance, LPVOID param);
+BOOL DestroyWindow(HWND hwnd);
+LRESULT DefWindowProcW(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+LRESULT CallWindowProcW(WNDPROC prev, HWND hwnd, UINT message, WPARAM wParam,
+                        LPARAM lParam);
+BOOL PostMessageW(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+LONG_PTR SetWindowLongPtrW(HWND hwnd, int index, LONG_PTR value);
+BOOL SetWindowPos(HWND hwnd, HWND after, int x, int y, int w, int h,
+                  UINT flags);
+#define HWND_TOP ((HWND)0)
+#define HWND_BOTTOM ((HWND)1)
+#define HWND_TOPMOST ((HWND)-1)
+#define HWND_NOTOPMOST ((HWND)-2)
+
+HWND SetCapture(HWND hwnd);
+HWND GetCapture(void);
+BOOL ReleaseCapture(void);
+BOOL GetCursorPos(POINT *out);
+UINT_PTR SetTimer(HWND hwnd, UINT_PTR id, UINT elapse, TIMERPROC proc);
+BOOL KillTimer(HWND hwnd, UINT_PTR id);
+BOOL SetPropW(HWND hwnd, LPCWSTR name, HANDLE data);
+HANDLE RemovePropW(HWND hwnd, LPCWSTR name);
+DWORD GetCurrentThreadId(void);
+HCURSOR LoadCursorW(HINSTANCE instance, LPCWSTR name);
+HCURSOR SetCursor(HCURSOR cursor);
+HANDLE LoadImageW(HINSTANCE instance, LPCWSTR name, UINT type, int cx, int cy,
+                  UINT flags);
+BOOL EnumThreadWindows(DWORD thread, WNDENUMPROC proc, LPARAM lParam);
+
+#define MAKEINTRESOURCEW(i) ((LPCWSTR)(ULONG_PTR)((WORD)(i)))
+#define ERROR_CLASS_ALREADY_EXISTS 1410L
+#define WHEEL_DELTA 120
+#define WM_MOUSEWHEEL 0x020A
+#define WM_CONTEXTMENU 0x007B
+#define WM_CAPTURECHANGED 0x0215
+#define WS_EX_NOACTIVATE 0x08000000L
 
 /* ---- to be grown on demand -------------------------------------------- */
 
