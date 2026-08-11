@@ -15,6 +15,7 @@ class CompareResult:
     total_pixels: int
     reason: str = ""
     diff_path: Path | None = None
+    diff_bbox: tuple[int, int, int, int] | None = None
 
     @property
     def diff_ratio(self) -> float:
@@ -47,6 +48,7 @@ def compare_images(actual_path: Path, golden_path: Path,
     matches = diff_pixels <= max_diff_pixels
     result = CompareResult(matches, diff_pixels, total)
     if not matches:
+        result.diff_bbox = mask.getbbox()
         result.reason = (f"{diff_pixels}/{total} pixels differ "
                          f"(allowed {max_diff_pixels})")
         if diff_path is not None:

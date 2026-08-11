@@ -39,13 +39,23 @@ def load_scenarios(only: str | None):
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", required=True)
+    parser.add_argument("--binary",
+                        help="driver-enabled app binary (required unless --list)")
     parser.add_argument("--bless", action="store_true",
                         help="record current screenshots as goldens")
     parser.add_argument("--only", help="substring filter on scenario names")
+    parser.add_argument("--list", action="store_true",
+                        help="list available scenarios and exit")
     parser.add_argument("--headed", action="store_true",
                         help="show the app window while running")
     args = parser.parse_args()
+
+    if args.list:
+        for name, _ in load_scenarios(args.only):
+            print(name)
+        return 0
+    if not args.binary:
+        parser.error("--binary is required unless --list is given")
 
     scenarios = load_scenarios(args.only)
     if not scenarios:
@@ -73,6 +83,8 @@ def main() -> int:
                 print(f"PASS {name}/{outcome.name}")
             else:
                 print(f"FAIL {name}/{outcome.name}: {outcome.result.reason}"
+                      + (f", bbox {outcome.result.diff_bbox}"
+                         if outcome.result.diff_bbox else "")
                       + (f" (diff: {outcome.result.diff_path})"
                          if outcome.result.diff_path else ""))
                 failures += 1
