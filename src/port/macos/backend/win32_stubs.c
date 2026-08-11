@@ -896,6 +896,7 @@ WEAK DWORD GetProfileStringA(LPCSTR section, LPCSTR key, LPCSTR fallback,
     const char *value = fallback;
     size_t value_len = strlen(fallback);
     char *data = NULL;
+    int found_in_ini = 0;
     if (section != NULL && key != NULL) {
         data = stub_ini_read();
         if (data != NULL) {
@@ -904,7 +905,29 @@ WEAK DWORD GetProfileStringA(LPCSTR section, LPCSTR key, LPCSTR fallback,
             if (stub_ini_find(data, section, key, &found, &found_len)) {
                 value = found;
                 value_len = found_len;
+                found_in_ini = 1;
             }
+        }
+    }
+    /* Default printer: Word reads "[windows] device=" at startup
+     * (FGetPrinterFromProfile) and treats an empty answer as "no printer",
+     * which makes disp1.c warn "Printer dc alloc failure" and sets
+     * fPrintEmerg. Handing back a device line makes the backend's
+     * CreateIC/CreateDC produce a screen-compatible printer DC and the
+     * warning goes away — BUT Word then formats text against the printer
+     * font metrics (WYSIWYG fit-to-printer), which shifts document glyph
+     * spacing a few pixels vs the blessed word_smoke goldens. Opt-in via
+     * WB_PRINTER_DEVICE=1 (or a custom "Name,Driver,Port" line) until the
+     * goldens are re-blessed with a printer attached. */
+    if (!found_in_ini && section != NULL && key != NULL &&
+        strcasecmp(section, "windows") == 0 && strcasecmp(key, "device") == 0) {
+        const char *dev = getenv("WB_PRINTER_DEVICE");
+        if (dev != NULL && dev[0] != '\0') {
+            if (strchr(dev, ',') == NULL) {
+                dev = "PostScript Printer,PSCRIPT,LPT1:";
+            }
+            value = dev;
+            value_len = strlen(dev);
         }
     }
     if (value_len >= size) value_len = size - 1;

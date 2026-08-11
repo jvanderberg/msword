@@ -90,6 +90,7 @@ typedef struct WBWindow {
     int erase_pending;
     int destroyed;
     struct WBMenu *sysmenu; /* lazily created per-window system menu */
+    struct WBMenu *menu;    /* menu bar set via SetMenu, or NULL */
 } WBWindow;
 
 typedef struct WBWndClass {
@@ -177,6 +178,20 @@ int WBQueueEmpty(void);
  * block!=0 waits a few ms when nothing happened. */
 void WBPumpOnce(int block);
 void WBPresent(void);
+
+/* Menu bar rendering (wb_menu.c). Draws the classic Win3.x bar strip at the
+ * top of w's rect if w has a menu; no-op otherwise. */
+#define WB_MENU_BAR_H 19
+void WBDrawMenuBarForWindow(struct WBWindow *w);
+/* Decode+validate an HMENU (NULL if invalid). */
+struct WBMenu *WBMenuResolve(HMENU h);
+/* Nonclient menu-bar height of w (0 for children / menu-less windows).
+ * The client area of a menued top-level window starts below the bar. */
+static inline int WBMenuBarHeight(const WBWindow *w) {
+    return (w != NULL && w->menu != NULL && (w->style & WS_CHILD) == 0)
+               ? WB_MENU_BAR_H
+               : 0;
+}
 
 /* Dump the framebuffer as a 24-bit BMP; returns 1 on success. */
 int WBScreenshot(const char *path);

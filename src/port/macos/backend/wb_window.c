@@ -229,18 +229,30 @@ HWND CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
     win->style = style;
     win->ex_style = ex_style;
     win->id = (style & WS_CHILD) ? (int)(intptr_t)menu : 0;
+    if ((style & WS_CHILD) == 0 && menu != NULL) {
+        win->menu = WBMenuResolve(menu);
+    }
     win->enabled = (style & WS_DISABLED) == 0;
     if (title != NULL && (uintptr_t)title >= 0x10000) {
         snprintf(win->text, sizeof(win->text), "%s", title);
     }
 
-    if (x == CW_USEDEFAULT) x = 0;
+    if (x == CW_USEDEFAULT) {
+        /* Win16/Win32: when x is CW_USEDEFAULT, y carries nCmdShow, not a
+         * position. */
+        x = 0;
+        y = 0;
+    }
     if (y == CW_USEDEFAULT) y = 0;
-    if (w == CW_USEDEFAULT || w < 0) w = g_wb.screen_w;
+    if (w == CW_USEDEFAULT || w < 0) {
+        /* When width is defaulted the height parameter is ignored too. */
+        w = g_wb.screen_w;
+        h = g_wb.screen_h;
+    }
     if (h == CW_USEDEFAULT || h < 0) h = g_wb.screen_h;
     if (par != NULL && (style & WS_CHILD)) {
         x += (int)par->rect.left;
-        y += (int)par->rect.top;
+        y += (int)par->rect.top + WBMenuBarHeight(par);
     }
     win->rect.left = x;
     win->rect.top = y;
@@ -280,7 +292,7 @@ HWND CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
             return NULL;
         }
         win->wndproc(WBH(win), WM_SIZE, SIZE_RESTORED,
-                     MAKELPARAM(w, h));
+                     MAKELPARAM(w, h - WBMenuBarHeight(win)));
     }
     if (win->visible) {
         InvalidateRect(WBH(win), NULL, TRUE);
@@ -401,7 +413,7 @@ BOOL MoveWindow(HWND hwnd, int x, int y, int w, int h, BOOL repaint) {
     }
     if (win->parent != NULL && (win->style & WS_CHILD)) {
         x += (int)win->parent->rect.left;
-        y += (int)win->parent->rect.top;
+        y += (int)win->parent->rect.top + WBMenuBarHeight(win->parent);
     }
     dx = x - (int)win->rect.left;
     dy = y - (int)win->rect.top;
@@ -447,7 +459,7 @@ BOOL SetWindowPos(HWND hwnd, HWND after, int x, int y, int w, int h,
         y = (int)r.top;
         if (win->parent != NULL && (win->style & WS_CHILD)) {
             x -= (int)win->parent->rect.left;
-            y -= (int)win->parent->rect.top;
+            y -= (int)win->parent->rect.top + WBMenuBarHeight(win->parent);
         }
     }
     if (flags & SWP_NOSIZE) {
@@ -478,7 +490,8 @@ BOOL GetClientRect(HWND hwnd, RECT *out) {
     out->left = 0;
     out->top = 0;
     out->right = w->rect.right - w->rect.left;
-    out->bottom = w->rect.bottom - w->rect.top;
+    out->bottom = w->rect.bottom - w->rect.top - WBMenuBarHeight(w);
+    if (out->bottom < 0) out->bottom = 0;
     return TRUE;
 }
 
@@ -497,7 +510,7 @@ BOOL ClientToScreen(HWND hwnd, POINT *point) {
         return FALSE;
     }
     point->x += w->rect.left;
-    point->y += w->rect.top;
+    point->y += w->rect.top + WBMenuBarHeight(w);
     return TRUE;
 }
 
@@ -507,7 +520,7 @@ BOOL ScreenToClient(HWND hwnd, POINT *point) {
         return FALSE;
     }
     point->x -= w->rect.left;
-    point->y -= w->rect.top;
+    point->y -= w->rect.top + WBMenuBarHeight(w);
     return TRUE;
 }
 
@@ -729,9 +742,13 @@ WBDC *WBCreateScreenDC(WBWindow *w) {
     if (w != NULL) {
         RECT scr = {0, 0, g_wb.screen_w, g_wb.screen_h};
         RECT clip;
+        int bar = WBMenuBarHeight(w);
         WBRectIntersect(&clip, &w->rect, &scr);
+        /* Client origin sits below the nonclient menu bar. */
+        if (clip.top < w->rect.top + bar) clip.top = w->rect.top + bar;
+        if (clip.bottom < clip.top) clip.bottom = clip.top;
         dc->s.org_x = (int)w->rect.left;
-        dc->s.org_y = (int)w->rect.top;
+        dc->s.org_y = (int)w->rect.top + bar;
         dc->s.clip.x = (int)clip.left;
         dc->s.clip.y = (int)clip.top;
         dc->s.clip.w = (int)(clip.right - clip.left);
@@ -828,11 +845,20 @@ HDC BeginPaint(HWND hwnd, struct tagPAINTSTRUCT *ps) {
     return (HDC)WBHandleEncode((void *)(dc));
 }
 
+/* Repaint the menu bar of hwnd's root ancestor after any paint, so the bar
+ * survives client-area redraws that overlap the top strip. */
+static void WBRepaintAncestorMenuBar(WBWindow *w) {
+    while (w != NULL && w->parent != NULL) {
+        w = w->parent;
+    }
+    WBDrawMenuBarForWindow(w); /* no-op when w or w->menu is NULL */
+}
+
 BOOL EndPaint(HWND hwnd, const struct tagPAINTSTRUCT *ps) {
-    (void)hwnd;
     if (ps != NULL && ps->hdc != NULL) {
         ReleaseDC(hwnd, ps->hdc);
     }
+    WBRepaintAncestorMenuBar(WBWindowFromHandle(hwnd));
     g_wb.present_dirty = 1;
     return TRUE;
 }
@@ -845,6 +871,7 @@ BOOL UpdateWindow(HWND hwnd) {
     if (w->dirty && w->wndproc != NULL && WBWindowVisible(w)) {
         w->wndproc(hwnd, WM_PAINT, 0, 0);
     }
+    WBRepaintAncestorMenuBar(w);
     WBPresent();
     return TRUE;
 }

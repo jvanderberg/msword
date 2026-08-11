@@ -424,6 +424,20 @@ int IntersectClipRect(HDC hdc, int left, int top, int right, int bottom) {
     return WBClipResult(&dc->s.clip);
 }
 
+int GetClipBox(HDC hdc, LPRECT rect) {
+    /* Report the current clip rect in logical coordinates (device coords
+     * minus the DC origin, mirroring how IntersectClipRect maps inputs). */
+    WBDC *dc = WBDCFromHandle(hdc);
+    if (dc == NULL || rect == NULL) {
+        return ERROR;
+    }
+    rect->left = dc->s.clip.x - dc->s.org_x;
+    rect->top = dc->s.clip.y - dc->s.org_y;
+    rect->right = rect->left + dc->s.clip.w;
+    rect->bottom = rect->top + dc->s.clip.h;
+    return WBClipResult(&dc->s.clip);
+}
+
 int ExcludeClipRect(HDC hdc, int left, int top, int right, int bottom) {
     /* TODO: single-rect clip model cannot represent a hole; only handle the
      * cases where the excluded rect clips a full edge span, else no-op. */

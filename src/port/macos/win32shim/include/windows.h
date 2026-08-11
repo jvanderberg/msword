@@ -2072,6 +2072,7 @@ typedef struct tagLOGFONT LOGFONTA;
 typedef struct tagTEXTMETRIC TEXTMETRICA;
 typedef int (*FONTENUMPROCA)(const void *lf, const void *tm, DWORD type,
                              LPARAM lParam);
+int EnumFontsA(HDC hdc, LPCSTR face, FONTENUMPROCA proc, LPARAM lParam);
 int EnumFontFamiliesA(HDC hdc, LPCSTR family, FONTENUMPROCA proc,
                       LPARAM lParam);
 
@@ -2193,6 +2194,8 @@ BOOL GetTextMetrics(HDC hdc, struct tagTEXTMETRIC *out);
 DWORD GetTextExtent(HDC hdc, LPCSTR text, int count);
 BOOL MoveTo(HDC hdc, int x, int y); /* engine wrapper in opus_win16_platform */
 int GetDeviceCaps(HDC hdc, int index);
+int GetClipBox(HDC hdc, LPRECT rect);
+BOOL Yield(void);
 int SetROP2(HDC hdc, int mode);
 COLORREF SetBkColor(HDC hdc, COLORREF color);
 HBITMAP CreateBitmap(int w, int h, UINT planes, UINT bpp, const void *bits);

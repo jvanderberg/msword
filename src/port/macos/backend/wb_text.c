@@ -435,3 +435,158 @@ BOOL GetTextMetricsA(HDC hdc, TEXTMETRICA *tm) {
 BOOL GetTextMetrics(HDC hdc, TEXTMETRICA *tm) {
     return GetTextMetricsA(hdc, tm);
 }
+
+/* ---- font enumeration --------------------------------------------------
+ * The engine builds its master font table (vhsttbFont) by enumerating the
+ * printer DC's fonts in FillHsttbPaf (SYSCHG.C) via EnumFontsA with a
+ * modern-signature callback; the SDM dialog runtime uses
+ * EnumFontFamiliesExA to fill the Format/Character font list. We report a
+ * small classic Win3.x face set, each backed by a real .ttf the renderer
+ * can load. All faces are reported as TRUETYPE_FONTTYPE so FontNameEnum
+ * takes its vector-font path (canned point sizes) and never needs a
+ * per-size raster enumeration. */
+
+typedef struct WBEnumFace {
+    const char *name;      /* face name reported to the callback */
+    const char *path;      /* backing file used for metrics */
+    BYTE pitch_and_family; /* LOGFONT lfPitchAndFamily */
+    BYTE charset;
+} WBEnumFace;
+
+static const WBEnumFace g_enum_faces[] = {
+    { "Tms Rmn",         "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+      (BYTE)(FF_ROMAN | VARIABLE_PITCH),  ANSI_CHARSET },
+    { "Times New Roman", "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+      (BYTE)(FF_ROMAN | VARIABLE_PITCH),  ANSI_CHARSET },
+    { "Helv",            "/System/Library/Fonts/Supplemental/Arial.ttf",
+      (BYTE)(FF_SWISS | VARIABLE_PITCH),  ANSI_CHARSET },
+    { "Arial",           "/System/Library/Fonts/Supplemental/Arial.ttf",
+      (BYTE)(FF_SWISS | VARIABLE_PITCH),  ANSI_CHARSET },
+    { "Courier",         "/System/Library/Fonts/Supplemental/Courier New.ttf",
+      (BYTE)(FF_MODERN | FIXED_PITCH),    ANSI_CHARSET },
+    { "Courier New",     "/System/Library/Fonts/Supplemental/Courier New.ttf",
+      (BYTE)(FF_MODERN | FIXED_PITCH),    ANSI_CHARSET },
+    { "Symbol",          "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+      (BYTE)(FF_ROMAN | VARIABLE_PITCH),  SYMBOL_CHARSET },
+    { "System",          "/System/Library/Fonts/Supplemental/Arial.ttf",
+      (BYTE)(FF_SWISS | VARIABLE_PITCH),  ANSI_CHARSET },
+    { "Terminal",        "/System/Library/Fonts/Supplemental/Courier New.ttf",
+      (BYTE)(FF_MODERN | FIXED_PITCH),    OEM_CHARSET },
+};
+#define WB_ENUM_FACE_COUNT (sizeof(g_enum_faces) / sizeof(g_enum_faces[0]))
+
+/* Fill a LOGFONT + TEXTMETRIC pair for one face at a nominal 12pt-ish
+ * pixel height. Returns 0 if the backing file cannot be opened. */
+static int WBFillEnumFont(const WBEnumFace *face, LOGFONTA *lf,
+                          TEXTMETRICA *tm) {
+    TTF_Font *f;
+    int adv = 0, minx, maxx, miny, maxy;
+    const int height = 16;
+
+    if (!g_ttf_ready) {
+        if (TTF_Init() != 0) {
+            return 0;
+        }
+        g_ttf_ready = 1;
+    }
+    f = TTF_OpenFont(face->path, height);
+    if (f == NULL) {
+        return 0;
+    }
+
+    memset(lf, 0, sizeof(*lf));
+    lf->lfHeight = height;
+    lf->lfWeight = FW_NORMAL;
+    lf->lfCharSet = face->charset;
+    lf->lfPitchAndFamily = face->pitch_and_family;
+    snprintf(lf->lfFaceName, LF_FACESIZE, "%s", face->name);
+
+    memset(tm, 0, sizeof(*tm));
+    tm->tmAscent = TTF_FontAscent(f);
+    tm->tmDescent = -TTF_FontDescent(f);
+    tm->tmHeight = tm->tmAscent + tm->tmDescent;
+    tm->tmInternalLeading = tm->tmHeight - height;
+    if (tm->tmInternalLeading < 0) {
+        tm->tmInternalLeading = 0;
+    }
+    tm->tmExternalLeading = TTF_FontLineSkip(f) - tm->tmHeight;
+    if (tm->tmExternalLeading < 0) {
+        tm->tmExternalLeading = 0;
+    }
+    if (TTF_GlyphMetrics(f, 'x', &minx, &maxx, &miny, &maxy, &adv) != 0 ||
+        adv <= 0) {
+        adv = tm->tmHeight / 2;
+    }
+    tm->tmAveCharWidth = adv > 0 ? adv : 1;
+    if (TTF_GlyphMetrics(f, 'W', &minx, &maxx, &miny, &maxy, &adv) == 0 &&
+        adv > 0) {
+        tm->tmMaxCharWidth = adv;
+    } else {
+        tm->tmMaxCharWidth = tm->tmAveCharWidth * 2;
+    }
+    tm->tmWeight = FW_NORMAL;
+    tm->tmFirstChar = 32;
+    tm->tmLastChar = 255;
+    tm->tmDefaultChar = '?';
+    tm->tmBreakChar = ' ';
+    tm->tmDigitizedAspectX = 96;
+    tm->tmDigitizedAspectY = 96;
+    tm->tmPitchAndFamily = face->pitch_and_family;
+    tm->tmCharSet = face->charset;
+    TTF_CloseFont(f);
+    return 1;
+}
+
+/* Core walker: face == NULL/"" enumerates every face once; otherwise the
+ * named face only. Honors the callback's stop-on-zero convention and
+ * returns the last callback return value (Win32 contract). */
+static int WBEnumFontsCore(LPCSTR face, FONTENUMPROCA proc, LPARAM lParam,
+                           BYTE charset) {
+    size_t i;
+    int ret = 1;
+    LOGFONTA lf;
+    TEXTMETRICA tm;
+
+    if (proc == NULL) {
+        return 0;
+    }
+    for (i = 0; i < WB_ENUM_FACE_COUNT; ++i) {
+        const WBEnumFace *fe = &g_enum_faces[i];
+        if (face != NULL && face[0] != '\0' &&
+            strncasecmp(face, fe->name, LF_FACESIZE) != 0) {
+            continue;
+        }
+        if (charset != DEFAULT_CHARSET && charset != fe->charset) {
+            continue;
+        }
+        if (!WBFillEnumFont(fe, &lf, &tm)) {
+            continue;
+        }
+        ret = proc(&lf, &tm, TRUETYPE_FONTTYPE, lParam);
+        if (ret == 0) {
+            return 0;
+        }
+    }
+    return ret;
+}
+
+int EnumFontsA(HDC hdc, LPCSTR face, FONTENUMPROCA proc, LPARAM lParam) {
+    (void)hdc;
+    return WBEnumFontsCore(face, proc, lParam, DEFAULT_CHARSET);
+}
+
+int EnumFontFamiliesA(HDC hdc, LPCSTR family, FONTENUMPROCA proc,
+                      LPARAM lParam) {
+    (void)hdc;
+    return WBEnumFontsCore(family, proc, lParam, DEFAULT_CHARSET);
+}
+
+int EnumFontFamiliesExA(HDC hdc, void *lf, FONTENUMPROCA proc, LPARAM lParam,
+                        DWORD flags) {
+    const LOGFONTA *plf = (const LOGFONTA *)lf;
+    (void)hdc;
+    (void)flags;
+    return WBEnumFontsCore(plf != NULL ? plf->lfFaceName : NULL, proc, lParam,
+                           plf != NULL ? plf->lfCharSet
+                                       : (BYTE)DEFAULT_CHARSET);
+}

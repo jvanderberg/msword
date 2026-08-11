@@ -264,7 +264,6 @@ STUB0(EmptyClipboard)
 STUB0(EnableMenuItem)
 STUB0(EndMenu)
 STUB0(EnumClipboardFormats)
-STUB0(EnumFontsA)
 STUB0(EnumMetaFile)
 STUB0(EnumWindows)
 STUB0(Escape)
@@ -274,7 +273,6 @@ STUB0(GetBitmapBits)
 STUB0(GetBkColor)
 STUB0(GetCaretBlinkTime)
 STUB0(GetCharWidth)
-STUB0(GetClipBox)
 STUB0(GetClipboardFormatName)
 STUB0(GetClipboardOwner)
 STUB0(GetDoubleClickTime)
@@ -315,4 +313,8 @@ STUB0(UnhookWindowsHook)
 STUB0(ValidateRect)
 STUB0(VkKeyScanA)
 STUB0(WaitMessage)
-STUB0(Yield)
+
+/* Yield: called from the engine's idle loops (OurYield/quit paths); a real
+ * silent no-op — cooperative multitasking has no meaning here, and logging
+ * would spam every idle pass. */
+WEAK BOOL Yield(void) { return TRUE; }
