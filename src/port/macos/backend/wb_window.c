@@ -615,9 +615,14 @@ static LONG_PTR WBGetWindowLong(HWND hwnd, int index) {
         return 0;
     }
     if (index >= 0) {
-        /* Byte offset into cbWndExtra; Word uses 0, 2, 4... slots. Map any
-         * offset within one pointer-slot to that slot. */
-        unsigned slot = (unsigned)index / sizeof(LONG_PTR);
+        /* Byte offset into cbWndExtra. Word's WindowWord users (struct RSBS
+         * in rsb.c) store int fields at byte offsets 0,4,8,12,16,20, so the
+         * mapping granularity must be 4 bytes — an 8-byte granularity made
+         * fVert(12) share a slot with fBlank(8), which turned the vertical
+         * scroll bar into a garbled horizontal one. Pointer users
+         * (GetWindowLongPtr) only ever use offset 0, so giving each 4-byte
+         * offset a full LONG_PTR slot is safe. */
+        unsigned slot = (unsigned)index / 4;
         return slot < 8 ? w->extra[slot] : 0;
     }
     switch (index) {
@@ -646,7 +651,7 @@ static LONG_PTR WBSetWindowLong(HWND hwnd, int index, LONG_PTR value) {
     }
     prev = WBGetWindowLong(hwnd, index);
     if (index >= 0) {
-        unsigned slot = (unsigned)index / sizeof(LONG_PTR);
+        unsigned slot = (unsigned)index / 4; /* see WBGetWindowLong */
         if (slot < 8) w->extra[slot] = value;
         return prev;
     }

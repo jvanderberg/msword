@@ -76,27 +76,97 @@ HBITMAP CreateBitmap(int width, int height, UINT planes, UINT bpp,
     return WBCreateBitmapObj(width, height);
 }
 
-/* LoadBitmap: resource loading is not wired up; return a deterministic
- * 16x16 gray/checker placeholder so SelectObject/BitBlt paths work. */
+/* LoadBitmap: resource loading is not wired up. For the OEM (OBM_*) stock
+ * bitmaps Word's self-drawn scroll bars stretch onto the screen (rsb.c
+ * FInitRSB/RSBPaintBms), synthesize classic Win3.x visuals: light-gray
+ * face, black outline, black arrow glyph. Anything else gets a plain
+ * button-face gray tile so stray blits stay clean (the old checker
+ * placeholder rendered as a garbled strip). */
+static void WBSetPx(SDL_Surface *s, int x, int y, Uint32 c) {
+    if (x >= 0 && x < s->w && y >= 0 && y < s->h) {
+        *((Uint32 *)((Uint8 *)s->pixels + y * s->pitch) + x) = c;
+    }
+}
+
 HBITMAP LoadBitmapA(HINSTANCE instance, LPCSTR name) {
     HBITMAP bm;
     WBGdiObj *o;
-    int x, y;
+    SDL_Surface *s;
+    Uint32 face, black;
+    unsigned id = 0;
+    int x, y, i;
     (void)instance;
-    (void)name;
     WBEnsureInit();
+    if (((uintptr_t)name >> 16) == 0) {
+        id = (unsigned)(uintptr_t)name;
+    }
     bm = WBCreateBitmapObj(16, 16);
     o = WBObjFromHandle((HGDIOBJ)bm);
-    if (o != NULL && o->surface != NULL) {
-        for (y = 0; y < 16; ++y) {
-            for (x = 0; x < 16; ++x) {
-                Uint32 *px = (Uint32 *)((Uint8 *)o->surface->pixels +
-                                        y * o->surface->pitch) + x;
-                *px = ((x ^ y) & 1)
-                          ? SDL_MapRGB(o->surface->format, 192, 192, 192)
-                          : SDL_MapRGB(o->surface->format, 128, 128, 128);
+    if (o == NULL || o->surface == NULL) {
+        return bm;
+    }
+    s = o->surface;
+    face = SDL_MapRGB(s->format, 192, 192, 192);
+    black = SDL_MapRGB(s->format, 0, 0, 0);
+    SDL_FillRect(s, NULL, face);
+    switch (id) {
+    case OBM_UPARROW:
+    case OBM_UPARROWD:
+    case OBM_OLD_UPARROW:
+    case OBM_DNARROW:
+    case OBM_DNARROWD:
+    case OBM_OLD_DNARROW: {
+        int down = (id == OBM_DNARROW || id == OBM_DNARROWD ||
+                    id == OBM_OLD_DNARROW);
+        /* outline box */
+        for (i = 0; i < 16; ++i) {
+            WBSetPx(s, i, 0, black);
+            WBSetPx(s, i, 15, black);
+            WBSetPx(s, 0, i, black);
+            WBSetPx(s, 15, i, black);
+        }
+        /* triangle glyph, 6 rows */
+        for (y = 0; y < 6; ++y) {
+            int row = down ? 10 - y : 5 + y;
+            for (x = 7 - y; x <= 8 + y; ++x) {
+                WBSetPx(s, x, row, black);
             }
         }
+        break;
+    }
+    case OBM_LFARROW:
+    case OBM_LFARROWD:
+    case OBM_OLD_LFARROW:
+    case OBM_RGARROW:
+    case OBM_RGARROWD:
+    case OBM_OLD_RGARROW: {
+        int right = (id == OBM_RGARROW || id == OBM_RGARROWD ||
+                     id == OBM_OLD_RGARROW);
+        for (i = 0; i < 16; ++i) {
+            WBSetPx(s, i, 0, black);
+            WBSetPx(s, i, 15, black);
+            WBSetPx(s, 0, i, black);
+            WBSetPx(s, 15, i, black);
+        }
+        for (x = 0; x < 6; ++x) {
+            int col = right ? 10 - x : 5 + x;
+            for (y = 7 - x; y <= 8 + x; ++y) {
+                WBSetPx(s, col, y, black);
+            }
+        }
+        break;
+    }
+    case OBM_BTSIZE:
+    case OBM_SIZE:
+        /* size box: gray face with a diagonal grip hint */
+        for (i = 4; i < 16; ++i) {
+            WBSetPx(s, i, i, black);
+            WBSetPx(s, i, i - 4, black);
+        }
+        break;
+    default:
+        /* plain button-face tile */
+        break;
     }
     return bm;
 }
