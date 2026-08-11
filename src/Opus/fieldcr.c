@@ -83,7 +83,7 @@ extern struct CA        caPara;
 #ifdef DEBUG
 int docLastFetchVisi = docNil;
 CP cpFirstNextFetchVisi = cpNil;
-CP CpNextVisiInOutline();
+CP CpNextVisiInOutline(int, int, CP);
 #endif /* DEBUG */
 
 #if defined(DEBUG) || defined(OPUS_X64)
@@ -1455,10 +1455,7 @@ BOOL fFetch;
 #if defined(DEBUG) || defined(OPUS_X64) /* coded inline in fieldcrn.asm */
 /* return the cpFirst of the next pad after cp that is fShow */
 /* %%Function:CpNextVisiInOutline %%Owner:peterj */
-HANDNATIVE CP CpNextVisiInOutline(ww, doc, cp)
-int ww;
-int doc;
-CP cp;
+HANDNATIVE CP CpNextVisiInOutline(int ww, int doc, CP cp)
 {
 	int ipad;
 	int ipadMac;

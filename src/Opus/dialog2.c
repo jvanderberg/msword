@@ -167,13 +167,7 @@ BOOL fZa;
 /* NOTE: Not a real parse function!  This is called by parse functions. */
 /*  %%Function:  WParseIntRange  %%Owner:  bobz       */
 
-WORD WParseIntRange(tmm, sz, ppv, bArg, tmc, wLow, wHigh)
-TMM tmm;
-char * sz;
-void ** ppv;
-WORD bArg;
-TMC tmc;
-int wLow, wHigh;
+WORD WParseIntRange(TMM tmm, char * sz, void ** ppv, WORD bArg, TMC tmc, WORD wLow, WORD wHigh)
 {
 	int w;
 	DPV dpv;

@@ -31,7 +31,7 @@ BOOL fElActive = FALSE;
 #define LibCur()	(Global(libBufStart) + Global(ibBufCur))
 
 
-VOID RtError();
+VOID RtError(RERR);
 VOID StopHeli();
 VOID CleanupEl();
 
@@ -419,8 +419,7 @@ VOID (*pfnDebug)();
 
 
 /* %%Function:RtError %%Owner:bradch */
-VOID RtError(rerr)
-RERR rerr;
+VOID RtError(RERR rerr)
 {
 	ENV *penv, huge *hpenv;
 	extern RERR vrerr;
