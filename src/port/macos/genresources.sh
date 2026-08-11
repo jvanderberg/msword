@@ -80,6 +80,6 @@ echo "==> dialog-check tables (MKDLG)"
 
 echo "==> menu-help + elx info headers"
 python3 "$SRC/port/macos/gen_menuhelp.py" "$GEN/MENUHELP.TXT" "$GEN/menuhelp.h"
-cp "$SRC/port/original/elxinfo.h" "$GEN/elxinfo.h"
+python3 "$SRC/port/macos/gen_elxinfo.py" "$SRC/OpusEtAl/tools/src/mergeelx.c" "$GEN/elxinfo.h"
 
 echo "==> generated inputs ready in $GEN"
