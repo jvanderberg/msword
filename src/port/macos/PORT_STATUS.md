@@ -13,12 +13,14 @@ spirit; all adaptation lives at the port boundary.
   the 19-file `opus_x64_runtime` layer. `libopus_engine.a` builds.
 - **`WORD1` links** (native arm64) against the SDL2 backend + weak stub
   layer.
-- **Word boots through its ENTIRE init** — window/font/screen constants,
-  the full command + menu-bar system, the system menu, and document-window
-  creation — and enters the editor.
-- **Current blocker:** an infinite repaint loop in the status-line path
-  before the main message loop is reached (details below). No pixels
-  captured yet.
+- **WORD IS EDITING TEXT (2026-08-11).** Full boot into the main message
+  loop; the `word_smoke` harness scenario types two paragraphs into the
+  real engine and validates screenshots against blessed goldens
+  (`harness/goldens/word_smoke/`). Deterministic across rebuilds.
+- **Next:** menu bar / ribbon / status line pixels are not drawn yet
+  (document area + scrollbar render; top chrome mostly blank); the
+  remaining `[stub]`/`[stub2]` log lines during boot are the worklist
+  (SetMenu/DrawMenuBar, GetClipBox, printer-DC, out-of-range ftc warning).
 
 ## How to build & run
 
@@ -106,37 +108,37 @@ python3 harness/run_tests.py --binary build/macos/WORD1 --only word --bless
    handles (zeroed memory → magic-check rejects cleanly, no fault).
 7. `opus_modern_formats.cpp` (DOCX/PDF export) is **excluded** on macOS —
    needs Windows OPC COM (`msopc.h`). Its entry points are stubbed.
+8. **`LONG` is 32-bit (`typedef int`), never `long`.** Windows is LLP64;
+   the engine casts its 16-byte `struct RC`/`struct PT` to `RECT*`/`POINT*`
+   constantly, so an 8-byte LONG makes every such API call a 16-byte stack
+   buffer overflow. This masqueraded as an "infinite repaint loop" (the
+   overflow clobbered a paint-loop counter). Pointer-sized things use
+   `LONG_PTR`/`LPARAM`, which stay 64-bit.
 
-## The current bug (next task)
+## SOLVED (2026-08-11): the status-line "repaint loop" + eidSessionComplex
 
-Profile pins 100% of time here, unchanged from 7s to 18s (infinite loop):
+Both symptoms had one root cause each; both are gotcha-class:
 
-```
-ElNewFile → ErrorEidProc → ErrorIemdSzIIcon (error.c:1199)
-  → DisplayHelpPrompt (statline.c:878) → DisplayStatLinePrompt
-  → DisplayStatL3 (statline.c:1345) → UpdateWindow (wb_window.c:846)
-  → StatLineWndProc → ... GetClientRect
-```
-
-`ElNewFile` raises `eidSessionComplex` ("Cannot open window; too many
-open") — but note `FCreateMw` itself now SUCCEEDS (its `FailExit` is never
-reached), so the eid is being set on a *different* condition inside
-ElNewFile that should be traced next (open.c around 1355 vs 269; the doc
-vs template NEW path).
-
-Independently, the loop itself is a backend-paint issue: `UpdateWindow()`
-sends `WM_PAINT` while `w->dirty`, but `dirty` is cleared in
-`BeginPaint`/`EndPaint`. If `StatLineWndProc`'s paint path doesn't do a
-matching BeginPaint/EndPaint (or InvalidateRect re-dirties inside paint),
-the window never validates and the caller repaints forever. **Check
-`BeginPaint`/`EndPaint` clear `w->dirty` and `w->dirty_rect`, and that
-UpdateWindow does not re-enter.** Cross-reference Wine's
-`dlls/user32/painting.c` (`NtUserBeginPaint`/`redraw_window`/`update_now`)
-for the correct validate-on-paint ordering — as a *semantics reference
-only* (see decision below).
-
-Likely 1–2 focused fixes from here to the main message loop, then the
-`word_smoke` harness scenario takes the first real screenshot.
+1. **`LONG` must be 32-bit (gotcha #8).** The shim had `typedef long LONG`
+   (8 bytes on LP64). The engine casts `struct RC` (4 × int, 16 bytes) to
+   `LPRECT` everywhere (`GetClientRect((LPRECT)prc)` in
+   `SetRectIsi3`, and dozens more RC↔RECT / PT↔POINT casts). With 8-byte
+   LONG fields, RECT was 32 bytes, so every such call **wrote 16 bytes past
+   the stack struct** — in `StatLineWndProc`'s WM_PAINT it clobbered the
+   loop variable `isi`, making the bounded 26-iteration paint loop spin
+   forever. It was never a paint-validation bug; UpdateWindow/BeginPaint
+   semantics were fine. Fix: `typedef int LONG` (matches real Windows
+   LLP64, which the x64 fork was built for). One knock-on: `LWholeFromNum`
+   is declared `extern long` in engine .c files — its ourmath.h decl and
+   mathapi.c def now say `long` explicitly.
+2. **`eidSessionComplex` was FCreateMw failing on the system menu.**
+   `FCreateMw` (open.c:502) converts the SC_TASKLIST ("Switch To...") item
+   to "&Next Window" via `ChangeMenu(..., MF_CHANGE)`; the backend's
+   default system menu didn't have that item, so the conversion failed →
+   `FailExit` → "Cannot open window; too many open". Fix: `GetSystemMenu`
+   is now truly **per-window** (`WBWindow.sysmenu`) and builds the exact
+   Win3.x shape FCreateMw's 1987 "major assumptions" comment expects:
+   Restore/Move/Size/Minimize/Maximize/sep/Close/sep/Switch To (SC_TASKLIST).
 
 ## Decision: Wine as a reference (2026-08-11)
 

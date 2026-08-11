@@ -45,8 +45,10 @@ typedef unsigned short WORD;
 typedef unsigned int DWORD;
 typedef unsigned int UINT;
 typedef int INT;
-typedef long LONG; /* 64-bit on LP64; revisit any struct persisted to disk */
-typedef unsigned long ULONG;
+typedef int LONG;          /* Windows LONG is ALWAYS 32-bit (LLP64); the engine
+                              casts struct RC(4x int) <-> RECT, PT <-> POINT, so
+                              an 8-byte LONG corrupts the stack at every cast. */
+typedef unsigned int ULONG;
 typedef short SHORT;
 typedef unsigned short USHORT;
 typedef char CHAR;

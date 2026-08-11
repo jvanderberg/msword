@@ -123,7 +123,8 @@ union RRU
 
 
 /* functions to/from NUM */
-LONG LWholeFromNum ();
+long LWholeFromNum ();	/* engine .c files declare `extern long`; keep in sync
+				   (shim LONG is 32-bit, C long is 64-bit here) */
 MakeNum ();
 CchSzWholeNum ();
 CchSzFractNum ();

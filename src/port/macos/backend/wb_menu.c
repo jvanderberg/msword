@@ -270,16 +270,20 @@ int GetMenuStringW(HMENU h, UINT id, wchar_t *out, int max, UINT flags) {
     return n;
 }
 
-/* Per-process system menu, created on first request with the standard
- * Win3.x entries; Word appends its "Run..." command to it at startup. */
+/* Per-window system menu, created on first request with the standard
+ * Win3.x entries (FCreateMw's "major assumptions" comment in open.c depends
+ * on this exact shape, incl. the Switch To/SC_TASKLIST item it renames to
+ * "Next Window"); Word also appends its "Run..." command at startup. */
 HMENU GetSystemMenu(HWND hwnd, BOOL revert) {
-    static WBMenu *sysmenu;
-    (void)hwnd;
-    if (revert && sysmenu != NULL) {
-        DestroyMenu((HMENU)sysmenu);
-        sysmenu = NULL;
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    if (w == NULL) {
+        return NULL;
     }
-    if (sysmenu == NULL) {
+    if (revert && w->sysmenu != NULL) {
+        DestroyMenu((HMENU)w->sysmenu);
+        w->sysmenu = NULL;
+    }
+    if (w->sysmenu == NULL) {
         HMENU h = CreateMenu();
         AppendMenuA(h, MF_STRING, SC_RESTORE, "&Restore");
         AppendMenuA(h, MF_STRING, SC_MOVE, "&Move");
@@ -288,7 +292,9 @@ HMENU GetSystemMenu(HWND hwnd, BOOL revert) {
         AppendMenuA(h, MF_STRING, SC_MAXIMIZE, "Ma&ximize");
         AppendMenuA(h, MF_SEPARATOR, 0, NULL);
         AppendMenuA(h, MF_STRING, SC_CLOSE, "&Close");
-        sysmenu = (WBMenu *)h;
+        AppendMenuA(h, MF_SEPARATOR, 0, NULL);
+        AppendMenuA(h, MF_STRING, SC_TASKLIST, "Switch &To...");
+        w->sysmenu = (WBMenu *)WBMenuFromHandle(h);
     }
-    return (HMENU)WBHandleEncode((void *)(sysmenu));
+    return (HMENU)WBHandleEncode((void *)(w->sysmenu));
 }

@@ -89,6 +89,7 @@ typedef struct WBWindow {
     RECT dirty_rect; /* screen coordinates */
     int erase_pending;
     int destroyed;
+    struct WBMenu *sysmenu; /* lazily created per-window system menu */
 } WBWindow;
 
 typedef struct WBWndClass {
