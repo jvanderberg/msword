@@ -21,12 +21,12 @@
 #define FAR	far
 #endif
 #define NEAR
-#define LONG	long
+#define LONG	int	/* 32-bit on-disk quantity; long is 8 bytes on LP64 */
 #define VOID	void
 
 typedef unsigned char	BYTE;
 typedef unsigned short	WORD;
-typedef unsigned long  DWORD;
+typedef unsigned int   DWORD;	/* 32-bit on-disk quantity on LP64 too */
 typedef int	  BOOL;
 typedef char	 *PSTR;
 typedef char NEAR *NPSTR;

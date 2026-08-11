@@ -209,7 +209,7 @@ char szToken [256] = "";
 
 main(argc, argv)
 int argc;
-SZ argv [];
+char *argv [];
 {
 	if (argc != 3)
 		UsageExit();
