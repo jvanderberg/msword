@@ -566,7 +566,7 @@ int docDot;
 WORD imcr;
 {
 	extern int GetInfoElx();
-	extern ELI ** HeliNew();
+	extern ELI **HeliNew(ELG, ELM, WORD (*)(), VOID (*)(), VOID (*)(), WORD, LONG);
 	extern int vcElParams;
 	extern BOOL vfMcrRunning;
 

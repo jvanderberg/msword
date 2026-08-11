@@ -17,6 +17,8 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "print.h"
 #include "debug.h"
 
+NATIVE CP CpFirstNonBlank(int, CP);
+
 #ifdef MAC
 #include "mac.h"
 #endif

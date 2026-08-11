@@ -80,10 +80,10 @@ extern struct CHP	vchpStc;
 extern struct MERR	vmerr;
 extern struct CA        caPara;
 
+CP CpNextVisiInOutline(int, int, CP);
 #ifdef DEBUG
 int docLastFetchVisi = docNil;
 CP cpFirstNextFetchVisi = cpNil;
-CP CpNextVisiInOutline(int, int, CP);
 #endif /* DEBUG */
 
 #if defined(DEBUG) || defined(OPUS_X64)

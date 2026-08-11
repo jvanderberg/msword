@@ -1429,7 +1429,7 @@ LUnlockDone:
 		extern WORD CchReadDDESource();
 		extern int ElaDebug();
 		extern int GetInfoElx();
-		extern ELI ** HeliNew();
+		extern ELI **HeliNew(ELG, ELM, WORD (*)(), VOID (*)(), VOID (*)(), WORD, LONG);
 		extern BOOL vfElDisableInput;
 		extern BOOL vfElFunc;
 		extern BOOL vcElParams;
