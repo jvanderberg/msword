@@ -287,7 +287,7 @@ int cmm;
 		pele->celpMac = psy->cagdMax;
 		pelpSrc = (ARD *) (&psy->stName[psy->stName[0] + 1]);
 		if (psy->stName[0] == 0)
-			(WORD *) pelpSrc += 1;
+			pelpSrc = (char *)((WORD *)pelpSrc + 1);
 		bltb(pelpSrc, pele->rgelp, psy->cagdMax);
 		}
 #ifdef DEBUG
