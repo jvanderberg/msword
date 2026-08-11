@@ -17,10 +17,16 @@ spirit; all adaptation lives at the port boundary.
   loop; the `word_smoke` harness scenario types two paragraphs into the
   real engine and validates screenshots against blessed goldens
   (`harness/goldens/word_smoke/`). Deterministic across rebuilds.
-- **Next:** menu bar / ribbon / status line pixels are not drawn yet
-  (document area + scrollbar render; top chrome mostly blank); the
-  remaining `[stub]`/`[stub2]` log lines during boot are the worklist
-  (SetMenu/DrawMenuBar, GetClipBox, printer-DC, out-of-range ftc warning).
+- **Word LOOKS like Word (commits 9b1e4e4, cddc804):** menu bar
+  (File…Help), document text at correct 10pt Normal metrics, status line
+  at the bottom, clean Win3.x vertical scrollbar. Real font enumeration,
+  GetClipBox, silent Yield; printer DC opt-in via `WB_PRINTER_DEVICE=1`
+  (authentically shifts line-format metrics — enable + re-bless goldens
+  deliberately).
+- **Next:** menu dropdown mouse tracking + nonclient-bar hit-testing
+  (wb_input.c offsets), ribbon/toolbar area, remaining boot stubs
+  (AdjustWindowRect, LoadImage/icons, SetWindowsHook). Watch for more
+  Win16-serialized property blobs like stStsh1 (see below).
 
 ## How to build & run
 
