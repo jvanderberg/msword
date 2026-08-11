@@ -5,9 +5,21 @@
  * command line and hand control to the original WinMain.
  */
 
+#include <execinfo.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <windows.h>
+
+static void CrashHandler(int sig) {
+    void *frames[32];
+    int count = backtrace(frames, 32);
+    fprintf(stderr, "\n=== signal %d ===\n", sig);
+    backtrace_symbols_fd(frames, count, STDERR_FILENO);
+    _exit(128 + sig);
+}
 
 extern int OpusOriginalWinMain(HINSTANCE instance, HINSTANCE previous,
                                LPSTR command_line, int show);
@@ -15,6 +27,12 @@ extern int OpusOriginalWinMain(HINSTANCE instance, HINSTANCE previous,
 int main(int argc, char **argv) {
     static char command_line[1024];
     int i;
+
+    signal(SIGTRAP, CrashHandler);
+    signal(SIGSEGV, CrashHandler);
+    signal(SIGBUS, CrashHandler);
+    signal(SIGILL, CrashHandler);
+    signal(SIGABRT, CrashHandler);
 
     for (i = 1; i < argc; ++i) {
         if (i > 1) {

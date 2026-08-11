@@ -33,6 +33,7 @@ add_library(word_backend STATIC
     backend/wb_gdi.c
     backend/wb_text.c
     backend/wb_input.c
+    backend/wb_menu.c
 )
 target_include_directories(word_backend PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/win32shim/include"
@@ -110,7 +111,9 @@ list(TRANSFORM OPUS_RUNTIME_SOURCES PREPEND "${MSWORD_ROOT}/src/port/")
 
 # Weak default implementations for the whole win32 shim surface. Not linked
 # into anything yet; real backend implementations override them at link time.
-add_library(word_backend_stubs STATIC backend/win32_stubs.c)
+add_library(word_backend_stubs STATIC backend/win32_stubs.c
+    backend/win32_stubs2.c
+)
 target_include_directories(word_backend_stubs PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/win32shim/include")
 set_target_properties(word_backend_stubs PROPERTIES C_STANDARD 11)
@@ -139,11 +142,12 @@ target_compile_options(opus_engine PRIVATE
 )
 
 # ---- WORD1: the application --------------------------------------------
-add_executable(WORD1 backend/wb_main.c backend/win32_stubs2.c)
+add_executable(WORD1 backend/wb_main.c)
 set_target_properties(WORD1 PROPERTIES LINKER_LANGUAGE CXX)
 target_include_directories(WORD1 PRIVATE win32shim/include driver)
 target_link_libraries(WORD1 PRIVATE
     -Wl,-force_load,$<TARGET_FILE:opus_engine>
+    -Wl,-force_load,$<TARGET_FILE:word_backend>
     word_backend
     word_backend_stubs
     word_driver

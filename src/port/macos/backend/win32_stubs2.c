@@ -51,8 +51,15 @@ WEAK LPSTR AnsiPrev(LPCSTR start, LPCSTR p) {
     (void)start;
     return (LPSTR)(p > start ? p - 1 : p);
 }
-WEAK void AnsiToOem(LPCSTR src, LPSTR dst) { strcpy(dst, src); }
-WEAK void OemToAnsi(LPCSTR src, LPSTR dst) { strcpy(dst, src); }
+/* Win16 callers routinely pass src == dst (in-place normalization); the
+ * OEM and ANSI sets are treated as identical here, so only copy when the
+ * buffers differ (memmove: they may also overlap). */
+WEAK void AnsiToOem(LPCSTR src, LPSTR dst) {
+    if (src != dst) memmove(dst, src, strlen(src) + 1);
+}
+WEAK void OemToAnsi(LPCSTR src, LPSTR dst) {
+    if (src != dst) memmove(dst, src, strlen(src) + 1);
+}
 
 /* ---- rect geometry ----------------------------------------------------- */
 
@@ -152,27 +159,92 @@ WEAK WORD SetWindowWord(HWND h, int i, WORD v) {
 /* Startup treats NULL as failure; hand out distinct opaque values that are
  * only ever passed back to other stubs (SetCursor, DrawIconEx, ...). */
 
-static intptr_t g_next_dummy_handle = 0x51000;
+/* Dummy handles must be dereferenceable: the backend validates handles by
+ * reading a magic field, so point them at zeroed memory (magic 0 -> the
+ * backend cleanly rejects them instead of faulting). */
+static char g_dummy_handles[256][32];
+static int g_next_dummy_handle;
 
-#define STUBH(name)                                            \
-    WEAK intptr_t name() {                                     \
-        LOG_ONCE();                                            \
-        return g_next_dummy_handle += 16;                      \
+#define STUBH(name)                                                     \
+    WEAK intptr_t name() {                                              \
+        LOG_ONCE();                                                     \
+        return (intptr_t)&g_dummy_handles[g_next_dummy_handle++ & 255]; \
     }
 
-STUBH(CreateCursor)
-STUBH(CreateIcon)
-STUBH(CreateMenu)
-STUBH(CreateDC)
-STUBH(CreateIC)
 STUBH(CreateMetaFile)
-STUBH(CreateRectRgn)
-STUBH(CreateBitmapIndirect)
-STUBH(CreatePenIndirect)
-STUBH(CreateDIBitmap)
-STUBH(LoadIcon)
 STUBH(LoadImage)
-STUBH(GetSystemMenu)
+
+#define DUMMY_HANDLE() ((void *)&g_dummy_handles[g_next_dummy_handle++ & 255])
+
+WEAK HCURSOR CreateCursor(HINSTANCE inst, int xhot, int yhot, int w, int h,
+                          const void *am, const void *xm) {
+    (void)inst; (void)xhot; (void)yhot; (void)w; (void)h; (void)am; (void)xm;
+    LOG_ONCE(); return (HCURSOR)DUMMY_HANDLE();
+}
+WEAK HICON CreateIcon(HINSTANCE inst, int w, int h, BYTE planes, BYTE bpp,
+                      const BYTE *ab, const BYTE *xb) {
+    (void)inst; (void)w; (void)h; (void)planes; (void)bpp; (void)ab; (void)xb;
+    LOG_ONCE(); return (HICON)DUMMY_HANDLE();
+}
+WEAK HRGN CreateRectRgn(int l, int t, int r, int b) {
+    (void)l; (void)t; (void)r; (void)b;
+    LOG_ONCE(); return (HRGN)DUMMY_HANDLE();
+}
+WEAK HBITMAP CreateDIBitmap(HDC hdc, const void *hdr, DWORD init,
+                            const void *bits, const void *bmi, UINT usage) {
+    (void)hdc; (void)hdr; (void)init; (void)bits; (void)bmi; (void)usage;
+    LOG_ONCE(); return (HBITMAP)DUMMY_HANDLE();
+}
+WEAK HMENU GetSystemMenu(HWND hwnd, BOOL revert) {
+    (void)hwnd; (void)revert;
+    LOG_ONCE(); return NULL;
+}
+WEAK HANDLE LoadLibraryA(LPCSTR name) { (void)name; LOG_ONCE(); return NULL; }
+WEAK HWND FindWindowA(LPCSTR c, LPCSTR t) { (void)c; (void)t; LOG_ONCE(); return NULL; }
+WEAK HWND GetTopWindow(HWND h) { (void)h; LOG_ONCE(); return NULL; }
+WEAK HWND GetNextWindow(HWND h, UINT c) { (void)h; (void)c; LOG_ONCE(); return NULL; }
+WEAK HWND WindowFromPoint(POINT p) { (void)p; LOG_ONCE(); return NULL; }
+WEAK HANDLE GetClipboardData(UINT f) { (void)f; LOG_ONCE(); return NULL; }
+WEAK FARPROC SetWindowsHook(int t, FARPROC p) { (void)t; (void)p; LOG_ONCE(); return NULL; }
+WEAK LRESULT DefHookProc(int c, WPARAM w, LPARAM l, FARPROC *n) {
+    (void)c; (void)w; (void)l; (void)n; LOG_ONCE(); return 0;
+}
+WEAK HANDLE GlobalWire(HGLOBAL m) { LOG_ONCE(); return (HANDLE)m; }
+
+WEAK HICON LoadIcon(HINSTANCE instance, LPCSTR name) {
+    (void)instance; (void)name;
+    LOG_ONCE();
+    return (HICON)(void *)&g_dummy_handles[g_next_dummy_handle++ & 255];
+}
+WEAK HICON LoadIconA(HINSTANCE instance, LPCSTR name) {
+    return LoadIcon(instance, name);
+}
+
+/* CreateDC/CreateIC("DISPLAY", ...): the engine measures screen fonts and
+ * metrics through these; hand out a real backend memory DC so SelectObject
+ * and text metrics work on it. */
+/* Backend creators not declared in the shim header. */
+extern HBITMAP CreateBitmap(int width, int height, UINT planes, UINT bpp,
+                            const void *bits);
+
+/* Indirect creators: unpack and forward to the real backend creators. */
+WEAK HBITMAP CreateBitmapIndirect(const struct tagBITMAP *bm) {
+    return CreateBitmap((int)bm->bmWidth, (int)bm->bmHeight,
+                        (UINT)bm->bmPlanes, (UINT)bm->bmBitsPixel,
+                        bm->bmBits);
+}
+WEAK HPEN CreatePenIndirect(const LOGPEN *lp) {
+    return CreatePen((int)lp->lopnStyle, (int)lp->lopnWidth.x, lp->lopnColor);
+}
+
+WEAK HDC CreateDC(LPCSTR driver, LPCSTR device, LPCSTR port, const void *init) {
+    (void)driver; (void)device; (void)port; (void)init;
+    return CreateCompatibleDC(NULL);
+}
+WEAK HDC CreateIC(LPCSTR driver, LPCSTR device, LPCSTR port, const void *init) {
+    (void)driver; (void)device; (void)port; (void)init;
+    return CreateCompatibleDC(NULL);
+}
 
 /* ---- log-once zero stubs (K&R: accept any arguments) ------------------- */
 
@@ -189,7 +261,6 @@ STUB0(BringWindowToTop)
 STUB0(CloseClipboard)
 STUB0(CloseMetaFile)
 STUB0(CombineRgn)
-STUB0(DefHookProc)
 STUB0(DeleteMetaFile)
 STUB0(DestroyIcon)
 STUB0(DrawIconEx)
@@ -202,14 +273,12 @@ STUB0(EnumMetaFile)
 STUB0(EnumWindows)
 STUB0(Escape)
 STUB0(FillRgn)
-STUB0(FindWindow)
 STUB0(FlashWindow)
 STUB0(GetBitmapBits)
 STUB0(GetBkColor)
 STUB0(GetCaretBlinkTime)
 STUB0(GetCharWidth)
 STUB0(GetClipBox)
-STUB0(GetClipboardData)
 STUB0(GetClipboardFormatName)
 STUB0(GetClipboardOwner)
 STUB0(GetDoubleClickTime)
@@ -217,21 +286,17 @@ STUB0(GetInputState)
 STUB0(GetKeyboardState)
 STUB0(GetMenuString)
 STUB0(GetMessageTime)
-STUB0(GetNextWindow)
 STUB0(GetObject)
 STUB0(GetTextColor)
 STUB0(GetTextFace)
-STUB0(GetTopWindow)
 STUB0(GetUpdateRect)
 STUB0(GlobalCompact)
 STUB0(GlobalMemoryStatusEx)
-STUB0(GlobalWire)
 STUB0(GrayString)
 STUB0(InSendMessage)
 STUB0(InvertRgn)
 STUB0(IsClipboardFormatAvailable)
 STUB0(IsIconic)
-STUB0(LoadLibrary)
 STUB0(OpenClipboard)
 STUB0(OpenIcon)
 STUB0(OpusX64TraceRibbon)
@@ -249,11 +314,9 @@ STUB0(SetRectRgn)
 STUB0(SetScrollPos)
 STUB0(SetScrollRange)
 STUB0(SetSwapAreaSize)
-STUB0(SetWindowsHook)
 STUB0(ShowCursor)
 STUB0(UnhookWindowsHook)
 STUB0(ValidateRect)
 STUB0(VkKeyScanA)
 STUB0(WaitMessage)
-STUB0(WindowFromPoint)
 STUB0(Yield)

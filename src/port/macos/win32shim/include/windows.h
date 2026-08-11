@@ -1658,6 +1658,7 @@ typedef struct tagMENUINFO {
     ULONG_PTR dwMenuData;
 } MENUINFO;
 
+HMENU CreateMenu(void);
 HMENU CreatePopupMenu(void);
 BOOL IsMenu(HMENU menu);
 UINT GetMenuState(HMENU menu, UINT id, UINT flags);
@@ -2160,6 +2161,101 @@ DWORD GetEnvironmentVariableA(LPCSTR name, LPSTR out, DWORD size);
 BOOL SetEnvironmentVariableA(LPCSTR name, LPCSTR value);
 int EnumFontFamiliesExA(HDC hdc, void *lf, FONTENUMPROCA proc, LPARAM lParam,
                         DWORD flags);
+
+/* ---- previously implicit declarations ---------------------------------- */
+/* These are called throughout the engine and MUST be prototyped: an
+ * implicit declaration truncates pointer/handle returns to 32 bits on
+ * LP64 (found the hard way with CreateFontIndirect during startup). */
+
+typedef struct tagLOGFONT *LPLOGFONT;
+HFONT CreateFontIndirect(const struct tagLOGFONT *lf);
+HFONT CreateFontIndirectA(const struct tagLOGFONT *lf);
+HFONT CreateFontA(int h, int w, int esc, int orient, int weight, DWORD italic,
+                  DWORD underline, DWORD strikeout, DWORD charset,
+                  DWORD out_prec, DWORD clip_prec, DWORD quality,
+                  DWORD pitch_family, LPCSTR face);
+HFONT CreateFont(int h, int w, int esc, int orient, int weight, DWORD italic,
+                 DWORD underline, DWORD strikeout, DWORD charset,
+                 DWORD out_prec, DWORD clip_prec, DWORD quality,
+                 DWORD pitch_family, LPCSTR face);
+
+BOOL PatBlt(HDC hdc, int x, int y, int w, int h, DWORD rop);
+BOOL TextOutA(HDC hdc, int x, int y, LPCSTR text, int count);
+BOOL TextOut(HDC hdc, int x, int y, LPCSTR text, int count);
+BOOL ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT *rect,
+                 LPCSTR text, UINT count, const INT *dx);
+BOOL ExtTextOut(HDC hdc, int x, int y, UINT options, const RECT *rect,
+                LPCSTR text, UINT count, const INT *dx);
+BOOL GetTextMetricsA(HDC hdc, struct tagTEXTMETRIC *out);
+BOOL GetTextMetrics(HDC hdc, struct tagTEXTMETRIC *out);
+DWORD GetTextExtent(HDC hdc, LPCSTR text, int count);
+BOOL MoveTo(HDC hdc, int x, int y); /* engine wrapper in opus_win16_platform */
+int GetDeviceCaps(HDC hdc, int index);
+int SetROP2(HDC hdc, int mode);
+COLORREF SetBkColor(HDC hdc, COLORREF color);
+HBITMAP CreateBitmap(int w, int h, UINT planes, UINT bpp, const void *bits);
+HBITMAP LoadBitmapA(HINSTANCE instance, LPCSTR name);
+HBITMAP LoadBitmap(HINSTANCE instance, LPCSTR name);
+HBRUSH CreatePatternBrush(HBITMAP bitmap);
+BOOL InvertRect(HDC hdc, const RECT *rect);
+
+BOOL CreateCaret(HWND hwnd, HBITMAP bitmap, int w, int h);
+BOOL ShowCaret(HWND hwnd);
+BOOL HideCaret(HWND hwnd);
+BOOL SetCaretPos(int x, int y);
+BOOL DestroyCaret(void);
+
+ATOM RegisterClassA(const WNDCLASS *wc);
+ATOM RegisterClass(const WNDCLASS *wc);
+HWND CreateWindowA(LPCSTR cls, LPCSTR title, DWORD style, int x, int y,
+                   int w, int h, HWND parent, HMENU menu, HINSTANCE instance,
+                   LPVOID param);
+HWND CreateWindow(LPCSTR cls, LPCSTR title, DWORD style, int x, int y,
+                  int w, int h, HWND parent, HMENU menu, HINSTANCE instance,
+                  LPVOID param);
+SHORT GetKeyState(int vk);
+SHORT GetAsyncKeyState(int vk);
+BOOL GetMessage(MSG *msg, HWND hwnd, UINT first, UINT last);
+BOOL PeekMessage(MSG *msg, HWND hwnd, UINT first, UINT last, UINT remove);
+LRESULT DispatchMessage(const MSG *msg);
+BOOL IsDialogMessage(HWND dlg, MSG *msg);
+
+/* Handle-returning stubs that must not be implicitly declared either. */
+HDC CreateDC(LPCSTR driver, LPCSTR device, LPCSTR port, const void *init);
+HDC CreateIC(LPCSTR driver, LPCSTR device, LPCSTR port, const void *init);
+HBITMAP CreateBitmapIndirect(const struct tagBITMAP *bm);
+HPEN CreatePenIndirect(const LOGPEN *lp);
+HCURSOR LoadCursor(HINSTANCE instance, LPCSTR name);
+HICON LoadIconA(HINSTANCE instance, LPCSTR name);
+HICON LoadIcon(HINSTANCE instance, LPCSTR name);
+LPSTR AnsiUpper(LPSTR text);
+LPSTR AnsiLower(LPSTR text);
+LPSTR AnsiNext(LPCSTR p);
+LPSTR AnsiPrev(LPCSTR start, LPCSTR p);
+LONG_PTR GetWindowLongPtr(HWND hwnd, int index);
+LONG_PTR SetWindowLongPtr(HWND hwnd, int index, LONG_PTR value);
+
+/* Handle-returning Win16 calls served by stubs: must not be implicitly
+ * declared (int return truncates the 64-bit handle). */
+HCURSOR CreateCursor(HINSTANCE inst, int xhot, int yhot, int w, int h,
+                     const void *and_mask, const void *xor_mask);
+HICON CreateIcon(HINSTANCE inst, int w, int h, BYTE planes, BYTE bpp,
+                 const BYTE *and_bits, const BYTE *xor_bits);
+HRGN CreateRectRgn(int l, int t, int r, int b);
+HBITMAP CreateDIBitmap(HDC hdc, const void *hdr, DWORD init,
+                       const void *bits, const void *bmi, UINT usage);
+HMENU GetSystemMenu(HWND hwnd, BOOL revert);
+HANDLE LoadLibraryA(LPCSTR name);
+#define LoadLibrary LoadLibraryA
+HWND FindWindowA(LPCSTR cls, LPCSTR title);
+#define FindWindow FindWindowA
+HWND GetTopWindow(HWND hwnd);
+HWND GetNextWindow(HWND hwnd, UINT cmd);
+HWND WindowFromPoint(POINT pt);
+HANDLE GetClipboardData(UINT format);
+FARPROC SetWindowsHook(int type, FARPROC proc);
+LRESULT DefHookProc(int code, WPARAM wParam, LPARAM lParam, FARPROC *next);
+HANDLE GlobalWire(HGLOBAL mem);
 
 /* ---- to be grown on demand -------------------------------------------- */
 

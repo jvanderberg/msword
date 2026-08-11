@@ -206,7 +206,12 @@ BOOL DeleteDC(HDC hdc) {
 }
 
 HGDIOBJ SelectObject(HDC hdc, HGDIOBJ object) {
-    WBDC *dc = WBDCFromHandle(hdc);
+    WBDC *dc;
+    if (getenv("WB_TRACE") != NULL) {
+        fprintf(stderr, "[trace] SelectObject(%p, %p)\n", (void *)hdc,
+                (void *)object);
+    }
+    dc = WBDCFromHandle(hdc);
     WBGdiObj *o = WBObjFromHandle(object);
     WBGdiObj *prev = NULL;
     if (dc == NULL || o == NULL) {
@@ -652,7 +657,7 @@ BOOL MoveToEx(HDC hdc, int x, int y, POINT *previous) {
 }
 
 /* Win16 MoveTo returns the previous position packed in a DWORD. */
-__attribute__((weak)) DWORD MoveTo(HDC hdc, int x, int y) {
+__attribute__((weak)) BOOL MoveTo(HDC hdc, int x, int y) {
     POINT prev = {0, 0};
     if (!MoveToEx(hdc, x, y, &prev)) {
         return 0;
