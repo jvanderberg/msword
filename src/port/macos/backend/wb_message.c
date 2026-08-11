@@ -353,6 +353,30 @@ BOOL PeekMessageA(MSG *msg, HWND hwnd, UINT first, UINT last, UINT remove) {
         }
         return TRUE;
     }
+    /* Windows semantics: WM_PAINT is synthesized for dirty windows when the
+     * posted-message queue is empty.  It is not "removed" here — only
+     * BeginPaint validates (clears the dirty state), so a wndproc that never
+     * calls BeginPaint keeps receiving it, exactly like USER. */
+    if (first == 0 && last == 0) {
+        WBWindow *w;
+        for (w = g_wb.windows; w != NULL; w = w->next) {
+            HWND h;
+            if (!w->dirty || w->destroyed || w->wndproc == NULL ||
+                !WBWindowVisible(w)) {
+                continue;
+            }
+            h = (HWND)WBHandleEncode(w);
+            if (hwnd != NULL && h != hwnd) {
+                continue;
+            }
+            if (msg != NULL) {
+                memset(msg, 0, sizeof(*msg));
+                msg->hwnd = h;
+                msg->message = WM_PAINT;
+            }
+            return TRUE;
+        }
+    }
     return FALSE;
 }
 

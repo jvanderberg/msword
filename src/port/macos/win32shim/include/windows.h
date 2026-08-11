@@ -2107,6 +2107,10 @@ int GetSystemMetrics(int index);
 HWND GetWindow(HWND hwnd, UINT cmd);
 #define BN_CLICKED 0
 #define CB_INSERTSTRING 0x014A
+#define CB_GETEDITSEL 0x0140
+#define CB_FINDSTRING 0x014C
+#define CB_SELECTSTRING 0x014D
+#define CB_SHOWDROPDOWN 0x014F
 #define CB_DELETESTRING 0x0144
 
 typedef struct tagCREATESTRUCTA {

@@ -160,6 +160,8 @@ void WBLowFree(void *block);
 WBWndClass *WBFindClass(const char *name);
 WBWndClass *WBRegisterClass(const char *name, UINT style, WNDPROC proc,
                             HBRUSH background);
+/* Built-in USER control classes (wb_controls.c). */
+void WBRegisterBuiltinControls(void);
 
 /* Effective-visibility (self and ancestors) */
 int WBWindowVisible(const WBWindow *w);
@@ -169,6 +171,8 @@ WBWindow *WBHitTest(int x, int y);
 /* DC construction (screen DC clipped to a window, or memory DC). */
 WBDC *WBCreateScreenDC(WBWindow *w);
 void WBDestroyDC(WBDC *dc);
+/* Shift live cached DCs of w and its descendants after a window move. */
+void WBRebaseWindowDCs(WBWindow *w, int dx, int dy);
 
 /* Message queue */
 int WBPostMessage(WBWindow *w, UINT msg, WPARAM wp, LPARAM lp);
@@ -192,6 +196,17 @@ static inline int WBMenuBarHeight(const WBWindow *w) {
                ? WB_MENU_BAR_H
                : 0;
 }
+
+/* Menu mouse tracking (wb_menu.c). Coordinates are screen coordinates.
+ * WBMenuTrackBegin opens the popup for the bar item under screen_x (sends
+ * WM_INITMENU/WM_INITMENUPOPUP synchronously). While active, ALL mouse
+ * input must be routed to WBMenuTrackHandleMouse (returns 1 = consumed).
+ * Selecting an enabled item restores the pixels under the popup and posts
+ * WM_COMMAND to the owner window. */
+int WBMenuTrackActive(void);
+void WBMenuTrackBegin(struct WBWindow *w, int screen_x);
+int WBMenuTrackHandleMouse(UINT msg, int x, int y);
+void WBMenuTrackCancel(void);
 
 /* Dump the framebuffer as a 24-bit BMP; returns 1 on success. */
 int WBScreenshot(const char *path);

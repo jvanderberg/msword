@@ -43,16 +43,9 @@ void WBEnsureInit(void) {
         SDL_FillRect(g_wb.screen, NULL,
                      SDL_MapRGB(g_wb.screen->format, 255, 255, 255));
     }
-    /* Built-in USER control classes: minimal DefWindowProc-backed
-     * placeholders so dialog/toolbar children create successfully. */
-    {
-        static const char *builtin[] = {"BUTTON", "STATIC", "EDIT",
-                                        "LISTBOX", "COMBOBOX", "SCROLLBAR"};
-        unsigned i;
-        for (i = 0; i < sizeof(builtin) / sizeof(builtin[0]); ++i) {
-            WBRegisterClass(builtin[i], 0, DefWindowProcA, NULL);
-        }
-    }
+    /* Built-in USER control classes (wb_controls.c): minimal Win3.x-style
+     * STATIC/BUTTON/EDIT/COMBOBOX/LISTBOX implementations. */
+    WBRegisterBuiltinControls();
     if (!g_wb.headless) {
         g_wb.window = SDL_CreateWindow(
             "Microsoft Word", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -215,9 +208,9 @@ HWND CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
     WBEnsureInit();
     c = cls != NULL && (uintptr_t)cls >= 0x10000 ? WBFindClass(cls) : NULL;
     if (getenv("WB_TRACE") != NULL) {
-        fprintf(stderr, "[trace] CreateWindowExA(cls=%s, style=%lx, parent=%p, class %s)\n",
+        fprintf(stderr, "[trace] CreateWindowExA(cls=%s, style=%lx, parent=%p, rect=%d,%d %dx%d, class %s)\n",
                 (cls != NULL && (uintptr_t)cls >= 0x10000) ? cls : "#atom",
-                (unsigned long)style, (void *)parent,
+                (unsigned long)style, (void *)parent, x, y, w, h,
                 c != NULL ? "found" : "MISSING");
     }
 
@@ -392,6 +385,10 @@ BOOL ShowWindow(HWND hwnd, int show) {
         return FALSE;
     }
     was = w->visible;
+    if (getenv("WB_TRACE") != NULL) {
+        fprintf(stderr, "[trace] ShowWindow(%p [%s], %d)\n", (void *)hwnd,
+                w->cls != NULL ? w->cls->name : "?", show);
+    }
     w->visible = show != SW_HIDE;
     if (w->visible && !was) {
         InvalidateRect(hwnd, NULL, TRUE);
@@ -411,6 +408,11 @@ BOOL MoveWindow(HWND hwnd, int x, int y, int w, int h, BOOL repaint) {
     if (win == NULL) {
         return FALSE;
     }
+    if (getenv("WB_TRACE") != NULL) {
+        fprintf(stderr, "[trace] MoveWindow(%p [%s], %d,%d %dx%d)\n",
+                (void *)hwnd, win->cls != NULL ? win->cls->name : "?", x, y, w,
+                h);
+    }
     if (win->parent != NULL && (win->style & WS_CHILD)) {
         x += (int)win->parent->rect.left;
         y += (int)win->parent->rect.top + WBMenuBarHeight(win->parent);
@@ -421,15 +423,23 @@ BOOL MoveWindow(HWND hwnd, int x, int y, int w, int h, BOOL repaint) {
     win->rect.top = y;
     win->rect.right = x + w;
     win->rect.bottom = y + h;
-    /* Children move with their parent. */
+    /* Descendants move with their ancestor. */
     for (child = g_wb.windows; child != NULL; child = child->next) {
-        if (child->parent == win) {
+        WBWindow *a;
+        if (child == win) {
+            continue;
+        }
+        for (a = child->parent; a != NULL && a != win; a = a->parent) {
+        }
+        if (a == win) {
             child->rect.left += dx;
             child->rect.top += dy;
             child->rect.right += dx;
             child->rect.bottom += dy;
         }
     }
+    /* Cached GetDC()s on this window/descendants follow the move. */
+    WBRebaseWindowDCs(win, dx, dy);
     if (win->wndproc != NULL) {
         win->wndproc(hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(w, h));
         win->wndproc(hwnd, WM_MOVE, 0, MAKELPARAM(x, y));
@@ -696,8 +706,15 @@ BOOL SetWindowTextA(HWND hwnd, LPCSTR text) {
         return FALSE;
     }
     snprintf(w->text, sizeof(w->text), "%s", text != NULL ? text : "");
+    if (getenv("WB_TRACE") != NULL) {
+        fprintf(stderr, "[trace] SetWindowTextA(%p [%s], \"%s\")\n",
+                (void *)hwnd, w->cls != NULL ? w->cls->name : "?", w->text);
+    }
     if (w->parent == NULL && g_wb.window != NULL) {
         SDL_SetWindowTitle(g_wb.window, w->text);
+    } else if (w->parent != NULL) {
+        /* Child controls (ribbon combos, labels) repaint their text. */
+        InvalidateRect(hwnd, NULL, TRUE);
     }
     return TRUE;
 }
@@ -729,6 +746,35 @@ int GetClassNameA(HWND hwnd, LPSTR out, int max) {
 }
 
 /* ---- DCs, painting, invalidation --------------------------------------- */
+
+/* Live screen-DC registry: Word caches window DCs (e.g. the text pane's
+ * display DC) across MoveWindow, so a moved window must rebase any DCs that
+ * still point at it. */
+#define WB_LIVE_DC_MAX 64
+static WBDC *g_live_dcs[WB_LIVE_DC_MAX];
+
+void WBRebaseWindowDCs(WBWindow *w, int dx, int dy) {
+    int i;
+    if (dx == 0 && dy == 0) {
+        return;
+    }
+    for (i = 0; i < WB_LIVE_DC_MAX; i++) {
+        WBDC *dc = g_live_dcs[i];
+        WBWindow *a;
+        if (dc == NULL || dc->hwnd == NULL) {
+            continue;
+        }
+        for (a = dc->hwnd; a != NULL && a != w; a = a->parent) {
+        }
+        if (a != w) {
+            continue;
+        }
+        dc->s.org_x += dx;
+        dc->s.org_y += dy;
+        dc->s.clip.x += dx;
+        dc->s.clip.y += dy;
+    }
+}
 
 WBDC *WBCreateScreenDC(WBWindow *w) {
     WBDC *dc = (WBDC *)WBLowAlloc(sizeof(*dc));
@@ -764,10 +810,26 @@ WBDC *WBCreateScreenDC(WBWindow *w) {
         dc->s.clip.w = g_wb.screen_w;
         dc->s.clip.h = g_wb.screen_h;
     }
+    {
+        int i;
+        for (i = 0; i < WB_LIVE_DC_MAX; i++) {
+            if (g_live_dcs[i] == NULL) {
+                g_live_dcs[i] = dc;
+                break;
+            }
+        }
+    }
     return dc;
 }
 
 void WBDestroyDC(WBDC *dc) {
+    int i;
+    for (i = 0; i < WB_LIVE_DC_MAX; i++) {
+        if (g_live_dcs[i] == dc) {
+            g_live_dcs[i] = NULL;
+            break;
+        }
+    }
     dc->magic = 0;
     WBLowFree(dc);
 }
@@ -802,6 +864,11 @@ BOOL InvalidateRect(HWND hwnd, const RECT *rect, BOOL erase) {
     } else {
         r = w->rect;
     }
+    if (getenv("WB_TRACE_INVAL") != NULL) {
+        fprintf(stderr, "[trace] InvalidateRect(%p [%s], %d,%d..%d,%d, e=%d)\n",
+                (void *)hwnd, w->cls != NULL ? w->cls->name : "?", (int)r.left,
+                (int)r.top, (int)r.right, (int)r.bottom, (int)erase);
+    }
     if (w->dirty) {
         if (r.left < w->dirty_rect.left) w->dirty_rect.left = r.left;
         if (r.top < w->dirty_rect.top) w->dirty_rect.top = r.top;
@@ -814,6 +881,29 @@ BOOL InvalidateRect(HWND hwnd, const RECT *rect, BOOL erase) {
     if (erase) {
         w->erase_pending = 1;
     }
+    /* No child clipping in this backend: a parent repaint overdraws its
+     * children, so invalidate every descendant intersecting the region
+     * (they repaint after the parent — the window list is creation order). */
+    {
+        WBWindow *c;
+        for (c = g_wb.windows; c != NULL; c = c->next) {
+            WBWindow *a;
+            RECT dummy;
+            if (c == w || c->destroyed || !c->visible || c->dirty) {
+                continue;
+            }
+            for (a = c->parent; a != NULL && a != w; a = a->parent) {
+            }
+            if (a != w) {
+                continue;
+            }
+            if (WBRectIntersect(&dummy, &c->rect, &r)) {
+                c->dirty = 1;
+                c->dirty_rect = dummy;
+                c->erase_pending |= (erase != 0);
+            }
+        }
+    }
     return TRUE;
 }
 
@@ -822,6 +912,11 @@ HDC BeginPaint(HWND hwnd, struct tagPAINTSTRUCT *ps) {
     WBDC *dc;
     WBEnsureInit();
     dc = WBCreateScreenDC(w);
+    if (getenv("WB_TRACE") != NULL && w != NULL) {
+        fprintf(stderr, "[trace] BeginPaint(%p [%s] dirty=%d erase=%d)\n",
+                (void *)hwnd, w->cls != NULL ? w->cls->name : "?", w->dirty,
+                w->erase_pending);
+    }
     if (ps != NULL) {
         memset(ps, 0, sizeof(*ps));
         ps->hdc = (HDC)dc;
@@ -840,9 +935,16 @@ HDC BeginPaint(HWND hwnd, struct tagPAINTSTRUCT *ps) {
             HBRUSH bg = w->cls != NULL && w->cls->background != NULL
                             ? w->cls->background
                             : (HBRUSH)GetStockObject(WHITE_BRUSH);
-            RECT client;
-            GetClientRect(hwnd, &client);
-            FillRect((HDC)dc, &client, bg);
+            /* Erase only the invalid region (Windows semantics); erasing the
+             * whole client area would wipe siblings/children that painted
+             * earlier and are not part of this update. */
+            if (ps != NULL) {
+                FillRect((HDC)dc, &ps->rcPaint, bg);
+            } else {
+                RECT client;
+                GetClientRect(hwnd, &client);
+                FillRect((HDC)dc, &client, bg);
+            }
             w->erase_pending = 0;
         }
         w->dirty = 0;
@@ -860,10 +962,39 @@ static void WBRepaintAncestorMenuBar(WBWindow *w) {
 }
 
 BOOL EndPaint(HWND hwnd, const struct tagPAINTSTRUCT *ps) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
     if (ps != NULL && ps->hdc != NULL) {
         ReleaseDC(hwnd, ps->hdc);
     }
-    WBRepaintAncestorMenuBar(WBWindowFromHandle(hwnd));
+    /* No child clipping in this backend: a parent's paint (erase or client
+     * drawing) may have overdrawn child windows (Word's WS_CLIPCHILDREN
+     * panes assume children survive).  Re-invalidate intersecting visible
+     * children so they repaint on top; converges because a child's paint
+     * never re-dirties the parent. */
+    if (w != NULL) {
+        WBWindow *c;
+        RECT painted;
+        if (ps != NULL) {
+            painted.left = w->rect.left + ps->rcPaint.left;
+            painted.top = w->rect.top + ps->rcPaint.top;
+            painted.right = w->rect.left + ps->rcPaint.right;
+            painted.bottom = w->rect.top + ps->rcPaint.bottom;
+        } else {
+            painted = w->rect;
+        }
+        for (c = g_wb.windows; c != NULL; c = c->next) {
+            RECT hit;
+            if (c->parent != w || c->destroyed || !c->visible || c->dirty) {
+                continue;
+            }
+            if (WBRectIntersect(&hit, &c->rect, &painted)) {
+                c->dirty = 1;
+                c->dirty_rect = hit;
+                c->erase_pending = 1;
+            }
+        }
+    }
+    WBRepaintAncestorMenuBar(w);
     g_wb.present_dirty = 1;
     return TRUE;
 }

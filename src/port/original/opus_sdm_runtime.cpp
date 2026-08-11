@@ -2835,6 +2835,12 @@ void SetTmcText_sdm21(Tmc tmc, char* text) {
     if (state.text.size() > state.text_limit) {
         state.text.resize(state.text_limit);
     }
+    if (getenv("WB_TRACE_SDM") != nullptr) {
+        fprintf(stderr,
+                "[trace] SetTmcText(tmc=%x, \"%s\") dlg-hid=%x win=%p\n",
+                (unsigned)tmc, state.text.c_str(), (unsigned)g_dialog.hid,
+                (void*)state.window);
+    }
     if (state.window != nullptr && IsWindow(state.window)) {
         SetWindowTextA(state.window, state.text.c_str());
     }

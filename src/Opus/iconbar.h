@@ -13,12 +13,12 @@
 #ifdef WIN23
 struct IBID /* Icon Bar Item Description */
 	{
-	int     ibit : 4;   	/* item type */
+	unsigned int ibit : 4;   	/* item type: unsigned — old MS C bitfields were unsigned; signed reads 6 as -2 */
 	int		fDontEraseTopLine: 1;			/* ugly hack for +/- on ruler */
 	int 		fAddOnePixel : 1;	/* for +/- on ruler */
 	int		fLatch : 1;	/* if a toggle button, does it latch down when pressed? */
 	int		fComposite : 1;	/* composite bitmap? */
-	int     iibb : 8;   /* item index */
+	unsigned int iibb : 8;   /* item index: unsigned so iibbNone (0xff) compares correctly */
 #ifdef OPUS_X64
 	/*
 	 * The 16-bit compiler treated sz[] as a zero-width initializer slot
@@ -62,7 +62,7 @@ struct IBD /* Icon Bar Description */
 
 struct IBB /* Icon Bar item */
 	{
-	int     ibit : 3;   /* item type */
+	unsigned int ibit : 3;   /* item type: unsigned — ibitDlgItem (6) reads as -2 in a signed 3-bit field */
 	int     fDisabled : 1;
 	int     fHidden : 1;
 	int     fHilite : 1;
@@ -115,7 +115,7 @@ struct IBB /* Icon Bar item */
 struct IBID /* Icon Bar Item Description */
 	{
 	int     ibit : 8;   /* item type */
-	int     iibb : 8;   /* item index */
+	unsigned int iibb : 8;   /* item index: unsigned so iibbNone (0xff) compares correctly */
 #ifdef OPUS_X64
 	const CHAR *sz;     /* native replacement for the Win16 sz[] slot */
 #else
@@ -150,7 +150,7 @@ struct IBD /* Icon Bar Description */
 
 struct IBB /* Icon Bar item */
 	{
-	int     ibit : 3;   /* item type */
+	unsigned int ibit : 3;   /* item type: unsigned — ibitDlgItem (6) reads as -2 in a signed 3-bit field */
 	int     fDisabled : 1;
 	int     fHidden : 1;
 	int     fHilite : 1;

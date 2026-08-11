@@ -2910,6 +2910,16 @@ extern "C" void OpusSizeWin95Toolbar(HWND parent) {
 }
 
 extern "C" int OpusCreateWin95Chrome(HWND parent) {
+#ifdef __APPLE__
+    /* macOS port: the Win95 chrome's toolbar/ruler overlays paint via
+       GDI paths the SDL2 backend doesn't cover yet, and activating the
+       chrome hides the authentic Word 1.1 ribbon (FCreateRibbon sets
+       fInvisible + SW_HIDE when OpusWin95ChromeActive()).  Keep the
+       classic ribbon unless explicitly opted in. */
+    if (getenv("WB_WIN95_CHROME") == nullptr) {
+        return FALSE;
+    }
+#endif
     if (OpusWin95ChromeActive()) {
         return TRUE;
     }

@@ -303,6 +303,47 @@ static void WBMenuFillDev(WBDC *dc, int left, int top, int right, int bottom,
     }
 }
 
+/* Strip '&' accelerator markers and Win16 layout control chars. */
+static int WBMenuLabel(const WBMenuItem *item, char *out, int cap) {
+    int si, di = 0;
+    for (si = 0; item->text[si] != '\0' && di < cap - 1; ++si) {
+        if (item->text[si] != '&' && (unsigned char)item->text[si] >= 0x20) {
+            out[di++] = item->text[si];
+        }
+    }
+    out[di] = '\0';
+    return di;
+}
+
+/* Bar layout shared by drawing and hit-testing: for item i, text draws at
+ * window-x *text_x and the clickable cell spans [*cell_l, *cell_r).
+ * Returns 0 for items that don't occupy a bar cell. */
+static int WBMenuBarCell(WBDC *dc, const WBMenu *bar, int index, int *text_x,
+                         int *cell_l, int *cell_r, char *label, int cap) {
+    int x = 8, i;
+    for (i = 0; i < bar->count; ++i) {
+        const WBMenuItem *item = &bar->items[i];
+        int di;
+        SIZE sz;
+        if ((item->flags & MF_SEPARATOR) || item->text[0] == '\0') {
+            if (i == index) return 0;
+            continue;
+        }
+        di = WBMenuLabel(item, label, cap);
+        if (!WBMeasureText(dc, label, di, &sz)) {
+            sz.cx = 26;
+        }
+        if (i == index) {
+            *text_x = x;
+            *cell_l = x - 7;
+            *cell_r = x + (int)sz.cx + 7;
+            return 1;
+        }
+        x += (int)sz.cx + 14;
+    }
+    return 0;
+}
+
 void WBDrawMenuBarForWindow(WBWindow *w) {
     WBDC *dc;
     int x, i;
@@ -396,6 +437,370 @@ BOOL DrawMenuBar(HWND hwnd) {
     }
     WBDrawMenuBarForWindow(w);
     return TRUE;
+}
+
+/* ---- mouse menu tracking ------------------------------------------------ */
+/*
+ * Modal-less Win3.x menu tracking: clicking the bar opens one popup drawn
+ * straight over the framebuffer (pixels beneath are saved and restored on
+ * close). wb_input.c routes all mouse input here while active.
+ */
+
+#define WB_MENU_ITEM_MAX 64
+#define WB_MENU_ITEM_H 18
+#define WB_MENU_SEP_H 9
+#define WB_MENU_GUTTER 16
+
+typedef struct WBMenuTrackState {
+    int active;
+    WBWindow *owner;
+    int bar_index;
+    RECT cell;       /* screen rect of the open bar cell */
+    WBMenu *popup;
+    RECT popup_rect; /* screen rect of the popup incl. border */
+    int hot;         /* highlighted popup item, or -1 */
+    int init_sent;   /* WM_INITMENU sent once per tracking session */
+    SDL_Surface *saved;
+    int item_top[WB_MENU_ITEM_MAX]; /* y offsets within popup */
+} WBMenuTrackState;
+
+static WBMenuTrackState g_track;
+
+int WBMenuTrackActive(void) { return g_track.active; }
+
+static WBDC *WBMenuWholeScreenDC(WBWindow *w) {
+    WBDC *dc = WBCreateScreenDC(w);
+    if (dc == NULL) return NULL;
+    dc->s.org_x = 0;
+    dc->s.org_y = 0;
+    dc->s.clip.x = 0;
+    dc->s.clip.y = 0;
+    dc->s.clip.w = g_wb.screen_w;
+    dc->s.clip.h = g_wb.screen_h;
+    dc->s.bk_mode = TRANSPARENT;
+    return dc;
+}
+
+static int WBMenuItemSelectable(const WBMenuItem *item) {
+    return (item->flags & MF_SEPARATOR) == 0 && item->submenu == NULL &&
+           (item->flags & (MF_GRAYED | MF_DISABLED)) == 0;
+}
+
+/* Draw (or redraw) the open popup; hot item inverted. */
+static void WBMenuPopupDraw(void) {
+    WBDC *dc = WBMenuWholeScreenDC(g_track.owner);
+    WBMenu *m = g_track.popup;
+    const RECT *pr = &g_track.popup_rect;
+    int i;
+    if (dc == NULL) return;
+    /* 1px black border, white interior. */
+    WBMenuFillDev(dc, (int)pr->left, (int)pr->top, (int)pr->right,
+                  (int)pr->bottom, RGB(0, 0, 0));
+    WBMenuFillDev(dc, (int)pr->left + 1, (int)pr->top + 1, (int)pr->right - 1,
+                  (int)pr->bottom - 1, RGB(255, 255, 255));
+    for (i = 0; i < m->count && i < WB_MENU_ITEM_MAX; ++i) {
+        const WBMenuItem *item = &m->items[i];
+        int iy = (int)pr->top + g_track.item_top[i];
+        if (item->flags & MF_SEPARATOR) {
+            WBMenuFillDev(dc, (int)pr->left + 1, iy + WB_MENU_SEP_H / 2,
+                          (int)pr->right - 1, iy + WB_MENU_SEP_H / 2 + 1,
+                          RGB(0, 0, 0));
+            continue;
+        }
+        {
+            char label[128];
+            int di = WBMenuLabel(item, label, (int)sizeof(label));
+            int grayed = (item->flags & (MF_GRAYED | MF_DISABLED)) != 0;
+            int hot = (i == g_track.hot);
+            if (hot) {
+                WBMenuFillDev(dc, (int)pr->left + 1, iy, (int)pr->right - 1,
+                              iy + WB_MENU_ITEM_H, RGB(0, 0, 0));
+            }
+            dc->s.text_color = hot ? RGB(255, 255, 255)
+                               : grayed ? RGB(128, 128, 128)
+                                        : RGB(0, 0, 0);
+            WBDrawTextRun(dc, (int)pr->left + WB_MENU_GUTTER, iy + 2, label,
+                          di, NULL, 0);
+            if (item->flags & MF_CHECKED) {
+                /* small check glyph in the gutter */
+                COLORREF c = hot ? RGB(255, 255, 255) : RGB(0, 0, 0);
+                int gx = (int)pr->left + 4, gy = iy + 8;
+                int k;
+                for (k = 0; k < 2; ++k) {
+                    WBMenuFillDev(dc, gx + k, gy + k + 2, gx + k + 2,
+                                  gy + k + 4, c);
+                }
+                for (k = 0; k < 4; ++k) {
+                    WBMenuFillDev(dc, gx + 2 + k, gy + 3 - k, gx + 4 + k,
+                                  gy + 5 - k, c);
+                }
+            }
+        }
+    }
+    WBDestroyDC(dc);
+    g_wb.present_dirty = 1;
+}
+
+/* Invert the open bar cell (classic Win3.x pressed look). */
+static void WBMenuBarInvertCell(void) {
+    WBWindow *w = g_track.owner;
+    WBDC *dc = WBMenuWholeScreenDC(w);
+    char label[128];
+    int text_x, cl, cr;
+    if (dc == NULL) return;
+    if (WBMenuBarCell(dc, w->menu, g_track.bar_index, &text_x, &cl, &cr,
+                      label, (int)sizeof(label))) {
+        int l = (int)w->rect.left;
+        WBMenuFillDev(dc, l + cl, (int)w->rect.top, l + cr,
+                      (int)w->rect.top + WB_MENU_BAR_H - 1, RGB(0, 0, 0));
+        dc->s.text_color = RGB(255, 255, 255);
+        WBDrawTextRun(dc, l + text_x, (int)w->rect.top + 2, label,
+                      (int)strlen(label), NULL, 0);
+    }
+    WBDestroyDC(dc);
+    g_wb.present_dirty = 1;
+}
+
+static void WBMenuPopupClose(void) {
+    if (g_track.saved != NULL) {
+        SDL_Rect dst;
+        dst.x = (int)g_track.popup_rect.left;
+        dst.y = (int)g_track.popup_rect.top;
+        dst.w = g_track.saved->w;
+        dst.h = g_track.saved->h;
+        SDL_BlitSurface(g_track.saved, NULL, g_wb.screen, &dst);
+        SDL_FreeSurface(g_track.saved);
+        g_track.saved = NULL;
+        g_wb.present_dirty = 1;
+    }
+    g_track.popup = NULL;
+    g_track.hot = -1;
+}
+
+void WBMenuTrackCancel(void) {
+    if (!g_track.active) return;
+    WBMenuPopupClose();
+    g_track.active = 0;
+    g_track.init_sent = 0;
+    /* Repaint the bar to clear the inverted cell. */
+    WBDrawMenuBarForWindow(g_track.owner);
+    g_track.owner = NULL;
+}
+
+/* Compute geometry, save the covered pixels, notify the app, draw. */
+static void WBMenuPopupOpen(int bar_index) {
+    WBWindow *w = g_track.owner;
+    WBMenuItem *bi;
+    WBMenu *popup;
+    WBDC *dc;
+    char label[128];
+    int text_x, cl, cr, i, width, height;
+    if (w == NULL || w->menu == NULL || bar_index < 0 ||
+        bar_index >= w->menu->count) {
+        WBMenuTrackCancel();
+        return;
+    }
+    WBMenuPopupClose(); /* switching between bar items */
+    bi = &w->menu->items[bar_index];
+    g_track.bar_index = bar_index;
+    if (bi->submenu == NULL) {
+        /* Bar item with a direct command id (rare): fire and stop. */
+        UINT id = bi->id;
+        int ok = WBMenuItemSelectable(bi);
+        WBMenuTrackCancel();
+        if (ok) WBPostMessage(w, WM_COMMAND, (WPARAM)id, 0);
+        return;
+    }
+    popup = bi->submenu;
+    if (!g_track.init_sent && w->wndproc != NULL) {
+        w->wndproc((HWND)WBHandleEncode((void *)w), WM_INITMENU,
+                   (WPARAM)WBHandleEncode((void *)w->menu), 0);
+        g_track.init_sent = 1;
+    }
+    if (w->wndproc != NULL) {
+        w->wndproc((HWND)WBHandleEncode((void *)w), WM_INITMENUPOPUP,
+                   (WPARAM)WBHandleEncode((void *)popup),
+                   MAKELPARAM(bar_index, 0));
+    }
+    dc = WBMenuWholeScreenDC(w);
+    if (dc == NULL) {
+        WBMenuTrackCancel();
+        return;
+    }
+    if (!WBMenuBarCell(dc, w->menu, bar_index, &text_x, &cl, &cr, label,
+                       (int)sizeof(label))) {
+        WBDestroyDC(dc);
+        WBMenuTrackCancel();
+        return;
+    }
+    g_track.cell.left = w->rect.left + cl;
+    g_track.cell.right = w->rect.left + cr;
+    g_track.cell.top = w->rect.top;
+    g_track.cell.bottom = w->rect.top + WB_MENU_BAR_H;
+    width = 60;
+    height = 2; /* borders */
+    for (i = 0; i < popup->count && i < WB_MENU_ITEM_MAX; ++i) {
+        const WBMenuItem *item = &popup->items[i];
+        g_track.item_top[i] = height - 1; /* inside top border */
+        if (item->flags & MF_SEPARATOR) {
+            height += WB_MENU_SEP_H;
+        } else {
+            SIZE sz;
+            int di = WBMenuLabel(item, label, (int)sizeof(label));
+            if (WBMeasureText(dc, label, di, &sz) &&
+                (int)sz.cx + WB_MENU_GUTTER + 12 > width) {
+                width = (int)sz.cx + WB_MENU_GUTTER + 12;
+            }
+            height += WB_MENU_ITEM_H;
+        }
+    }
+    WBDestroyDC(dc);
+    g_track.popup_rect.left = g_track.cell.left;
+    g_track.popup_rect.top = w->rect.top + WB_MENU_BAR_H;
+    if (g_track.popup_rect.left + width > g_wb.screen_w) {
+        g_track.popup_rect.left = g_wb.screen_w - width;
+    }
+    if (g_track.popup_rect.left < 0) g_track.popup_rect.left = 0;
+    if (g_track.popup_rect.top + height > g_wb.screen_h) {
+        height = g_wb.screen_h - (int)g_track.popup_rect.top;
+    }
+    g_track.popup_rect.right = g_track.popup_rect.left + width;
+    g_track.popup_rect.bottom = g_track.popup_rect.top + height;
+    g_track.popup = popup;
+    g_track.hot = -1;
+    g_track.saved = SDL_CreateRGBSurfaceWithFormat(
+        0, width, height, 32, g_wb.screen->format->format);
+    if (g_track.saved != NULL) {
+        SDL_Rect src;
+        src.x = (int)g_track.popup_rect.left;
+        src.y = (int)g_track.popup_rect.top;
+        src.w = width;
+        src.h = height;
+        SDL_BlitSurface(g_wb.screen, &src, g_track.saved, NULL);
+    }
+    WBMenuBarInvertCell();
+    WBMenuPopupDraw();
+}
+
+/* Which bar item does screen x hit in w's bar? -1 if none. */
+static int WBMenuBarIndexFromX(WBWindow *w, int x) {
+    WBDC *dc = WBMenuWholeScreenDC(w);
+    int i, found = -1;
+    char label[128];
+    if (dc == NULL || w->menu == NULL) {
+        if (dc != NULL) WBDestroyDC(dc);
+        return -1;
+    }
+    for (i = 0; i < w->menu->count; ++i) {
+        int text_x, cl, cr;
+        if (WBMenuBarCell(dc, w->menu, i, &text_x, &cl, &cr, label,
+                          (int)sizeof(label)) &&
+            x >= w->rect.left + cl && x < w->rect.left + cr) {
+            found = i;
+            break;
+        }
+    }
+    WBDestroyDC(dc);
+    return found;
+}
+
+void WBMenuTrackBegin(WBWindow *w, int screen_x) {
+    int idx;
+    if (g_track.active) WBMenuTrackCancel();
+    if (w == NULL || w->menu == NULL) return;
+    g_track.active = 1;
+    g_track.owner = w;
+    g_track.init_sent = 0;
+    idx = WBMenuBarIndexFromX(w, screen_x);
+    if (idx < 0) {
+        WBMenuTrackCancel();
+        return;
+    }
+    WBMenuPopupOpen(idx);
+}
+
+static int WBMenuPopupItemFromPoint(int x, int y) {
+    const RECT *pr = &g_track.popup_rect;
+    int i;
+    if (g_track.popup == NULL || x < pr->left + 1 || x >= pr->right - 1 ||
+        y < pr->top || y >= pr->bottom) {
+        return -1;
+    }
+    for (i = 0; i < g_track.popup->count && i < WB_MENU_ITEM_MAX; ++i) {
+        const WBMenuItem *item = &g_track.popup->items[i];
+        int top = (int)pr->top + g_track.item_top[i];
+        int h = (item->flags & MF_SEPARATOR) ? WB_MENU_SEP_H : WB_MENU_ITEM_H;
+        if (y >= top && y < top + h) return i;
+    }
+    return -1;
+}
+
+static int WBMenuPointInBar(int x, int y) {
+    WBWindow *w = g_track.owner;
+    return w != NULL && x >= w->rect.left && x < w->rect.right &&
+           y >= w->rect.top && y < w->rect.top + WB_MENU_BAR_H;
+}
+
+static void WBMenuSelectItem(int index) {
+    WBWindow *w = g_track.owner;
+    UINT id = g_track.popup->items[index].id;
+    WBMenuTrackCancel();
+    WBPostMessage(w, WM_COMMAND, (WPARAM)id, 0);
+}
+
+int WBMenuTrackHandleMouse(UINT msg, int x, int y) {
+    int idx;
+    if (!g_track.active) return 0;
+    switch (msg) {
+    case WM_MOUSEMOVE:
+        idx = WBMenuPopupItemFromPoint(x, y);
+        if (idx >= 0 && !WBMenuItemSelectable(&g_track.popup->items[idx])) {
+            idx = -1; /* separators/grayed never highlight */
+        }
+        if (idx != g_track.hot) {
+            g_track.hot = idx;
+            WBMenuPopupDraw();
+        }
+        if (idx < 0 && WBMenuPointInBar(x, y)) {
+            int bar = WBMenuBarIndexFromX(g_track.owner, x);
+            if (bar >= 0 && bar != g_track.bar_index) {
+                WBDrawMenuBarForWindow(g_track.owner);
+                WBMenuPopupOpen(bar);
+            }
+        }
+        return 1;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+        idx = WBMenuPopupItemFromPoint(x, y);
+        if (idx >= 0) {
+            if (WBMenuItemSelectable(&g_track.popup->items[idx])) {
+                WBMenuSelectItem(idx);
+            }
+            return 1;
+        }
+        if (WBMenuPointInBar(x, y)) {
+            int bar = WBMenuBarIndexFromX(g_track.owner, x);
+            if (bar >= 0 && bar != g_track.bar_index) {
+                WBDrawMenuBarForWindow(g_track.owner);
+                WBMenuPopupOpen(bar);
+            } else {
+                WBMenuTrackCancel(); /* re-click the open item: toggle */
+            }
+            return 1;
+        }
+        WBMenuTrackCancel(); /* click elsewhere: cancel, swallow the click */
+        return 1;
+    case WM_LBUTTONUP:
+        idx = WBMenuPopupItemFromPoint(x, y);
+        if (idx >= 0 && idx == g_track.hot &&
+            WBMenuItemSelectable(&g_track.popup->items[idx])) {
+            WBMenuSelectItem(idx); /* press-drag-release selection */
+        }
+        return 1;
+    default:
+        WBMenuTrackCancel(); /* other buttons cancel */
+        return 1;
+    }
 }
 
 /* Per-window system menu, created on first request with the standard

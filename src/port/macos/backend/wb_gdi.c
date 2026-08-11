@@ -610,6 +610,14 @@ static void WBFillOp(WBDC *dc, int x0, int y0, int w, int h, Uint32 color,
     if (x0 >= x1 || y0 >= y1) {
         return;
     }
+    if (getenv("WB_TRACE_FILL") != NULL && x1 > 1010 && y0 < 700 && y1 > 100 &&
+        s == g_wb.screen) {
+        fprintf(stderr, "[trace] FillOp hwnd=%s scr=%d,%d..%d,%d color=%08x\n",
+                dc->hwnd != NULL && dc->hwnd->cls != NULL
+                    ? dc->hwnd->cls->name
+                    : "(none)",
+                x0, y0, x1, y1, (unsigned)color);
+    }
     if (op == 0 && pattern == NULL) {
         SDL_Rect r = {x0, y0, x1 - x0, y1 - y0};
         SDL_FillRect(s, &r, color);

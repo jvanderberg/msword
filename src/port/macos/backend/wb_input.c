@@ -111,11 +111,37 @@ static WPARAM WBMouseWParam(void) {
     return wp;
 }
 
+/* Top-level menued ancestor whose nonclient bar strip contains (x, y). */
+static WBWindow *WBMenuBarHit(int x, int y) {
+    WBWindow *w = WBHitTest(x, y);
+    while (w != NULL && (w->style & WS_CHILD) != 0) {
+        w = w->parent;
+    }
+    if (w != NULL && WBMenuBarHeight(w) > 0 && y >= w->rect.top &&
+        y < w->rect.top + WB_MENU_BAR_H) {
+        return w;
+    }
+    return NULL;
+}
+
 static void WBPostMouse(int x, int y, UINT msg, int vk_button, int down) {
     WBWindow *target;
     LPARAM lp;
     if (vk_button != 0) {
         g_key_state[vk_button] = down ? 0x80 : 0;
+    }
+    /* Active menu tracking swallows all mouse input. */
+    if (WBMenuTrackActive() && WBMenuTrackHandleMouse(msg, x, y)) {
+        return;
+    }
+    /* A left click in a top-level window's menu-bar strip is nonclient:
+     * begin menu tracking instead of sending a client button message. */
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
+        WBWindow *bar = WBMenuBarHit(x, y);
+        if (bar != NULL) {
+            WBMenuTrackBegin(bar, x);
+            return;
+        }
     }
     target = WBMouseTarget(x, y);
     if (target == NULL) {
@@ -129,6 +155,13 @@ static void WBPostKey(int vk, int down) {
     WBWindow *target = WBKeyTarget();
     LPARAM lp = down ? 1 : (LPARAM)(1u | (1u << 30) | (1u << 31));
     if (vk == 0) {
+        return;
+    }
+    /* Escape cancels active menu tracking; swallow the key. */
+    if (WBMenuTrackActive() && vk == VK_ESCAPE) {
+        if (down) {
+            WBMenuTrackCancel();
+        }
         return;
     }
     g_key_state[vk] = down ? 0x80 : 0;

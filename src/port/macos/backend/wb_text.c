@@ -201,6 +201,13 @@ void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
     if (nbytes >= (int)sizeof(buf)) {
         nbytes = (int)sizeof(buf) - 1;
     }
+    if (getenv("WB_TRACE_TEXT") != NULL && utf8 != NULL && nbytes > 0) {
+        fprintf(stderr, "[trace] TextRun hwnd=%p cls=%s org=%d,%d xy=%d,%d \"%.*s\"\n",
+                (void *)dc->hwnd,
+                dc->hwnd != NULL && dc->hwnd->cls != NULL ? dc->hwnd->cls->name
+                                                          : "?",
+                dc->s.org_x, dc->s.org_y, x, y, nbytes, utf8);
+    }
 
     /* Opaque background fill first. */
     if (opaque_rect != NULL &&
