@@ -135,6 +135,8 @@ typedef struct WBState {
     WBTimer timers[WB_TIMER_MAX];
     WBCaret caret;
     int wait_idle_pending;
+    Uint32 wait_idle_since;       /* tick when wait_idle was requested */
+    Uint32 wait_idle_clean_since; /* tick when queue+windows first went clean */
     int present_dirty;
 } WBState;
 
@@ -187,6 +189,11 @@ void WBQueuePurgeWindow(HWND hwnd);
 void WBPumpOnce(int block);
 void WBPresent(void);
 
+/* Live-window resize (SDL window size changed / driver "resize"): recreate
+ * the framebuffer, resize the top-level OpusApp window (WM_SIZE), refresh
+ * cached screen DCs. No-op when headless (goldens stay 1024x768). */
+void WBResizeScreen(int w, int h);
+
 /* Menu bar rendering (wb_menu.c). Draws the classic Win3.x bar strip at the
  * top of w's rect if w has a menu; no-op otherwise. */
 #define WB_MENU_BAR_H 19
@@ -211,6 +218,10 @@ int WBMenuTrackActive(void);
 void WBMenuTrackBegin(struct WBWindow *w, int screen_x);
 int WBMenuTrackHandleMouse(UINT msg, int x, int y);
 void WBMenuTrackCancel(void);
+/* Keyboard access: Alt tap (ch == 0) or Alt+mnemonic (ch = lowercase char)
+ * activates; WBMenuTrackHandleKey consumes keys while tracking is active. */
+void WBMenuKeyboardActivate(struct WBWindow *w, int ch);
+int WBMenuTrackHandleKey(int vk);
 
 /* Dump the framebuffer as a 24-bit BMP; returns 1 on success. */
 int WBScreenshot(const char *path);

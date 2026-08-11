@@ -277,18 +277,75 @@ static void WBPostMouse(int x, int y, UINT msg, int vk_button, int down) {
     WBPostMessage(target, msg, WBMouseWParam(), lp);
 }
 
+/* Alt-key menu activation state (post-side, not queue-synchronous: menu
+ * activation is a backend UI affair, decided at event time). */
+static int g_alt_down;    /* Alt is physically held */
+static int g_alt_pending; /* Alt went down with no other key yet: a tap */
+
+/* Top-level menued window that keyboard menu activation should target. */
+static WBWindow *WBMenuKeyWindow(void) {
+    WBWindow *w = (g_wb.active != NULL && !g_wb.active->destroyed)
+                      ? g_wb.active
+                      : WBKeyTarget();
+    while (w != NULL && (w->style & WS_CHILD) != 0) {
+        w = w->parent;
+    }
+    return (w != NULL && w->menu != NULL) ? w : NULL;
+}
+
 static void WBPostKey(int vk, int down) {
     WBWindow *target = WBKeyTarget();
     LPARAM lp = down ? 1 : (LPARAM)(1u | (1u << 30) | (1u << 31));
     if (vk == 0) {
         return;
     }
-    /* Escape cancels active menu tracking; swallow the key. */
-    if (WBMenuTrackActive() && vk == VK_ESCAPE) {
+    /* Alt (VK_MENU): menu activation lives in the backend (USER's job on
+     * real Windows). The bare key is swallowed: the engine's own keymap
+     * reacts to a raw WM_KEYDOWN VK_MENU (its Win16 alt plumbing) and
+     * repaints the bar/status line over our menu highlight. Alt-modified
+     * keys the menu doesn't consume still reach the engine below. */
+    if (vk == VK_MENU) {
         if (down) {
-            WBMenuTrackCancel();
+            if (WBMenuTrackActive()) {
+                /* Second Alt: deactivate the menu, no new tap pending. */
+                WBMenuTrackCancel();
+                g_alt_down = 1;
+                g_alt_pending = 0;
+            } else {
+                g_alt_down = 1;
+                g_alt_pending = 1;
+            }
+        } else {
+            g_alt_down = 0;
+            if (g_alt_pending) {
+                WBWindow *mw;
+                g_alt_pending = 0;
+                mw = WBMenuKeyWindow();
+                if (mw != NULL) {
+                    WBMenuKeyboardActivate(mw, 0); /* bar mode */
+                }
+            }
+        }
+        return; /* never deliver bare VK_MENU to the engine */
+    } else if (down) {
+        g_alt_pending = 0; /* any other keypress spoils the Alt tap */
+    }
+    /* Active menu tracking is modal: it consumes every key. */
+    if (WBMenuTrackActive() && vk != VK_MENU) {
+        if (down) {
+            WBMenuTrackHandleKey(vk);
         }
         return;
+    }
+    /* Alt+mnemonic (WM_SYSKEYDOWN territory): open the matching menu. */
+    if (g_alt_down && down && vk != VK_MENU &&
+        ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9'))) {
+        WBWindow *mw = WBMenuKeyWindow();
+        if (mw != NULL) {
+            int ch = (vk >= 'A' && vk <= 'Z') ? vk + 32 : vk;
+            WBMenuKeyboardActivate(mw, ch);
+            return; /* swallow whether or not a menu matched */
+        }
     }
     /* Escape closes an open combo dropdown popup (close-and-cancel, like
      * click-outside); swallow it so IsDialogMessageA never sees it. */
@@ -307,6 +364,11 @@ static void WBPostKey(int vk, int down) {
 static void WBPostChar(unsigned ch) {
     WBWindow *target = WBKeyTarget();
     if (target == NULL || ch == 0) {
+        return;
+    }
+    /* Menus are modal: no WM_CHARs leak to the app while one is up. Alt-held
+     * text input (macOS Option produces composed chars) is swallowed too. */
+    if (WBMenuTrackActive() || g_alt_down) {
         return;
     }
     WBPostMessage(target, WM_CHAR, (WPARAM)ch, 1);
@@ -335,6 +397,18 @@ void WBHandleSDLEvent(const SDL_Event *ev) {
         }
         break;
     }
+    case SDL_WINDOWEVENT:
+        switch (ev->window.event) {
+        case SDL_WINDOWEVENT_SIZE_CHANGED:
+            WBResizeScreen((int)ev->window.data1, (int)ev->window.data2);
+            break;
+        case SDL_WINDOWEVENT_EXPOSED:
+            g_wb.present_dirty = 1;
+            break;
+        default:
+            break;
+        }
+        break;
     case SDL_MOUSEMOTION:
         WBPostMouse(ev->motion.x, ev->motion.y, WM_MOUSEMOVE, 0, 0);
         break;
@@ -386,7 +460,13 @@ void WBHandleSDLEvent(const SDL_Event *ev) {
 /* ---- driver commands ---------------------------------------------------- */
 
 static int WBVkFromName(const char *name) {
-    SDL_Keycode code = SDL_GetKeyFromName(name);
+    SDL_Keycode code;
+    /* Modifier keys as primary keys (SDL names them "Left Alt" etc.). */
+    if (strcmp(name, "alt") == 0) return VK_MENU;
+    if (strcmp(name, "ctrl") == 0 || strcmp(name, "control") == 0)
+        return VK_CONTROL;
+    if (strcmp(name, "shift") == 0) return VK_SHIFT;
+    code = SDL_GetKeyFromName(name);
     if (code != SDLK_UNKNOWN) {
         int vk = WBVkFromSDLKey(code);
         if (vk != 0) {
@@ -447,7 +527,15 @@ static void WBDriverMouse(const WordDriverEvent *cmd) {
         up_msg = WM_MBUTTONUP;
         vk = VK_MBUTTON;
     }
-    if (strcmp(cmd->action, "move") == 0) {
+    if (strcmp(cmd->action, "resize") == 0) {
+        /* Test hook: {"cmd":"mouse","x":W,"y":H,"action":"resize"} resizes
+         * the live window (x/y carry the new size). Additive; headless
+         * ignores it (WBResizeScreen no-ops). */
+        if (!g_wb.headless && g_wb.window != NULL) {
+            SDL_SetWindowSize(g_wb.window, cmd->x, cmd->y);
+        }
+        WBResizeScreen(cmd->x, cmd->y);
+    } else if (strcmp(cmd->action, "move") == 0) {
         WBPostMouse(cmd->x, cmd->y, WM_MOUSEMOVE, 0, 0);
     } else if (strcmp(cmd->action, "down") == 0) {
         WBPostMouse(cmd->x, cmd->y, down_msg, vk, 1);
@@ -501,7 +589,11 @@ void WBHandleDriverEvent(void *driver_event) {
         WordDriverReplyOk();
         break;
     case WORD_DRIVER_WAIT_IDLE:
-        g_wb.wait_idle_pending = 1; /* replied when the queue drains */
+        /* Replied by WBPumpOnce once queue empty + all windows clean have
+         * held for the settle window (see wb_message.c). */
+        g_wb.wait_idle_pending = 1;
+        g_wb.wait_idle_since = SDL_GetTicks();
+        g_wb.wait_idle_clean_since = 0;
         break;
     case WORD_DRIVER_QUIT:
         WordDriverReplyOk();

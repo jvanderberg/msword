@@ -240,6 +240,26 @@ BOOL KillTimer(HWND hwnd, UINT_PTR id) {
     return FALSE;
 }
 
+/* True if any live, visible window with a wndproc still has a pending
+ * (unvalidated) paint.  Used by wait_idle: the driver must not be told
+ * "idle" while a repaint is outstanding. */
+static int WBAnyWindowDirty(void) {
+    WBWindow *w;
+    for (w = g_wb.windows; w != NULL; w = w->next) {
+        if (w->dirty && !w->destroyed && w->wndproc != NULL &&
+            WBWindowVisible(w)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* wait_idle settle: queue+windows must stay clean this long before we
+ * reply (lets the engine's FIdle pass run UpdateRibbon etc.), with a hard
+ * cap so periodic timers can never deadlock the driver protocol. */
+#define WB_WAIT_IDLE_SETTLE_MS 60
+#define WB_WAIT_IDLE_CAP_MS 2000
+
 static void WBCheckTimers(void) {
     Uint32 now = SDL_GetTicks();
     int i;
@@ -312,9 +332,37 @@ void WBPumpOnce(int block) {
     }
     WBCheckTimers();
 
-    if (g_wb.wait_idle_pending && WBQueueEmpty()) {
-        g_wb.wait_idle_pending = 0;
-        WordDriverReplyOk();
+    /* wait_idle: reply only when the posted queue is empty AND no visible
+     * window is dirty AND that state has held for a short settle window.
+     * Rationale: Word repaints the ribbon/status line from FIdle, which the
+     * engine only reaches AFTER PeekMessage returns empty — replying the
+     * instant the queue drains races the idle-time repaint (the harness
+     * would screenshot before UpdateRibbon runs).  The settle window gives
+     * FIdle time to run, invalidate, and have the resulting WM_PAINT
+     * delivered + validated.  Caret blink is composited in WBPresent only
+     * (never marks windows dirty), so it cannot starve this.  A hard cap
+     * guards against any other periodic re-dirtier (e.g. WM_TIMER). */
+    if (g_wb.wait_idle_pending) {
+        Uint32 now = SDL_GetTicks();
+        if (WBQueueEmpty() && !WBAnyWindowDirty()) {
+            if (g_wb.wait_idle_clean_since == 0) {
+                g_wb.wait_idle_clean_since = now ? now : 1;
+            }
+            if ((Sint32)(now - g_wb.wait_idle_clean_since) >=
+                    WB_WAIT_IDLE_SETTLE_MS ||
+                (Sint32)(now - g_wb.wait_idle_since) >=
+                    WB_WAIT_IDLE_CAP_MS) {
+                g_wb.wait_idle_pending = 0;
+                g_wb.wait_idle_clean_since = 0;
+                WordDriverReplyOk();
+            }
+        } else {
+            g_wb.wait_idle_clean_since = 0;
+            if ((Sint32)(now - g_wb.wait_idle_since) >= WB_WAIT_IDLE_CAP_MS) {
+                g_wb.wait_idle_pending = 0;
+                WordDriverReplyOk();
+            }
+        }
     }
     if (g_wb.present_dirty || (g_wb.caret.exists && g_wb.caret.shown)) {
         WBPresent();

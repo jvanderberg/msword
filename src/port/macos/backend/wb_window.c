@@ -47,9 +47,13 @@ void WBEnsureInit(void) {
      * STATIC/BUTTON/EDIT/COMBOBOX/LISTBOX implementations. */
     WBRegisterBuiltinControls();
     if (!g_wb.headless) {
+        /* No SDL_WINDOW_ALLOW_HIGHDPI: the whole port renders into a
+         * point-sized software framebuffer blitted 1:1 via
+         * SDL_GetWindowSurface; a Retina pixel-sized surface would need a
+         * scale pass for zero visual gain. Crisp 1x, macOS scales. */
         g_wb.window = SDL_CreateWindow(
             "Microsoft Word", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-            g_wb.screen_w, g_wb.screen_h, 0);
+            g_wb.screen_w, g_wb.screen_h, SDL_WINDOW_RESIZABLE);
         SDL_StartTextInput();
     }
     WordDriverInit();
@@ -808,20 +812,10 @@ void WBRebaseWindowDCs(WBWindow *w, int dx, int dy) {
     }
 }
 
-WBDC *WBCreateScreenDC(WBWindow *w) {
-    WBDC *dc = (WBDC *)WBLowAlloc(sizeof(*dc));
-    dc->magic = WB_MAGIC_DC;
-    dc->is_screen = 1;
-    dc->hwnd = w;
-    dc->target = WBScreen();
-    dc->s.pen = WBObjFromHandle(GetStockObject(BLACK_PEN));
-    dc->s.brush = WBObjFromHandle(GetStockObject(WHITE_BRUSH));
-    dc->s.font = WBObjFromHandle(GetStockObject(SYSTEM_FONT));
-    dc->s.text_color = RGB(0, 0, 0);
-    dc->s.bk_color = RGB(255, 255, 255);
-    dc->s.bk_mode = OPAQUE;
-    dc->s.rop2 = R2_COPYPEN;
-    dc->s.stretch_mode = BLACKONWHITE;
+/* (Re)compute a screen DC's origin + clip from its window's current rect.
+ * Shared by WBCreateScreenDC and WBResizeScreen (cached DCs must follow a
+ * live-window resize). */
+static void WBScreenDCGeom(WBDC *dc, WBWindow *w) {
     if (w != NULL) {
         RECT scr = {0, 0, g_wb.screen_w, g_wb.screen_h};
         RECT clip;
@@ -857,6 +851,23 @@ WBDC *WBCreateScreenDC(WBWindow *w) {
         dc->s.clip.w = g_wb.screen_w;
         dc->s.clip.h = g_wb.screen_h;
     }
+}
+
+WBDC *WBCreateScreenDC(WBWindow *w) {
+    WBDC *dc = (WBDC *)WBLowAlloc(sizeof(*dc));
+    dc->magic = WB_MAGIC_DC;
+    dc->is_screen = 1;
+    dc->hwnd = w;
+    dc->target = WBScreen();
+    dc->s.pen = WBObjFromHandle(GetStockObject(BLACK_PEN));
+    dc->s.brush = WBObjFromHandle(GetStockObject(WHITE_BRUSH));
+    dc->s.font = WBObjFromHandle(GetStockObject(SYSTEM_FONT));
+    dc->s.text_color = RGB(0, 0, 0);
+    dc->s.bk_color = RGB(255, 255, 255);
+    dc->s.bk_mode = OPAQUE;
+    dc->s.rop2 = R2_COPYPEN;
+    dc->s.stretch_mode = BLACKONWHITE;
+    WBScreenDCGeom(dc, w);
     {
         int i;
         for (i = 0; i < WB_LIVE_DC_MAX; i++) {
@@ -879,6 +890,58 @@ void WBDestroyDC(WBDC *dc) {
     }
     dc->magic = 0;
     WBLowFree(dc);
+}
+
+/* Live-window resize: recreate the framebuffer at the new size and relay
+ * out Word's chrome by resizing the top-level OpusApp window (MoveWindow →
+ * WM_SIZE/SIZE_RESTORED, which AppWndProc handles natively).  Headless mode
+ * ignores resizes entirely — goldens stay 1024x768. */
+void WBResizeScreen(int w, int h) {
+    SDL_Surface *ns;
+    WBWindow *win, *app = NULL;
+    int i;
+    WBEnsureInit();
+    if (g_wb.headless || w <= 0 || h <= 0 ||
+        (w == g_wb.screen_w && h == g_wb.screen_h)) {
+        return;
+    }
+    ns = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_RGBA32);
+    if (ns == NULL) {
+        return;
+    }
+    SDL_FillRect(ns, NULL, SDL_MapRGB(ns->format, 255, 255, 255));
+    if (g_wb.screen != NULL) {
+        SDL_BlitSurface(g_wb.screen, NULL, ns, NULL);
+        SDL_FreeSurface(g_wb.screen);
+    }
+    g_wb.screen = ns;
+    g_wb.screen_w = w;
+    g_wb.screen_h = h;
+    /* Every live screen DC drew into the freed surface; retarget first so
+     * any painting from inside WM_SIZE lands in the new framebuffer. */
+    for (i = 0; i < WB_LIVE_DC_MAX; i++) {
+        if (g_live_dcs[i] != NULL && g_live_dcs[i]->is_screen) {
+            g_live_dcs[i]->target = ns;
+        }
+    }
+    for (win = g_wb.windows; win != NULL; win = win->next) {
+        if (!win->destroyed && win->parent == NULL && win->cls != NULL &&
+            strcmp(win->cls->name, "OpusApp") == 0) {
+            app = win;
+        }
+    }
+    if (app != NULL) {
+        MoveWindow(WBH(app), 0, 0, w, h, TRUE);
+    }
+    /* Cached GetDC()s keep clip/origin across a resize; recompute them now
+     * that Word has re-laid-out its children inside WM_SIZE. */
+    for (i = 0; i < WB_LIVE_DC_MAX; i++) {
+        if (g_live_dcs[i] != NULL && g_live_dcs[i]->is_screen &&
+            g_live_dcs[i]->hwnd != NULL) {
+            WBScreenDCGeom(g_live_dcs[i], g_live_dcs[i]->hwnd);
+        }
+    }
+    g_wb.present_dirty = 1;
 }
 
 HDC GetDC(HWND hwnd) {
