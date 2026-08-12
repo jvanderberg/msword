@@ -670,7 +670,7 @@ int doc, ifld;
 
 {
 	int docDest, fn, iBkmk;
-	CHAR chSw;
+	int chSw;
 	struct CA  caSrc, caDest;
 	struct FFB ffb;
 	CHAR stFile [ichMaxFile+1];
@@ -1427,5 +1427,4 @@ CHAR *sz;
 
 	Assert (cch);
 }
-
 

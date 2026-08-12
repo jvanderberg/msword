@@ -71,6 +71,18 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #define WPROC
 #include "core.h"
 
+#ifdef OPUS_X64
+#include <stdio.h>
+#include <stdlib.h>
+static int FOpusPerfTracePaint()
+{
+	static int enabled = -1;
+	if (enabled < 0)
+		enabled = getenv("WORD_PERF_TRACE") != NULL;
+	return enabled;
+}
+#endif
+
 
 /* globals */
 #ifdef DEBUG
@@ -421,6 +433,9 @@ void SaveMenuHelpContext(WPARAM, LPARAM, int);
 #define FOpusCommandWParam(wParam) ((short) LOWORD(wParam) >= 0)
 #define BcmFromWParam(wParam) ((WORD) LOWORD(wParam))
 #define WM_OPUS_X64_QUERY_SELECTION (WM_APP + 0x351)
+#define OPUS_X64_QUERY_DRIVER_UPDATE_RIBBON 108
+#define OPUS_X64_QUERY_DRIVER_EXEC_FORMAT 109
+#define OPUS_X64_QUERY_DRIVER_PACKED_CHAR 110
 #else
 LONG LMenuChar(HWND, WORD, LONG);
 #define FOpusCommandWParam(wParam) ((int) (wParam) >= 0)
@@ -1593,6 +1608,25 @@ LONG      lParam;
 			case 45:
 				return (LRESULT) DxOfRc(&PwwdWw(WwFromHwnd(hwnd))->rcwDisp);
 			case 46: return (LRESULT) CpMacDoc(selCur.doc);
+			case OPUS_X64_QUERY_DRIVER_UPDATE_RIBBON:
+				return (LRESULT) selCur.fUpdateRibbon;
+			case OPUS_X64_QUERY_DRIVER_EXEC_FORMAT:
+				{
+				int bcm = (int)lParam;
+				extern CMD CmdExecBcmKc();
+				/* Driver protocol uses stable release BCM values even when a
+				   debug build resolves commands by name at runtime. */
+				if (bcm == 214)
+					bcm = bcmGrowFont;
+				else if (bcm == 237)
+					bcm = bcmShrinkFont;
+				if (bcm != bcmParaLeft && bcm != bcmParaCenter &&
+					bcm != bcmParaRight && bcm != bcmIndent &&
+					bcm != bcmUnIndent && bcm != bcmGrowFont &&
+					bcm != bcmShrinkFont)
+					return (LRESULT)0;
+				return (LRESULT)(CmdExecBcmKc(bcm, kcNil) == cmdOK);
+				}
 			case 47:
 			case 48:
 				{
@@ -1812,6 +1846,36 @@ LONG      lParam;
 				return (LRESULT)PdodMother(selCur.doc)->dop.dxaRight;
 			case 101:
 				return (LRESULT)PdodMother(selCur.doc)->dop.dyaTop;
+			case OPUS_X64_QUERY_DRIVER_PACKED_CHAR:
+				{
+				CP cp = (CP)lParam;
+				unsigned long packed;
+				struct CHP chp;
+				if (cp < cp0 || cp >= CpMacDocEdit(selCur.doc))
+					return (LRESULT)-1;
+				/* Keep the character and its CHP in one driver query.  Separate
+				 * driver selectors can advance the global sequential-fetch cache,
+				 * causing the next selector to observe the following character's
+				 * CHP (or a field-boundary NUL) rather than this CP. */
+				/* Snapshot the CHP before changing fetch modes.  Explicitly kill
+				 * the optimization just as the editor does after mutations: the
+				 * driver's non-sequential CP probes otherwise look sequential when
+				 * they land exactly at a cached run boundary. */
+				CachePara(selCur.doc, cp);
+				vdocFetch = docNil;
+				FetchCp(selCur.doc, cp, fcmProps);
+				chp = vchpFetch;
+				vdocFetch = docNil;
+				FetchCp(selCur.doc, cp, fcmChars);
+				if (vccpFetch <= 0 || vhpchFetch == NULL)
+					return (LRESULT)-1;
+				packed = (unsigned char)*vhpchFetch;
+				packed |= (unsigned long)(chp.fBold != 0) << 8;
+				packed |= (unsigned long)(chp.fItalic != 0) << 9;
+				packed |= (unsigned long)(chp.kul & 0x0f) << 10;
+				packed |= (unsigned long)(chp.hps & 0xff) << 16;
+				return (LRESULT)packed;
+				}
 			case 102:
 				return (LRESULT)PdodMother(selCur.doc)->dop.dyaBottom;
 			case 103:
@@ -1975,7 +2039,20 @@ DefaultProc:    /* All messages not processed come here. */
 
 	case WM_PAINT:
 		/* Time for the window to draw itself. */
-		UpdateWindowWw(WwFromHwnd(hwnd));
+		{
+		int wwPaint = WwFromHwnd(hwnd);
+#ifdef OPUS_X64
+		DWORD perfPaint = GetTickCount();
+#endif
+		UpdateWindowWw(wwPaint);
+#ifdef OPUS_X64
+		if (FOpusPerfTracePaint() && GetTickCount() != perfPaint)
+			fprintf(stderr,
+					"[perf] paint document-window ww=%d elapsed_ms=%lu\n",
+					wwPaint,
+					(unsigned long)(GetTickCount() - perfPaint));
+#endif
+		}
 		break;
 
 		/* For each of following mouse window messages, wParam contains
@@ -3623,6 +3700,9 @@ BOOL fRightButton;
 		we don't want to deal with dragging that button in this loop. (bz).
 */
 	MSG msg;
+#ifdef OPUS_X64
+	BOOL fQueuedMouseDown = fFalse;
+#endif
 
 	/* Since re-entrancy can move the heap sometimes, shake it */
 
@@ -3654,6 +3734,9 @@ BOOL fRightButton;
 			/* A Mouse Move, Mouse Down, or Mouse Up is waiting */
 			ppt->xp = MAKEPOINT(msg.lParam).x;
 			ppt->yp = MAKEPOINT(msg.lParam).y;
+#ifdef OPUS_X64
+			fQueuedMouseDown = fTrue;
+#endif
 			break;
 			}
 		}
@@ -3664,7 +3747,15 @@ BOOL fRightButton;
 	 * inside the button-down dispatch.  On modern Windows that snapshot can
 	 * lag the physical/SENDINPUT transition and prematurely end a drag before
 	 * the corresponding button-up reaches this replay loop.
+	 *
+	 * The macOS backend can enqueue a motion and its following button-up in
+	 * one SDL pump.  Its asynchronous state then already says "up" while the
+	 * older motion is being replayed.  Honor that queued motion first; the
+	 * queued WM_LBUTTONUP/WM_RBUTTONUP above ends the next iteration.  Without
+	 * this, quick (and many ordinary) real drags collapse to an insertion point.
 	 */
+	if (fQueuedMouseDown)
+		return fTrue;
 	return ((GetAsyncKeyState(fRightButton ? VK_RBUTTON : VK_LBUTTON) &
 			0x8000) != 0);
 #else

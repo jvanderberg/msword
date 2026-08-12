@@ -925,6 +925,12 @@ ELG elg;
 	bsy = bcm;
 
 	hpsyRet = hpNil;
+	/* BCM is a Win16 word-sized byte offset.  On the native build the C
+	   typedef is wider, so menu sentinels such as 0xfffd must never become
+	   offsets into grpsy.  Also validate every link before dereferencing it;
+	   a malformed command table should fail lookup, not escape the table. */
+	if (hpsyt == hpNil || bsy >= hpsyt->bsy)
+		return hpNil;
 
 	hpsy = (CHAR HUGE *) hpsyt->grpsy + bsy;
 
@@ -957,6 +963,8 @@ ELG elg;
 
 		if ((bsy = hpsy->bsyNext) == bsyNil)
 			break;
+		if (bsy >= hpsyt->bsy)
+			return hpNil;
 
 		hpsy = (HPSY) (hpsyt->grpsy + bsy);
 
@@ -1945,12 +1953,29 @@ BCM bcm;
 	if (bcm == bcmNil)
 		return fFalse;
 
+#ifdef OPUS_MACOS
+	/* These feature families still depend on unported Win16 resources or
+	   platform behavior.  Reject them at the common command gate so menus
+	   gray them and keyboard/macro/repeat dispatch cannot enter partially
+	   initialized code.  Add commands back individually as their macOS
+	   dependencies become real. */
+	switch (bcm)
+		{
+		case imiOutline:
+		case imiSpelling:
+		case bcmSpellSelection:
+		case imiThesaurus:
+		case imiHyphenate:
+			return fFalse;
+		}
+#endif
+
 	/* This takes care of menu caches, etc. */
 	/* legal except when in Preview */
-	if ((int) bcm < 0 && vlm == lmPreview)
+	if ((short) bcm < 0 && vlm == lmPreview)
 		return fFalse;
 
-	if ((int)bcm >= 0)
+	if ((short)bcm >= 0)
 		{
 		FetchCm(bcm);
 
@@ -2520,6 +2545,4 @@ uns atm;
 	/* Finally, run the macro */
 	return CmdExecBcmKc(bcm, kcNil);
 }
-
-
 

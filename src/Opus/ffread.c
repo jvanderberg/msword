@@ -94,6 +94,14 @@ extern struct MERR vmerr;
 extern struct ITR vitr;
 extern ENV *penvMathError;
 
+#ifdef OPUS_X64
+static unsigned U16LeFromBytes(pb)
+const unsigned char *pb;
+{
+	return (unsigned)pb[0] | ((unsigned)pb[1] << 8);
+}
+#endif
+
 /* %%Function:FReadDffSs %%Owner:davidbo */
 FReadDffSs()
 {
@@ -423,7 +431,8 @@ CHAR *rgbRecord;
 
 		case FORMULA:
 			wks = WFromVfcStm();
-			SetStmPos(vpff->fnRead, stmGlobal.fc - sizeof(int));
+			/* WKS record ids are fixed 16-bit words on disk. */
+			SetStmPos(vpff->fnRead, stmGlobal.fc - 2);
 			if (wks == STRING)
 				continue;
 			break;
@@ -432,8 +441,13 @@ CHAR *rgbRecord;
 			break;
 			}
 
+		#ifdef OPUS_X64
+		(*puCol) = U16LeFromBytes((unsigned char *)rgbRecord + 1);
+		(*puRow) = U16LeFromBytes((unsigned char *)rgbRecord + 3);
+		#else
 		(*puCol) = *(unsigned*)((CHAR *)rgbRecord+1);  /* current cell col */
 		(*puRow) = *(unsigned*)((CHAR *)rgbRecord+3);  /* current cell row */
+		#endif
 		if (FRowColInPurc(*puRow, *puCol, purc))
 			return fTrue;
 		}
@@ -633,7 +647,11 @@ unsigned *prow, *pcol; /* arrays of ranges returned */
 
 		case TOTAL_SIZE:
 			SetRange(0,rgbRecord,prow,pcol);    /* init = total size */
+			#ifdef OPUS_X64
+			if (U16LeFromBytes((unsigned char *)id) == FFFF) /* Entire worksheet? */
+			#else
 			if (*(unsigned*)id==FFFF) /* Entire worksheet? */
+			#endif
 				return fTrue;
 
 		case NNAME: /* Used in Symphony only */
@@ -659,7 +677,11 @@ unsigned *prow, *pcol; /* arrays of ranges returned */
 				for (i=1; i<7; i++, r+=8)
 					{
 					/* defined if 1st col not FFFF */
+					#ifdef OPUS_X64
+					if (U16LeFromBytes((unsigned char *)r) != FFFF)
+					#else
 					if (*(unsigned*)r != FFFF)
+					#endif
 						nranges = SetRange(nranges,r,prow,pcol);
 					}
 				}
@@ -765,10 +787,17 @@ unsigned *prow, *pcol; /* storage defined elsewhere */
 {
 	int i = j * 2;
 
+	#ifdef OPUS_X64
+	pcol[i] = U16LeFromBytes((unsigned char *)b+0) + 1;
+	prow[i] = U16LeFromBytes((unsigned char *)b+2) + 1;
+	pcol[i+1] = U16LeFromBytes((unsigned char *)b+4) + 1;
+	prow[i+1] = U16LeFromBytes((unsigned char *)b+6) + 1;
+	#else
 	pcol[i] = *(unsigned*)(b+0) + 1;
 	prow[i] = *(unsigned*)(b+2) + 1;
 	pcol[i+1] = *(unsigned*)(b+4) + 1;
 	prow[i+1] = *(unsigned*)(b+6) + 1;
+	#endif
 	return(++j); /* pre-increment and ret */
 }
 
@@ -804,7 +833,11 @@ CHAR *rgbRecord;
 			return fFalse;
 
 		case rt1904:
+			#ifdef OPUS_X64
+			vpff->f1904 = (U16LeFromBytes((unsigned char *)rgbRecord) != 0);
+			#else
 			vpff->f1904 = (*((int *)rgbRecord) != fFalse);
+			#endif
 			continue;
 
 		case rtLabel:
@@ -826,8 +859,13 @@ CHAR *rgbRecord;
 				{
 				fGetString = fTrue;
 				/* remember these for string record that follows */
+				#ifdef OPUS_X64
+				uRow = U16LeFromBytes((unsigned char *)rgbRecord);
+				uCol = U16LeFromBytes((unsigned char *)rgbRecord+2);
+				#else
 				uRow = *(unsigned*)(rgbRecord);
 				uCol = *(unsigned*)(rgbRecord+2);
+				#endif
 				continue;
 				}
 			break;
@@ -842,8 +880,13 @@ CHAR *rgbRecord;
 			}
 		else
 			{
+			#ifdef OPUS_X64
+			(*puRow) = U16LeFromBytes((unsigned char *)rgbRecord);
+			(*puCol) = U16LeFromBytes((unsigned char *)rgbRecord+2);
+			#else
 			(*puRow) = *(unsigned*)(rgbRecord);    /* current cell row */
 			(*puCol) = *(unsigned*)(rgbRecord+2);  /* current cell col */
+			#endif
 			}
 		if (FRowColInPurc(*puRow, *puCol, purc))
 			return fTrue;
@@ -1109,7 +1152,11 @@ LGotRecord:
 			break;
 		case ptgRefN:
 			/* cell reference */
-			rw = *((int *)pce)++;
+			#ifdef OPUS_X64
+			rw = (int)U16LeFromBytes((unsigned char *)pce); pce += 2;
+			#else
+			rw = *((int *)pce); pce += sizeof(int);
+			#endif
 			if (rw & grbitFRel)
 			/* ignore relative references */
 				break;
@@ -1120,12 +1167,20 @@ LGotRecord:
 					peref->col1 = *pce++;
 			goto LGetName;
 		case ptgAreaN:
-			rw = *((int *)pce)++;
+			#ifdef OPUS_X64
+			rw = (int)U16LeFromBytes((unsigned char *)pce); pce += 2;
+			#else
+			rw = *((int *)pce); pce += sizeof(int);
+			#endif
 			if (rw & grbitFRel)
 				/* ignore relative references */
 				break;
 			peref->row0 = rw & grbitRw;
-			rw = *((int *)pce)++;
+			#ifdef OPUS_X64
+			rw = (int)U16LeFromBytes((unsigned char *)pce); pce += 2;
+			#else
+			rw = *((int *)pce); pce += sizeof(int);
+			#endif
 			if (rw & grbitFRel)
 				/* ignore relative references */
 				break;
@@ -1343,7 +1398,7 @@ unsigned rwFirst, rwLast;
 	int iw;
 	unsigned *pwT;
 
-	for (iw = *piwMac/sizeof(int), pwT = pw; iw ; iw--, pw += 2)
+	for (iw = *piwMac/2, pwT = pw; iw ; iw--, pw += 2)
 		{
 		if (*pwT >= rwFirst)
 			break;
@@ -1354,9 +1409,9 @@ unsigned rwFirst, rwLast;
 			}
 		}
 
-	blt(pwT, pw, iw*sizeof(int));
+	blt(pwT, pw, iw * 2);
 
-	for (pwT = pw+(iw-1)*sizeof(int); iw ; iw--, pw -= 2)
+	for (pwT = pw+(iw-1)*2; iw ; iw--, pw -= 2)
 		{
 		if (*(pwT+1) <= rwLast)
 			break;
@@ -1367,7 +1422,7 @@ unsigned rwFirst, rwLast;
 			}
 		}
 
-	*piwMac = iw*sizeof(int);
+	*piwMac = iw*2;
 }
 
 
@@ -1597,7 +1652,8 @@ int *rgwGlobals;
 						cbValue = BFromVfcStm();
 						if (vpff->fEncHDS)
 							DecryptHDS((char far *)&cbValue, 1, cp.bp+3);
-						cbValue *= sizeof(int);
+						/* Multiplan stores this length in 16-bit words. */
+						cbValue *= 2;
 
 						/* Don't trim if word aligned . It's okay to put a
 						pad byte in a non-shared value. */

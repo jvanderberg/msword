@@ -3169,6 +3169,16 @@ extern "C" void OpusSizeWin95Toolbar(HWND parent) {
 }
 
 extern "C" int OpusCreateWin95Chrome(HWND parent) {
+#ifdef __APPLE__
+    /* macOS port: the Win95 chrome's toolbar/ruler overlays paint via
+       GDI paths the SDL2 backend doesn't cover yet, and activating the
+       chrome hides the authentic Word 1.1 ribbon (FCreateRibbon sets
+       fInvisible + SW_HIDE when OpusWin95ChromeActive()).  Keep the
+       classic ribbon unless explicitly opted in. */
+    if (getenv("WB_WIN95_CHROME") == nullptr) {
+        return FALSE;
+    }
+#endif
     if (OpusWin95ChromeActive()) {
         return TRUE;
     }
@@ -3209,6 +3219,17 @@ extern "C" int OpusCreateWin95Chrome(HWND parent) {
 }
 
 extern "C" void OpusRequestWin95PageView(HWND parent) {
+#ifdef __APPLE__
+    /* Resource-only harnesses need a stable galley-view checkpoint.  The
+       production shell still enters Page View after 750 ms; suppress only
+       when an explicit test environment opts out of that unrelated mode
+       transition. */
+    const char* startup_page_view = getenv("WB_WIN95_STARTUP_PAGE_VIEW");
+    if (startup_page_view != nullptr && startup_page_view[0] == '0' &&
+        startup_page_view[1] == '\0') {
+        return;
+    }
+#endif
     HWND pane = nullptr;
     EnumChildWindows(parent, find_document_pane,
                      reinterpret_cast<LPARAM>(&pane));

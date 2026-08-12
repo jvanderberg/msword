@@ -37,7 +37,13 @@ int N_WCompSzSrt(char* first, char* second, int case_sensitive);
 extern HANDLE* lphevtHead;
 extern HANDLE* lphrgbKeyState;
 
+#if defined(__APPLE__)
+/* POSIX <strings.h> already declares index() with strchr semantics, which
+ * match this implementation exactly; defining it again conflicts. */
+static char* opus_index_unused(char* text, const int character) {
+#else
 char* index(char* text, const int character) {
+#endif
     if (text == nullptr) {
         return nullptr;
     }

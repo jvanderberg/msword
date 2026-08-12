@@ -992,7 +992,11 @@ int nfo;
 		szFile++;
 	pchFileEye = szFile;
 
-	fHasDrive = (szFile [1] == ':');
+	/* szEmpty is a one-byte global containing only the terminator.  The
+	   Win16 data segment made the old unconditional szFile[1] probe benign,
+	   but it is a real global-buffer read in flat memory (and obscures later
+	   sanitizer findings). */
+	fHasDrive = (szFile [0] != '\0' && szFile [1] == ':');
 
 /* Assert( CchSz( szFile ) <= ichMaxFile );*/
 	if (CchSz(szFile) > ichMaxFile)
@@ -2841,4 +2845,3 @@ int ch;
 }
 
 #endif /* WIN */
-

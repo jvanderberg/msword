@@ -76,7 +76,11 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 /* #define DBG */
 
 
-#define cchGrpprlApplyTabs 4 + (3*itbdMax*sizeof(int)) + (itbdMax*sizeof(CHAR))
+/* A PRL is a Win16 byte stream even when the engine is hosted by a 64-bit
+   process.  Its integer operands are two bytes; sizeof(int) is a native
+   memory property and must never determine this buffer's wire layout. */
+#define cbTabsPrlWord 2
+#define cchGrpprlApplyTabs 4 + (3*itbdMax*cbTabsPrlWord) + (itbdMax*sizeof(CHAR))
 /* # of char that fits in the to-be-cleared static text list. */
 /* Say the width of tmcTabsClList is x.  Then the following
 	constant is: floor((x - 12) / 4)  where 4 is a width of the
@@ -210,7 +214,7 @@ CMB * pcmb;
 	TDSD tdsd;
 	int  tmc;
 
-	vptdsd = &tdsd;
+	pcmb->pv = &tdsd; /* vptdsd = &tdsd; clang rejects the cast lvalue */
 	tmc = TmcTabs(pcmb);
 
 	return tmc == tmcOK ? cmdOK : tmc == tmcCancel ? cmdCancelled : cmdError;
@@ -1232,7 +1236,7 @@ LFillEllipse:
 
 /* C L E A R A L L T A B S */
 
-#define cchGrpprlClearTabs 4 + (2 * sizeof(int))
+#define cchGrpprlClearTabs 4 + (2 * cbTabsPrlWord)
 
 /*  %%Function:  ClearAllTabs  %%Owner:  bobz       */
 
@@ -1244,12 +1248,14 @@ ClearAllTabs()
 	grpprl[0] = sprmPChgTabs;
 	grpprl[2] = 1;
 	xa = 0;
-	bltbyte(&xa, &grpprl[3], sizeof(int)); /* dxaDel == 0 */
+	grpprl[3] = (CHAR) xa;
+	grpprl[4] = (CHAR) (xa >> 8); /* dxaDel == 0 */
 	xa = czaMax;
-	bltbyte(&xa, &grpprl[5], sizeof(int)); /* dxaClose == czaMax */
+	grpprl[5] = (CHAR) xa;
+	grpprl[6] = (CHAR) (xa >> 8); /* dxaClose == czaMax */
 	grpprl[7] = 0;
 
-	grpprl[1] = 2 + (2 * sizeof(int));
+	grpprl[1] = 2 + (2 * cbTabsPrlWord);
 
 	if (vfDefineStyle)
 		ApplyGrpprlToStshPrope(grpprl, cchGrpprlClearTabs, FALSE /* fChp */, TRUE /* fUpdBanter */);
@@ -1272,8 +1278,9 @@ CMB * pcmb;
 CHAR    grpprl[];
 {
 	CHAR    *grpprlT;
-	CHAR    *pchT;
 	int      dgrpprl;
+	int      itbd;
+	int      xa;
 
 	grpprl[0] = sprmPChgTabs;
 
@@ -1283,11 +1290,18 @@ CHAR    grpprl[];
 		{
 		/* Tabs to be cleared. */
 		*grpprlT++ = (CHAR) vptdsd->itbdClListMac;
-		bltbyte(vptdsd->rgdxaClearTab, grpprlT,
-				(dgrpprl = vptdsd->itbdClListMac * sizeof(int)));
-		grpprlT += dgrpprl;
-		SetWords (grpprlT, dxaCloseMin, dgrpprl / sizeof(int));  /* rgdxaClose [i] == dxaCloseMin */
-		grpprlT += dgrpprl;
+		for (itbd = 0; itbd < vptdsd->itbdClListMac; ++itbd)
+			{
+			xa = vptdsd->rgdxaClearTab[itbd];
+			*grpprlT++ = (CHAR) xa;
+			*grpprlT++ = (CHAR) (xa >> 8);
+			}
+		dgrpprl = vptdsd->itbdClListMac * cbTabsPrlWord;
+		for (itbd = 0; itbd < vptdsd->itbdClListMac; ++itbd)
+			{
+			*grpprlT++ = (CHAR) dxaCloseMin;
+			*grpprlT++ = (CHAR) (dxaCloseMin >> 8);
+			}
 		}
 	else
 		{
@@ -1296,9 +1310,12 @@ CHAR    grpprl[];
 
 	/* Tabs to be added. */
 	*grpprlT++ = (CHAR) vptdsd->itbdMac;
-	bltbyte(vptdsd->rgdxaTab, grpprlT,
-			(dgrpprl = vptdsd->itbdMac * sizeof(int)));
-	grpprlT += dgrpprl;
+	for (itbd = 0; itbd < vptdsd->itbdMac; ++itbd)
+		{
+		xa = vptdsd->rgdxaTab[itbd];
+		*grpprlT++ = (CHAR) xa;
+		*grpprlT++ = (CHAR) (xa >> 8);
+		}
 	bltbyte(vptdsd->rgtbd, grpprlT, (dgrpprl = vptdsd->itbdMac * sizeof(CHAR)));
 	grpprlT += dgrpprl;
 

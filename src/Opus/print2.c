@@ -607,7 +607,7 @@ int docMother;
 	rgb[2] = sprmPFKeepFollow;
 	rgb[4] = sprmPNest;
 	rgb[1] = rgb[3] = 1;
-	bltb(&dxa, &rgb[5], sizeof(int));
+	MovePwToPch(&dxa, &rgb[5]);
 	ApplyGrpprlCa(rgb, 7, &caSprm);
 	caSprm.cpFirst = caSprm.cpLim - ccpEop;
 	rgb[0] = sprmPFKeepFollow;
@@ -1792,7 +1792,9 @@ char *sz;
 	cch += 2;
 	rgch[cch] = chReturn;
 	rgch[cch+1] = chEop;
-	blt(&cch, (int *)rgch, 1);
+	/* PASSTHROUGH begins with a Win16 WORD byte count. */
+	rgch[0] = (char)(cch & 0xff);
+	rgch[1] = (char)((cch >> 8) & 0xff);
 	Escape(vpri.hdc, PASSTHROUGH, cch, (LPSTR) rgch, (LPSTR) NULL);
 }
 
@@ -1868,7 +1870,7 @@ struct RC *prc;
 	pdxp = &vfli.rgdxp[0];
 	ich = 0;
 	FreezeHp();
-	for (pchr = &(**vhgrpchr)[0]; ; (char *)pchr += CbFromChrm(chrm))
+	for (pchr = &(**vhgrpchr)[0]; ; pchr = (struct CHR *)((char *)pchr + CbFromChrm(chrm)))
 		{
 		for (ichNext = pchr->ich; cpT < cpPic && ich < ichNext; ich++, cpT++)
 			xp += *pdxp++;
@@ -1922,5 +1924,3 @@ int *pdyp;
 	*pdyp = dyp;
 	return(dxp);
 }
-
-

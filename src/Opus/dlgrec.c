@@ -1214,7 +1214,15 @@ int cb;
 
 		pval = pprl + 1;
 		Assert((uns) dnsprm[*pprl].cch <= 3);
-		val = dnsprm[*pprl].cch == 2 ? *pval : *((int *) pval);
+		if (dnsprm[*pprl].cch == 2)
+			val = *(unsigned char *)pval;
+		else
+			{
+			unsigned valueWire = (unsigned char)pval[0] |
+					((unsigned)(unsigned char)pval[1] << 8);
+			val = (valueWire & 0x8000U) ?
+					(int)valueWire - 0x10000 : (int)valueWire;
+			}
 		RecordSprmVal(*pprl, val);
 		cchPrl = CchPrl(pprl);
 		pprl += cchPrl;

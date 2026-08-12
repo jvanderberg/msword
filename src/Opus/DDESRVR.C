@@ -475,7 +475,7 @@ HWND hwndThem;
 	of some failure.
 */
 /*  %%Function:HRenderClipLink %%Owner:peterj  */
-HRenderClipLink ()
+HANDLE HRenderClipLink ()
 
 {
 	LPCH lpch;
@@ -1065,7 +1065,6 @@ BOOL fAckReq, fNoData;
 
 	return fTrue;
 }
-
 
 
 

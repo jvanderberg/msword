@@ -41,6 +41,9 @@
 #define NOCOMM
 #define NOKANJI
 #include "word.h"
+#ifdef OPUS_X64
+#include "opus_doc_codec.h"
+#endif
 DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 
 
@@ -81,6 +84,22 @@ int 		      vfnPreload = fnNil;
 int		      vcPreload = 0;
 int                   vfnNoAlert = fnNil;  /* FFlushFn will not alert for this fn */
 
+#ifdef OPUS_X64
+static int FFileIoTrace(void)
+{
+	static int fInit = fFalse;
+	static int fTrace = fFalse;
+	char szValue[8];
+	if (!fInit)
+		{
+		fTrace = GetEnvironmentVariableA("WB_STALL_TRACE", szValue,
+				sizeof(szValue)) != 0 && szValue[0] != '0';
+		fInit = fTrue;
+		}
+	return fTrace;
+}
+#endif
+
 
 
 /* D T T M  C U R */
@@ -120,6 +139,15 @@ int fn, cpn;
 PN pn;
 CHAR HUGE *hpch;
 {
+	#ifdef OPUS_X64
+	if (FFileIoTrace() && fn >= fnScratch && fn < fnMac &&
+			mpfnhfcb[fn] != hNil && PfcbFn(fn)->fWin16Wire)
+		fprintf(stderr, "[auth-file] read fn=%d pn=%d fc=%ld cpn=%d "
+				"dst=%p cbMac=%ld fcMac=%ld pnXLimit=%u\n",
+				fn, (int)pn, (long)FcFromPn(pn), cpn, (void *)hpch,
+				(long)PfcbFn(fn)->cbMac, (long)PfcbFn(fn)->fcMacFile,
+				(unsigned)PfcbFn(fn)->pnXLimit);
+	#endif
 	return EcReadWriteFn(fn, FcFromPn(pn), hpch, cpn << shftSector, 
 			fFalse/*fWrite*/, fTrue/*fErrors*/);
 }
@@ -268,6 +296,15 @@ it is something) */
 		}
 
 LHardErr:
+
+#ifdef OPUS_X64
+	if (FFileIoTrace())
+		fprintf(stderr, "[stall] fileio hard-error fn=%d osfn=%d fc=%ld "
+				"cch=%d write=%d ec=%d cbMac=%ld fcMac=%ld pnXLimit=%u "
+				"lastError=%lu\n", fn, osfn, (long)fc, cch, fWrite, ec,
+				(long)cbMacFile, (long)fcMacFile, (unsigned)pfcb->pnXLimit,
+				(unsigned long)GetLastError());
+#endif
 
 	if (ec == 0)
 		/* zero is an error value under dos but not mac */
@@ -939,6 +976,9 @@ PN pn;
 {
 	struct FIB HUGE *hpfib;
 	int cbFib;
+#ifdef OPUS_X64
+	unsigned char rgbFib[OPUS_WIN16_FIB_SIZE];
+#endif
 
 	Mac( Assert(cbFIB30 <= cbFIB) );
 	Assert(cbFIB <= cbFileHeader);
@@ -951,9 +991,36 @@ PN pn;
 	*/
 	SetBytes(pfib, 0, cbFIB);
 	hpfib = HpchGetPn(fn, pn);
+
+#ifdef OPUS_X64
+	/* New files use the packed Win16 FIB.  Read enough bytes to identify and
+	   decode that wire record before interpreting any native struct offsets.
+	   Keep accepting the earlier macOS-port host-layout files so documents
+	   created by development builds are not stranded. */
+	SetFnPos(fn, FcFromPn(pn));
+	ReadRgchFromFn(fn, rgbFib, sizeof(rgbFib));
+	if (OpusDecodeWin16Fib(rgbFib, sizeof(rgbFib), pfib))
+		{
+		PfcbFn(fn)->fWin16Wire = pfib->fcMin < cbFileHeader;
+		Assert(FNativeFormat((struct FIB HUGE *)rgbFib, fFalse));
+		if (pfib->nFib < nFibCurrent)
+			ConvertFib(pfib);
+		return;
+		}
+	PfcbFn(fn)->fWin16Wire = fFalse;
+#endif
+
 	cbFib = (int)(hpfib->fcMin - FcFromPn(pn));
 
+	#ifdef OPUS_X64
+	/* Compatibility path for files emitted before the packed codec was wired
+	   in.  Their translated host FIB is larger than a 512-byte cache page, so
+	   advance through the scanner rather than crossing cache allocations. */
+	SetFnPos(fn, FcFromPn(pn));
+	ReadRgchFromFn(fn, pfib, min(cbFIB, cbFib));
+	#else
 	bltbh(hpfib, pfib, min(cbFIB, cbFib));
+	#endif
 
 	Assert(FNativeFormat(hpfib, fFalse));
 	if (pfib->nFib < nFibCurrent)

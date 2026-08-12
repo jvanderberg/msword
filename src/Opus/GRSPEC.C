@@ -63,6 +63,7 @@ extern int cHpFreeze;
 #endif
 
 extern LPCH LpchIncr();
+extern HANDLE GlobalAlloc2();
 
 struct PL **vhplgrib = -1;
 HANDLE HReadStPict();
@@ -259,9 +260,19 @@ struct CHP *pchp;
 		BITMAPFILEHEADER bf;
 
 		PcaPoint(&caPic, doc, cp);
+		if (stmGlobal.fcMac < (FC)sizeof(BITMAPFILEHEADER))
+			return fFalse;
 
 		/* Read remaining part of Bitmap File Header */
+		bf.bfType = BFT_BMAP;
 		RgbFromVfcStm((CHAR *)(((BYTE *)&bf) + 2), sizeof(BITMAPFILEHEADER)-2);
+		/* The importer consumes the DIB immediately following the file
+		   header.  Reject impossible offsets/sizes before allocating or
+		   handing truncated data to the original DIB parser. */
+		if (bf.bfOffBits < sizeof(BITMAPFILEHEADER) ||
+			(FC)bf.bfOffBits > stmGlobal.fcMac ||
+			(bf.bfSize != 0 && (FC)bf.bfSize > stmGlobal.fcMac))
+			return fFalse;
 
 		/* Calculate size of remaining data in BYTES */
 		lcb = stmGlobal.fcMac - sizeof(BITMAPFILEHEADER);
@@ -311,6 +322,15 @@ struct CHP *pchp;
 
 	if (ft != ftTIFF)
 		return (fFalse);
+
+#ifdef OPUS_X64
+	/* Host TIFF Insert is converted to embedded BMP at the macOS dialog
+	   boundary.  If TIFF bytes reach this content-sniffed fallback (for
+	   example under a misleading extension), reject them before GetInfoTIFF:
+	   DEN is a native-width structure and cannot overlay 12-byte wire IFD
+	   entries safely. */
+	return fFalse;
+#endif
 
 	if ((hpc = HAllocateCb(sizeof(PICT))) == hNil)
 		return (fFalse);
@@ -434,6 +454,19 @@ BOOL fDcCache;
 	PICT  **hpc;  /* pc_word style PICT structure */
 	int fn;
 	int fnPreloadSav;
+
+	/* On OPUS_X64 every new host-image Insert that needs conversion is staged
+	   as an embedded BMP before it reaches the engine.  The ftNil call here is
+	   therefore an old external-TIFF picture record.  Its original IFD
+	   reader overlays 12-byte wire entries with widened native int/long fields
+	   and cannot be admitted safely. */
+#ifdef OPUS_X64
+	if (ft == (WORD)ftNil)
+		{
+		*peid = eidBadPicFormat;
+		return fFalse;
+		}
+#endif
 
 	fnPreloadSav = vfnPreload;
 	if ((errRet = SetJmp(&vEnvGraphics)) != 0)
@@ -1055,13 +1088,13 @@ int     rgco[];
 		}
 
 	/* initialize nearest color to first color                      */
-	wdistNear = DistFromCoCo(co, *rgco);
+	wdistNear = DistFromCoCo(co, OpusCoFromValue(*rgco));
 	icoNear = 0;
 
-	for (pco=&rgco[icoMaxM1],icoCur=icoMaxM1; icoCur > 0; --icoCur,--pco) 
+	for (pco=&rgco[icoMaxM1],icoCur=icoMaxM1; icoCur > 0; --icoCur,--pco)
 		{
 		/* find nearest color                                   */
-		if (wdistNear > (wdistCur = DistFromCoCo(co, *pco))) 
+		if (wdistNear > (wdistCur = DistFromCoCo(co, OpusCoFromValue(*pco))))
 			{
 			wdistNear = wdistCur;
 			icoNear = icoCur;
@@ -1746,5 +1779,3 @@ CHAR *sz, *st;
 	stzOpen[stzOpen[0]+1] = 0;
 	return LoadLibrary(stzOpen+1);
 }
-
-

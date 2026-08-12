@@ -26,6 +26,122 @@ extern int              vstcLast;
 extern struct ESPRM     dnsprm[];
 extern struct CA        caPara;
 
+#ifdef OPUS_X64
+static unsigned OpusPrlU16(const char HUGE *pch)
+{
+	const unsigned char HUGE *pb = (const unsigned char HUGE *)pch;
+	return (unsigned)pb[0] | ((unsigned)pb[1] << 8);
+}
+
+static int OpusPrlS16(const char HUGE *pch)
+{
+	unsigned value = OpusPrlU16(pch);
+	return (value & 0x8000U) ? (int)value - 0x10000 : (int)value;
+}
+
+/* dnsprm[].b is a byte offset in the packed Win16 property structures.  It
+ * is file-format metadata, not an offset into the widened native CHP/PAP/SEP
+ * and TAP structures.  Keep that wire table immutable and name the native
+ * fields for the generic byte/word/bit sprms instead. */
+int OpusNativePropValue(prgbProps, sprm, pval)
+char *prgbProps;
+int sprm;
+int *pval;
+{
+	struct CHP *pchp = (struct CHP *)prgbProps;
+	struct PAP *ppap = (struct PAP *)prgbProps;
+	struct SEP *psep = (struct SEP *)prgbProps;
+	struct TAP *ptap = (struct TAP *)prgbProps;
+
+	switch (sprm)
+		{
+		/* CHP bit/byte properties.  Opus for Windows reused bit four for
+		   field-vanish; the obsolete shadow sprm is intentionally inert. */
+		case sprmCFStrikeRM: *pval = pchp->fStrike; break;
+		case sprmCFRMark: *pval = pchp->fRMark; break;
+		case sprmCFFldVanish: *pval = pchp->fFldVanish; break;
+		case sprmCFBold: *pval = pchp->fBold; break;
+		case sprmCFItalic: *pval = pchp->fItalic; break;
+		case sprmCFStrike: *pval = pchp->fStrike; break;
+		case sprmCFOutline: *pval = pchp->fOutline; break;
+		case sprmCFShadow: *pval = 0; break;
+		case sprmCFSmallCaps: *pval = pchp->fSmallCaps; break;
+		case sprmCFCaps: *pval = pchp->fCaps; break;
+		case sprmCFVanish: *pval = pchp->fVanish; break;
+		case sprmCHps: *pval = pchp->hps; break;
+		case sprmCHpsPos: *pval = pchp->hpsPos; break;
+
+		/* PAP byte properties. */
+		case sprmPJc: *pval = ppap->jc; break;
+		case sprmPFSideBySide: *pval = ppap->fSideBySide; break;
+		case sprmPFKeep: *pval = ppap->fKeep; break;
+		case sprmPFKeepFollow: *pval = ppap->fKeepFollow; break;
+		case sprmPFPageBreakBefore: *pval = ppap->fPageBreakBefore; break;
+		case sprmPBrcl: *pval = ppap->brcl; break;
+		case sprmPBrcp: *pval = ppap->brcp; break;
+		case sprmPNfcSeqNumb: *pval = ppap->nfcSeqNumb; break;
+		case sprmPNoSeqNumb: *pval = ppap->nnSeqNumb; break;
+		case sprmPFNoLineNumb: *pval = ppap->fNoLnn; break;
+		case sprmPFInTable: *pval = ppap->fInTable; break;
+		case sprmPFTtp: *pval = ppap->fTtp; break;
+
+		/* PAP word properties. */
+		case sprmPDxaRight: *pval = ppap->dxaRight; break;
+		case sprmPDxaLeft: *pval = ppap->dxaLeft; break;
+		case sprmPDxaLeft1: *pval = ppap->dxaLeft1; break;
+		case sprmPDyaLine: *pval = ppap->dyaLine; break;
+		case sprmPDyaBefore: *pval = ppap->dyaBefore; break;
+		case sprmPDyaAfter: *pval = ppap->dyaAfter; break;
+		case sprmPDxaAbs: *pval = ppap->dxaAbs; break;
+		case sprmPDyaAbs: *pval = ppap->dyaAbs; break;
+		case sprmPDxaWidth: *pval = ppap->dxaWidth; break;
+		case sprmPBrcTop: *pval = ppap->brcTop; break;
+		case sprmPBrcLeft: *pval = ppap->brcLeft; break;
+		case sprmPBrcBottom: *pval = ppap->brcBottom; break;
+		case sprmPBrcRight: *pval = ppap->brcRight; break;
+		case sprmPBrcBetween: *pval = ppap->brcBetween; break;
+		case sprmPBrcBar: *pval = ppap->brcBar; break;
+		case sprmPFromText: *pval = ppap->dxaFromText; break;
+
+		/* SEP byte/word properties. */
+		case sprmSBkc: *pval = psep->bkc; break;
+		case sprmSFTitlePage: *pval = psep->fTitlePage; break;
+		case sprmSCcolumns: *pval = psep->ccolM1; break;
+		case sprmSDxaColumns: *pval = psep->dxaColumns; break;
+		case sprmSFAutoPgn: *pval = psep->fAutoPgn; break;
+		case sprmSNfcPgn: *pval = psep->nfcPgn; break;
+		case sprmSDyaPgn: *pval = 0; break;
+		case sprmSDxaPgn: *pval = 0; break;
+		case sprmSFPgnRestart: *pval = psep->fPgnRestart; break;
+		case sprmSFEndnote: *pval = psep->fEndnote; break;
+		case sprmSLnc: *pval = (unsigned char)psep->lnc; break;
+		case sprmSGrpfIhdt: *pval = (unsigned char)psep->grpfIhdt; break;
+		case sprmSNLnnMod: *pval = psep->nLnnMod; break;
+		case sprmSDxaLnn: *pval = psep->dxaLnn; break;
+		case sprmSDyaHdrTop: *pval = psep->dyaHdrTop; break;
+		case sprmSDyaHdrBottom: *pval = psep->dyaHdrBottom; break;
+		case sprmSLBetween: *pval = (unsigned char)psep->fLBetween; break;
+		case sprmSVjc: *pval = (unsigned char)psep->vjc; break;
+		case sprmSLnnMin: *pval = psep->lnnMin; break;
+		case sprmSPgnStart: *pval = psep->pgnStart; break;
+
+		/* TAP word properties. */
+		case sprmTJc: *pval = ptap->jc; break;
+		case sprmTDyaRowHeight: *pval = ptap->dyaRowHeight; break;
+
+		default:
+			/* Spare generic sprms have no native field and no payload. */
+			if (dnsprm[sprm].cch == 0)
+				{
+				*pval = 0;
+				break;
+				}
+			return fFalse;
+		}
+	return fTrue;
+}
+#endif
+
 /* A P P L Y  S P R M */
 /* called from ApplyPrlSgc to perform the less common sprms */
 /* %%Function:ApplySprm %%Owner:davidlu */
@@ -119,8 +235,19 @@ struct CHP *prgbProps;
 		break;
 #endif
 	case sprmPNest:
+#ifdef OPUS_X64
+		{
+		short valNest;
+		/* The operand is a signed Win16 word.  Copying only its two bytes
+		   into a native four-byte int left the high half uninitialized and
+		   made live indentation depend on stack contents. */
+		bltbh(hpprl + 1, &valNest, sizeof(short));
+		ppap->dxaLeft = max(0, (int)(ppap->dxaLeft + valNest));
+		}
+#else
 		bltbh(hpprl + 1, &valT, 2);
 		ppap->dxaLeft = max(0, (int)(ppap->dxaLeft + valT));
+#endif
 		break;
 	case sprmPChgTabsPapx:
 		/* format:
@@ -205,12 +332,21 @@ the istcMac byte cuurently in val. Note base 1 addressing throughout. */
 #ifdef WIN
 	case sprmPicScale:
 		/* note order set up when built in pic.c */
+#ifdef OPUS_X64
+		((struct PIC *) prgbProps)->mx = OpusPrlU16(hpprl + 2);
+		((struct PIC *) prgbProps)->my = OpusPrlU16(hpprl + 4);
+		((struct PIC *) prgbProps)->dxaCropLeft = OpusPrlS16(hpprl + 6);
+		((struct PIC *) prgbProps)->dyaCropTop = OpusPrlS16(hpprl + 8);
+		((struct PIC *) prgbProps)->dxaCropRight = OpusPrlS16(hpprl + 10);
+		((struct PIC *) prgbProps)->dyaCropBottom = OpusPrlS16(hpprl + 12);
+#else
 		((struct PIC *) prgbProps)->mx = *(int *)(hpprl + 2);
 		((struct PIC *) prgbProps)->my = *(int *)(hpprl + 4);
 		((struct PIC *) prgbProps)->dxaCropLeft = *(int *)(hpprl + 6);
 		((struct PIC *) prgbProps)->dyaCropTop = *(int *)(hpprl + 8);
 		((struct PIC *) prgbProps)->dxaCropRight = *(int *)(hpprl + 10);
 		((struct PIC *) prgbProps)->dyaCropBottom = *(int *)(hpprl + 12);
+#endif
 		break;
 	case sprmPicBrcl:
 		((struct PIC *) prgbProps)->brcl = val;
@@ -218,6 +354,28 @@ the istcMac byte cuurently in val. Note base 1 addressing throughout. */
 #endif
 
 	case sprmTDefTable:
+#ifdef OPUS_X64
+		ptap = (struct TAP *)prgbProps;
+		cb = OpusPrlU16(hpprl + 1);
+		ptap->itcMac = itc = min((unsigned char)*(hpprl + 3), itcMax);
+		for (idxa = 0; idxa <= itc; ++idxa)
+			ptap->rgdxaCenter[idxa] = OpusPrlS16(hpprl + 4 + idxa * 2);
+		{
+		int cbTcWire = cb - 2 - (itc + 1) * 2;
+		char HUGE *pchTcWire = hpprl + 4 + (itc + 1) * 2;
+		for (itc = 0; itc < ptap->itcMac && cbTcWire >= 2; ++itc)
+			{
+			int ibrcWire;
+			ptap->rgtc[itc].grpf = OpusPrlU16(pchTcWire);
+			pchTcWire += 2;
+			cbTcWire -= 2;
+			for (ibrcWire = 0; ibrcWire < 4 && cbTcWire >= 2;
+					++ibrcWire, pchTcWire += 2, cbTcWire -= 2)
+				ptap->rgtc[itc].rgbrc[ibrcWire] =
+						OpusPrlU16(pchTcWire);
+			}
+		}
+#else
 		bltbh(hpprl + 1, &cb, sizeof (int));
 		((struct TAP *)prgbProps)->itcMac = itc = *(hpprl + 3);
 		bltbh(hpprl + 4,
@@ -226,17 +384,26 @@ the istcMac byte cuurently in val. Note base 1 addressing throughout. */
 		bltbh(hpprl + 4 + (sizeof(int) * (itc + 1)),
 				&((struct TAP *)prgbProps)->rgtc,
 				cb - ((itc + 2) *sizeof(int)));
+#endif
 		break;
 	case sprmTDxaGapHalf:
 		ptap = (struct TAP *)prgbProps;
 		dxaGapHalfPrev = ptap->dxaGapHalf;
+#ifdef OPUS_X64
+		ptap->dxaGapHalf = OpusPrlS16(hpprl + 1);
+#else
 		bltbh(hpprl + 1, &ptap->dxaGapHalf, sizeof (int));
+#endif
 		ptap->rgdxaCenter[0] += dxaGapHalfPrev - ptap->dxaGapHalf;
 		break;
 	case sprmTDxaLeft:
 		ptap = (struct TAP *)prgbProps;
 		rgdxaCenter = ptap->rgdxaCenter;
+#ifdef OPUS_X64
+		dxaLeft = OpusPrlS16(hpprl + 1);
+#else
 		bltbh(hpprl + 1, &dxaLeft, sizeof (int));
+#endif
 
 		ddxaAdjust = dxaLeft - (rgdxaCenter[0] + ptap->dxaGapHalf);
 		idxaMac = ptap->itcMac + 1;
@@ -251,7 +418,11 @@ the istcMac byte cuurently in val. Note base 1 addressing throughout. */
 /* if we are trying to add columns beginning at or beyond itcMax, return */
 		if ((ctc = min(ctc, itcMax - itcFirst)) <= 0)
 			return;
+		#ifdef OPUS_X64
+		dxaCol = OpusPrlS16(hpprl + 3);
+		#else
 		bltbh(hpprl + 3, &dxaCol, sizeof(int));
+		#endif
 /* if we're adding beyond the current itcMac, we will also add new cells
 	up to itcFirst. */
 		itcFirstIns = min(itcMac = ptap->itcMac, itcFirst);
@@ -302,7 +473,11 @@ the istcMac byte cuurently in val. Note base 1 addressing throughout. */
 			ptap->itcMac -= ctc;
 			break;
 		case sprmTDxaCol:
+			#ifdef OPUS_X64
+			dxaCol = OpusPrlS16(hpprl + 3);
+			#else
 			bltbh(hpprl + 3, &dxaCol, sizeof(int));
+			#endif
 			dxaLim = rgdxaCenter[itcLim];
 			for (itc = itcFirst; itc < itcLim; itc++)
 				rgdxaCenter[itc + 1] = dxaCol + rgdxaCenter[itc];
@@ -329,7 +504,11 @@ the istcMac byte cuurently in val. Note base 1 addressing throughout. */
 			break;
 		case sprmTSetBrc:
 			brck = *(hpprl + 3);
+			#ifdef OPUS_X64
+			brc = OpusPrlU16(hpprl + 4);
+			#else
 			bltbh(hpprl + 4, &brc, sizeof(int));
+			#endif
 			for (itc = itcFirst,ptc = &rgtc[itc]; itc < itcLim; itc++, ptc++)
 				{
 				rgbrc = ptc->rgbrc;
@@ -437,7 +616,13 @@ int HUGE *hprgdxaCloseDel;
 int idxaDelMax;
 {
 	int *pdxaOldMac = rgdxaOld + *pidxaOldMac;
+#ifdef OPUS_X64
+	const char HUGE *pchDxaDel = (const char HUGE *)hprgdxaDel;
+	const char HUGE *pchDxaCloseDel = (const char HUGE *)hprgdxaCloseDel;
+	int idxaDel = 0;
+#else
 	int HUGE *hpdxaDelMac = hprgdxaDel + idxaDelMax;
+#endif
 
 
 
@@ -445,18 +630,31 @@ int idxaDelMax;
 			(rgdxaCloseOld != NULL && rgtbdOld == NULL) );
 	Assert ( rgdxaCloseOld == NULL || hprgdxaCloseDel == (int HUGE *)NULL);
 
-	while (rgdxaOld < pdxaOldMac && hprgdxaDel < hpdxaDelMac)
+	while (rgdxaOld < pdxaOldMac &&
+#ifdef OPUS_X64
+			idxaDel < idxaDelMax)
+#else
+			hprgdxaDel < hpdxaDelMac)
+#endif
 		{
 		int dxaDel, dxaClose;
 
+#ifdef OPUS_X64
+		dxaDel = OpusPrlS16(pchDxaDel + idxaDel * 2);
+#else
 		bltbh(hprgdxaDel, &dxaDel, 2);
+#endif
 
 		dxaClose = 0;
 
 		if (rgdxaCloseOld != NULL)
 			bltb (rgdxaCloseOld, &dxaClose, 2);
 		else  if (hprgdxaCloseDel != (int HUGE *)NULL)
+#ifdef OPUS_X64
+			dxaClose = OpusPrlU16(pchDxaCloseDel + idxaDel * 2);
+#else
 			bltbh (hprgdxaCloseDel, &dxaClose, 2);
+#endif
 
 		if (dxaClose < dxaCloseMin)
 			dxaClose = dxaCloseMin;
@@ -490,9 +688,13 @@ int idxaDelMax;
 			continue;
 			}
 
+		#ifdef OPUS_X64
+		idxaDel++;
+		#else
 		hprgdxaDel++;
 		if (hprgdxaCloseDel != (int HUGE *)NULL)
 			hprgdxaCloseDel++;
+		#endif
 		}
 }
 
@@ -527,24 +729,44 @@ int *rgdxaCloseAdd;
 int idxaAddMax;
 {
 	int *pdxaOldMac = rgdxaOld + *pidxaOldMac;
+#ifdef OPUS_X64
+	const char HUGE *pchDxaAdd = (const char HUGE *)hprgdxaAdd;
+	int idxaAdd = 0;
+#else
 	int HUGE *hpdxaAddMac = hprgdxaAdd + idxaAddMax;
+#endif
 
 	Assert ( ( rgtbdOld == NULL && hprgtbdAdd == NULL && rgdxaCloseOld != NULL &&
 			rgdxaCloseAdd != NULL )  ||  ( rgtbdOld != NULL && hprgtbdAdd != NULL
 			&& rgdxaCloseOld == NULL && rgdxaCloseAdd == NULL ) );
 
 
-	while (hprgdxaAdd < hpdxaAddMac)
+	while (
+#ifdef OPUS_X64
+			idxaAdd < idxaAddMax)
+#else
+			hprgdxaAdd < hpdxaAddMac)
+#endif
 		{
 		int dxaAdd, dxaOld;
 		int dxaCloseOld, dxaCloseAdd;
 
 		if (rgdxaOld == pdxaOldMac)
 			{ /* Out of old tabs */
+#ifdef OPUS_X64
+			int c = idxaAddMax - idxaAdd;
+#else
 			int c = hpdxaAddMac - hprgdxaAdd;
+#endif
 			if (*pidxaOldMac + c <= itbdMax)
 				{
+#ifdef OPUS_X64
+				int i;
+				for (i = 0; i < c; ++i)
+					rgdxaOld[i] = OpusPrlS16(pchDxaAdd + (idxaAdd + i) * 2);
+#else
 				bltbh(hprgdxaAdd, rgdxaOld, c*2);
+#endif
 				if (hprgtbdAdd != NULL)
 					bltbh(hprgtbdAdd, rgtbdOld, c);
 				else  if (rgdxaCloseOld != NULL)
@@ -554,8 +776,13 @@ int idxaAddMax;
 			break;
 			}
 
+		#ifdef OPUS_X64
+		dxaAdd = OpusPrlS16(pchDxaAdd + idxaAdd * 2);
+		dxaOld = *rgdxaOld;
+		#else
 		bltbh(hprgdxaAdd, &dxaAdd, 2);
 		bltb(rgdxaOld, &dxaOld, 2);
+		#endif
 
 		if (rgdxaCloseOld != NULL)
 			{
@@ -586,7 +813,12 @@ int idxaAddMax;
 					int c = pdxaOldMac - rgdxaOld;
 					++*pidxaOldMac;
 					++pdxaOldMac;
+					#ifdef OPUS_X64
+					while (c-- > 0)
+						rgdxaOld[c + 1] = rgdxaOld[c];
+					#else
 					bltb(rgdxaOld, rgdxaOld + 1, c*2);
+					#endif
 					if (rgtbdOld != NULL)
 						bltb(rgtbdOld, rgtbdOld + 1, c);
 					else  if (rgdxaCloseOld != NULL)
@@ -605,8 +837,13 @@ int idxaAddMax;
 				}
 
 			/* else new tab goes on top of existing */
+			#ifdef OPUS_X64
+			*rgdxaOld = dxaAdd;
+			idxaAdd++;
+			#else
 			bltb(&dxaAdd, rgdxaOld, 2);
 			hprgdxaAdd++;
+			#endif
 			if (hprgtbdAdd != NULL)
 				*rgtbdOld = *hprgtbdAdd++;
 			else  if (rgdxaCloseOld != NULL)
@@ -650,7 +887,11 @@ char *pprl;
 	if ((cch = (dnsprm[sprm = *pprl].cch)) == 0)
 		{
 		if (sprm == sprmTDefTable)
+			#ifdef OPUS_X64
+			cch = OpusPrlU16(pprl + 1);
+			#else
 			bltb(pprl + 1, &cch, sizeof(int));
+			#endif
 		else
 			{
 			cch = *(pprl + 1);
@@ -690,18 +931,33 @@ int sprm;
 	switch (esprm.spra)
 		{
 	case spraWord:
+		#ifdef OPUS_X64
+		if (!OpusNativePropValue(prgbProps, sprm, &val))
+			val = -1;
+		#else
 		/* sprm has a word parameter that is stored at b */
 		bltb(prgbProps + esprm.b, &val, 2);
+		#endif
 		break;
 	case spraByte:
+		#ifdef OPUS_X64
+		if (!OpusNativePropValue(prgbProps, sprm, &val))
+			val = -1;
+		#else
 		/* sprm has a byte parameter that is stored at b */
 		val = *(prgbProps + esprm.b);
+		#endif
 		break;
 	case spraBit:
+		#ifdef OPUS_X64
+		if (!OpusNativePropValue(prgbProps, sprm, &val))
+			val = -1;
+		#else
 		/* sprm has byte parameter that is stored at bit b in word 0 */
 		/* WARNING: shift in following versions is machine-dependent */
 		Mac(val = (*(int *)prgbProps & (1<<(15- esprm.b))) ? 1 : 0);
 		Win(val = (*(int *)prgbProps & (1<<esprm.b)) ? 1 : 0);
+		#endif
 		break;
 	case spraCFtc:
 		val = ((struct CHP *)prgbProps)->ftc;

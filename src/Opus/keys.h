@@ -213,20 +213,20 @@ extern int vgrpfKeyBoardState;
 #ifdef PREVIEWC /* from preview.c */
 
 #define rgkmePrvwDef	\
-	{ kcTab,	ktFunc,   PrvwTab },			\
-	{ kcReturn,	ktFunc,   PrvwReturn }, 		\
+	{ kcTab,	ktFunc,   { .pfn = (PFN)PrvwTab } },			\
+	{ kcReturn,	ktFunc,   { .pfn = (PFN)PrvwReturn } }, 		\
 	{ kcEscape,	ktMacro,  bcmPrintPreview },		\
-	{ kcPageUp,	ktFunc,   PrvwPageUp }, 		\
-	{ kcPageDown,	ktFunc,   PrvwPageDown },		\
+	{ kcPageUp,	ktFunc,   { .pfn = (PFN)PrvwPageUp } }, 		\
+	{ kcPageDown,	ktFunc,   { .pfn = (PFN)PrvwPageDown } },		\
 	{ 'A',		ktMacro,  bcmPrvwPages },		\
 	{ 'B',		ktMacro,  bcmPrvwBound },		\
 	{ 'C',		ktMacro,  bcmPrintPreview },		\
 	{ 'P',		ktMacro,  bcmPrint },			\
 	{ 'V',		ktMacro,  bcmPageView },		\
-	{ VK_F1,	ktFunc,   PrvwF1 },			\
+	{ VK_F1,	ktFunc,   { .pfn = (PFN)PrvwF1 } },			\
 	{ VK_F10,	ktMacro,  bcmMenuMode },		\
-	{ KcShift(kcTab),      ktFunc,	 PrvwTab },		\
-	{ KcShift(VK_F1),      ktFunc,	 PrvwShiftF1 }, 	\
+	{ KcShift(kcTab),      ktFunc,	 { .pfn = (PFN)PrvwTab } },		\
+	{ KcShift(VK_F1),      ktFunc,	 { .pfn = (PFN)PrvwShiftF1 } }, 	\
 	{ KcAlt(KcShift('A')), ktMacro, bcmPrvwPages }, 	\
 	{ KcAlt(KcShift('B')), ktMacro, bcmPrvwBound }, 	\
 	{ KcAlt(KcShift('C')), ktMacro, bcmPrintPreview },	\
@@ -258,81 +258,81 @@ extern int vgrpfKeyBoardState;
 
 
 #define rgKmeOutlineIBDef \
-	{ kcTab,		    ktFunc, IBTab },		\
-	{ kcReturn,		    ktFunc, IBReturn }, 	\
-	{ kcEscape,		    ktFunc, IBCancel }, 	\
-	{ kcSpace,		    ktFunc, IBReturn	},	\
-	{ kcLeft,		    ktFunc, IBMoveLeft },	\
-	{ StripCtrl(kcMoveUp),	    ktFunc, IBMoveUp }, 	\
-	{ kcRight,		    ktFunc, IBMoveRight },	\
-	{ StripCtrl(kcMoveDown),    ktFunc, IBMoveDown },	\
-	{ StripCtrl(kcLevel1),	    ktFunc, IBLevel1 }, 	\
-	{ StripCtrl(kcLevel2),	    ktFunc, IBLevel2 }, 	\
-	{ StripCtrl(kcLevel3),	    ktFunc, IBLevel3 }, 	\
-	{ StripCtrl(kcLevel4),	    ktFunc, IBLevel4 }, 	\
-	{ StripCtrl(kcLevel5),	    ktFunc, IBLevel5 }, 	\
-	{ StripCtrl(kcLevel6),	    ktFunc, IBLevel6 }, 	\
-	{ StripCtrl(kcLevel7),	    ktFunc, IBLevel7 }, 	\
-	{ StripCtrl(kcLevel8),	    ktFunc, IBLevel8 }, 	\
-	{ StripCtrl(kcLevel9),	    ktFunc, IBLevel9 }, 	\
-	{ 'A',			    ktFunc, IBExpandAll },	\
-	{ StripCtrl(kcConvToBody),  ktFunc, IBConvertToBody },	\
-	{ StripCtrl(kcExpandAll1),  ktFunc, IBExpandAll },	\
-	{ StripCtrl(kcExpand1),     ktFunc, IBExpand }, 	\
-	{ StripCtrl(kcCollapse1),   ktFunc, IBCollapse },	\
-	{ VK_F1,		    ktFunc, IBGetHelpOutline },
+	{ kcTab,		    ktFunc, { .pfn = (PFN)IBTab } },		\
+	{ kcReturn,		    ktFunc, { .pfn = (PFN)IBReturn } }, 	\
+	{ kcEscape,		    ktFunc, { .pfn = (PFN)IBCancel } }, 	\
+	{ kcSpace,		    ktFunc, { .pfn = (PFN)IBReturn }	},	\
+	{ kcLeft,		    ktFunc, { .pfn = (PFN)IBMoveLeft } },	\
+	{ StripCtrl(kcMoveUp),	    ktFunc, { .pfn = (PFN)IBMoveUp } }, 	\
+	{ kcRight,		    ktFunc, { .pfn = (PFN)IBMoveRight } },	\
+	{ StripCtrl(kcMoveDown),    ktFunc, { .pfn = (PFN)IBMoveDown } },	\
+	{ StripCtrl(kcLevel1),	    ktFunc, { .pfn = (PFN)IBLevel1 } }, 	\
+	{ StripCtrl(kcLevel2),	    ktFunc, { .pfn = (PFN)IBLevel2 } }, 	\
+	{ StripCtrl(kcLevel3),	    ktFunc, { .pfn = (PFN)IBLevel3 } }, 	\
+	{ StripCtrl(kcLevel4),	    ktFunc, { .pfn = (PFN)IBLevel4 } }, 	\
+	{ StripCtrl(kcLevel5),	    ktFunc, { .pfn = (PFN)IBLevel5 } }, 	\
+	{ StripCtrl(kcLevel6),	    ktFunc, { .pfn = (PFN)IBLevel6 } }, 	\
+	{ StripCtrl(kcLevel7),	    ktFunc, { .pfn = (PFN)IBLevel7 } }, 	\
+	{ StripCtrl(kcLevel8),	    ktFunc, { .pfn = (PFN)IBLevel8 } }, 	\
+	{ StripCtrl(kcLevel9),	    ktFunc, { .pfn = (PFN)IBLevel9 } }, 	\
+	{ 'A',			    ktFunc, { .pfn = (PFN)IBExpandAll } },	\
+	{ StripCtrl(kcConvToBody),  ktFunc, { .pfn = (PFN)IBConvertToBody } },	\
+	{ StripCtrl(kcExpandAll1),  ktFunc, { .pfn = (PFN)IBExpandAll } },	\
+	{ StripCtrl(kcExpand1),     ktFunc, { .pfn = (PFN)IBExpand } }, 	\
+	{ StripCtrl(kcCollapse1),   ktFunc, { .pfn = (PFN)IBCollapse } },	\
+	{ VK_F1,		    ktFunc, { .pfn = (PFN)IBGetHelpOutline } },
 
 
 #define rgKmeHdrIBDef \
-	{ kcTab,	ktFunc, IBTab },		\
-	{ kcReturn,	ktFunc, IBReturn    },		\
-	{ kcEscape,	ktFunc, IBCancel    },		\
-	{ kcSpace,	ktFunc, IBReturn    },		\
-	{ kcLeft,	ktFunc, IBMoveLeft  },		\
-	{ kcUp, 	ktFunc, IBMoveLeft  },		\
-	{ kcRight,	ktFunc, IBMoveRight },		\
-	{ kcDown,	ktFunc, IBMoveRight },		\
-	{ 'C',		ktFunc, IBHdrRetToDoc },	\
-	{ 'D',		ktFunc, IBHdrDate },		\
-	{ 'L',		ktFunc, IBHdrLinkPrev },	\
-	{ 'P',		ktFunc, IBHdrPage },		\
-	{ 'R',		ktFunc, IBHdrLinkPrev },	\
-	{ 'T',		ktFunc, IBHdrTime },		\
-	{ VK_F1,	ktFunc, IBGetHelpHdr },
+	{ kcTab,	ktFunc, { .pfn = (PFN)IBTab } },		\
+	{ kcReturn,	ktFunc, { .pfn = (PFN)IBReturn }    },		\
+	{ kcEscape,	ktFunc, { .pfn = (PFN)IBCancel }    },		\
+	{ kcSpace,	ktFunc, { .pfn = (PFN)IBReturn }    },		\
+	{ kcLeft,	ktFunc, { .pfn = (PFN)IBMoveLeft }  },		\
+	{ kcUp, 	ktFunc, { .pfn = (PFN)IBMoveLeft }  },		\
+	{ kcRight,	ktFunc, { .pfn = (PFN)IBMoveRight } },		\
+	{ kcDown,	ktFunc, { .pfn = (PFN)IBMoveRight } },		\
+	{ 'C',		ktFunc, { .pfn = (PFN)IBHdrRetToDoc } },	\
+	{ 'D',		ktFunc, { .pfn = (PFN)IBHdrDate } },		\
+	{ 'L',		ktFunc, { .pfn = (PFN)IBHdrLinkPrev } },	\
+	{ 'P',		ktFunc, { .pfn = (PFN)IBHdrPage } },		\
+	{ 'R',		ktFunc, { .pfn = (PFN)IBHdrLinkPrev } },	\
+	{ 'T',		ktFunc, { .pfn = (PFN)IBHdrTime } },		\
+	{ VK_F1,	ktFunc, { .pfn = (PFN)IBGetHelpHdr } },
 
 
 #define rgKmeDbgIBDef \
-	{ kcTab,	ktFunc, IBTab },		\
-	{ kcReturn,	ktFunc, IBReturn },		\
-	{ kcEscape,	ktFunc, IBCancel },		\
-	{ kcSpace,	ktFunc, IBReturn    },		\
-	{ kcLeft,	ktFunc, IBMoveLeft },		\
-	{ kcUp, 	ktFunc, IBMoveLeft },		\
-	{ kcRight,	ktFunc, IBMoveRight },		\
-	{ kcDown,	ktFunc, IBMoveRight },		\
-	{ 'E',		ktFunc, IBTraceMacro }, 	\
-	{ 'R',		ktFunc, IBAnimateMacro },	\
-	{ 'S',		ktFunc, IBContinueMacro },	\
-	{ 'U',		ktFunc, IBStepMacro },		\
-	{ 'V',		ktFunc, IBShowVars },		\
-	{ VK_F1,	ktFunc, IBGetHelpMacro },
+	{ kcTab,	ktFunc, { .pfn = (PFN)IBTab } },		\
+	{ kcReturn,	ktFunc, { .pfn = (PFN)IBReturn } },		\
+	{ kcEscape,	ktFunc, { .pfn = (PFN)IBCancel } },		\
+	{ kcSpace,	ktFunc, { .pfn = (PFN)IBReturn }    },		\
+	{ kcLeft,	ktFunc, { .pfn = (PFN)IBMoveLeft } },		\
+	{ kcUp, 	ktFunc, { .pfn = (PFN)IBMoveLeft } },		\
+	{ kcRight,	ktFunc, { .pfn = (PFN)IBMoveRight } },		\
+	{ kcDown,	ktFunc, { .pfn = (PFN)IBMoveRight } },		\
+	{ 'E',		ktFunc, { .pfn = (PFN)IBTraceMacro } }, 	\
+	{ 'R',		ktFunc, { .pfn = (PFN)IBAnimateMacro } },	\
+	{ 'S',		ktFunc, { .pfn = (PFN)IBContinueMacro } },	\
+	{ 'U',		ktFunc, { .pfn = (PFN)IBStepMacro } },		\
+	{ 'V',		ktFunc, { .pfn = (PFN)IBShowVars } },		\
+	{ VK_F1,	ktFunc, { .pfn = (PFN)IBGetHelpMacro } },
 
 
 #define rgKmePreviewIBDef \
-	{ kcTab,	ktFunc, IBTab	    },		\
-	{ kcReturn,	ktFunc, IBReturn    },		\
-	{ kcEscape,	ktFunc, IBCancel    },		\
-	{ kcSpace,	ktFunc, IBReturn    },		\
-	{ kcLeft,	ktFunc, IBMoveLeft  },		\
-	{ kcUp, 	ktFunc, IBMoveLeft  },		\
-	{ kcRight,	ktFunc, IBMoveRight },		\
-	{ kcDown,	ktFunc, IBMoveRight },		\
-	{ 'A',		ktFunc, IBPrvwPages },		\
-	{ 'B',		ktFunc, IBPrvwBound },		\
-	{ 'C',		ktFunc, IBPrvwClose },		\
-	{ 'P',		ktFunc, IBPrvwPrint },		\
-	{ 'V',		ktFunc, IBPageView  },		\
-	{ VK_F1,	ktFunc, IBGetHelpPreview },
+	{ kcTab,	ktFunc, { .pfn = (PFN)IBTab }	    },		\
+	{ kcReturn,	ktFunc, { .pfn = (PFN)IBReturn }    },		\
+	{ kcEscape,	ktFunc, { .pfn = (PFN)IBCancel }    },		\
+	{ kcSpace,	ktFunc, { .pfn = (PFN)IBReturn }    },		\
+	{ kcLeft,	ktFunc, { .pfn = (PFN)IBMoveLeft }  },		\
+	{ kcUp, 	ktFunc, { .pfn = (PFN)IBMoveLeft }  },		\
+	{ kcRight,	ktFunc, { .pfn = (PFN)IBMoveRight } },		\
+	{ kcDown,	ktFunc, { .pfn = (PFN)IBMoveRight } },		\
+	{ 'A',		ktFunc, { .pfn = (PFN)IBPrvwPages } },		\
+	{ 'B',		ktFunc, { .pfn = (PFN)IBPrvwBound } },		\
+	{ 'C',		ktFunc, { .pfn = (PFN)IBPrvwClose } },		\
+	{ 'P',		ktFunc, { .pfn = (PFN)IBPrvwPrint } },		\
+	{ 'V',		ktFunc, { .pfn = (PFN)IBPageView }  },		\
+	{ VK_F1,	ktFunc, { .pfn = (PFN)IBGetHelpPreview } },
 
 
 #endif /* ICONBAR3C */
@@ -341,23 +341,23 @@ extern int vgrpfKeyBoardState;
 #ifdef RULRIBC /* from rulrib.c */
 
 #define rgKmeRulerDef \
-	{ kcTab,	    ktFunc, RETab	},	\
-	{ kcReturn,	    ktFunc, REReturn	},	\
-	{ kcEscape,	    ktFunc, REEscape	},	\
-	{ VK_END,	    ktFunc, REEnd	},	\
-	{ VK_HOME,	    ktFunc, REHome	},	\
-	{ kcLeft,	    ktFunc, RELeft	},	\
-	{ kcRight,	    ktFunc, RERight	},	\
-	{ kcInsert,	    ktFunc, REInsert	},	\
-	{ kcDelete,	    ktFunc, REDelete	},	\
-	{ '1',		    ktFunc, RETabLeft	},	\
-	{ '2',		    ktFunc, RETabCenter },	\
-	{ '3',		    ktFunc, RETabRight	},	\
-	{ '4',		    ktFunc, RETabDecimal },	\
-	{ 'F',		    ktFunc, REIndLeft1	},	\
-	{ 'L',		    ktFunc, REIndLeft	},	\
-	{ 'R',		    ktFunc, REIndRight	},	\
-	{ VK_F1,	    ktFunc, REGetHelp	},
+	{ kcTab,	    ktFunc, { .pfn = (PFN)RETab }	},	\
+	{ kcReturn,	    ktFunc, { .pfn = (PFN)REReturn }	},	\
+	{ kcEscape,	    ktFunc, { .pfn = (PFN)REEscape }	},	\
+	{ VK_END,	    ktFunc, { .pfn = (PFN)REEnd }	},	\
+	{ VK_HOME,	    ktFunc, { .pfn = (PFN)REHome }	},	\
+	{ kcLeft,	    ktFunc, { .pfn = (PFN)RELeft }	},	\
+	{ kcRight,	    ktFunc, { .pfn = (PFN)RERight }	},	\
+	{ kcInsert,	    ktFunc, { .pfn = (PFN)REInsert }	},	\
+	{ kcDelete,	    ktFunc, { .pfn = (PFN)REDelete }	},	\
+	{ '1',		    ktFunc, { .pfn = (PFN)RETabLeft }	},	\
+	{ '2',		    ktFunc, { .pfn = (PFN)RETabCenter } },	\
+	{ '3',		    ktFunc, { .pfn = (PFN)RETabRight }	},	\
+	{ '4',		    ktFunc, { .pfn = (PFN)RETabDecimal } },	\
+	{ 'F',		    ktFunc, { .pfn = (PFN)REIndLeft1 }	},	\
+	{ 'L',		    ktFunc, { .pfn = (PFN)REIndLeft }	},	\
+	{ 'R',		    ktFunc, { .pfn = (PFN)REIndRight }	},	\
+	{ VK_F1,	    ktFunc, { .pfn = (PFN)REGetHelp }	},
 
 
 #endif /* RULRIBC */

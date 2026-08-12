@@ -1745,7 +1745,7 @@ int imei;
 {
 	extern int ElaDebug();
 	extern int GetInfoElx();
-	extern ELI ** HeliNew();
+	extern ELI **HeliNew(ELG, ELM, WORD (*)(), VOID (*)(), VOID (*)(), WORD, LONG);
 
 	RERR rerr;
 	MEI * pmei;

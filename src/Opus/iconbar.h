@@ -13,12 +13,12 @@
 #ifdef WIN23
 struct IBID /* Icon Bar Item Description */
 	{
-	int     ibit : 4;   	/* item type */
-	int		fDontEraseTopLine: 1;			/* ugly hack for +/- on ruler */
-	int 		fAddOnePixel : 1;	/* for +/- on ruler */
-	int		fLatch : 1;	/* if a toggle button, does it latch down when pressed? */
-	int		fComposite : 1;	/* composite bitmap? */
-	int     iibb : 8;   /* item index */
+	unsigned int ibit : 4;   	/* item type: unsigned — old MS C bitfields were unsigned; signed reads 6 as -2 */
+	unsigned int		fDontEraseTopLine: 1;			/* ugly hack for +/- on ruler */
+	unsigned int 		fAddOnePixel : 1;	/* for +/- on ruler */
+	unsigned int		fLatch : 1;	/* if a toggle button, does it latch down when pressed? */
+	unsigned int		fComposite : 1;	/* composite bitmap? */
+	unsigned int iibb : 8;   /* item index: unsigned so iibbNone (0xff) compares correctly */
 #ifdef OPUS_X64
 	/*
 	 * The 16-bit compiler treated sz[] as a zero-width initializer slot
@@ -44,10 +44,10 @@ struct IBID /* Icon Bar Item Description */
 struct IBD /* Icon Bar Description */
 	{
 	int     dy;             /* height */
-	int     fInvisible : 1; /* don't make visible */
-	int     ibc : 4;        /* class - for iconbar mode */
-	int     fAddOnePixel:1; /* hack: add 1 to calculated height */
-	int		fGrayable:1;	/* can this icon bar be grayed? */
+	unsigned int     fInvisible : 1; /* don't make visible */
+	unsigned int     ibc : 4;        /* class - for iconbar mode: unsigned so ibcNil (0xf) compares correctly */
+	unsigned int     fAddOnePixel:1; /* hack: add 1 to calculated height */
+	unsigned int		fGrayable:1;	/* can this icon bar be grayed? */
 	int     :1;
 		int     :8;             /* Pad to put following elements on even-byte boundaries */
 	PFN     pfn;            /* call back function */
@@ -62,16 +62,19 @@ struct IBD /* Icon Bar Description */
 
 struct IBB /* Icon Bar item */
 	{
-	int     ibit : 3;   /* item type */
-	int     fDisabled : 1;
-	int     fHidden : 1;
-	int     fHilite : 1;
-	int     fGray : 1;
-	int     fOn : 1;
-	int		fComposite : 1;
-	int		fLatch : 1;
-	int		fAddOnePixel:1;
-	int		fDontEraseTopLine: 1;			/* ugly hack for +/- on ruler */
+	unsigned int ibit : 3;   /* item type: unsigned — ibitDlgItem (6) reads as -2 in a signed 3-bit field */
+	/* flags unsigned: old MS C bitfields were unsigned. Signed fGray reads
+	   -1 when set, so "idrb += pibb->fGray" picked the PREVIOUS bitmap
+	   sheet, and fGray/fOn/fHilite comparisons against 0/1 values misfired */
+	unsigned int     fDisabled : 1;
+	unsigned int     fHidden : 1;
+	unsigned int     fHilite : 1;
+	unsigned int     fGray : 1;
+	unsigned int     fOn : 1;
+	unsigned int		fComposite : 1;
+	unsigned int		fLatch : 1;
+	unsigned int		fAddOnePixel:1;
+	unsigned int		fDontEraseTopLine: 1;			/* ugly hack for +/- on ruler */
 	int     : 4;    /* Pad to put following elements on even-byte boundaries */
 	BCM     bcm;
 	union
@@ -96,8 +99,8 @@ struct IBB /* Icon Bar item */
 				HWND    hwndCus;    /* custom controls */
 				struct              /* bitmap toggles */
 					{
-					int     idrb : 8;
-					int     idcb : 8;
+					unsigned int     idrb : 8;	/* unsigned: MS C dialect */
+					unsigned int     idcb : 8;
 					};
 				};
 			};
@@ -106,8 +109,18 @@ struct IBB /* Icon Bar item */
 			int     xpDlg;
 			int     ypDlg;
 			WORD    hdlg;
+#ifdef OPUS_X64
+			/* Win16 packed these as 16-bit near handles.  On x64 the
+			   HDLT/HCAB from HAllocateCb/HcabAlloc are real 64-bit heap
+			   handles (void **); storing them in a WORD truncated them,
+			   and DestroyHibs later called FreeCab/FreeH on the garbage
+			   (SIGSEGV in cab_bytes at ribbon teardown). */
+			void    **hdlt;
+			void    **hcab;
+#else
 			WORD    hdlt;
 			WORD    hcab;
+#endif
 			};
 		};
 	};
@@ -115,7 +128,7 @@ struct IBB /* Icon Bar item */
 struct IBID /* Icon Bar Item Description */
 	{
 	int     ibit : 8;   /* item type */
-	int     iibb : 8;   /* item index */
+	unsigned int iibb : 8;   /* item index: unsigned so iibbNone (0xff) compares correctly */
 #ifdef OPUS_X64
 	const CHAR *sz;     /* native replacement for the Win16 sz[] slot */
 #else
@@ -150,7 +163,7 @@ struct IBD /* Icon Bar Description */
 
 struct IBB /* Icon Bar item */
 	{
-	int     ibit : 3;   /* item type */
+	unsigned int ibit : 3;   /* item type: unsigned — ibitDlgItem (6) reads as -2 in a signed 3-bit field */
 	int     fDisabled : 1;
 	int     fHidden : 1;
 	int     fHilite : 1;
@@ -208,7 +221,7 @@ struct IBS /* Icon Bar Structure */
 #else
 	WORD    wRef;       /* user data */
 #endif
-	int     ibc : 4;
+	unsigned int     ibc : 4;	/* unsigned so ibcNil (0xf) compares correctly */
 	int     : 12;       /* Pad to put following elements on even-byte boundaries */
 	int     iibbDlg;
 	int     iibbMac;

@@ -17,6 +17,8 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "print.h"
 #include "debug.h"
 
+NATIVE CP CpFirstNonBlank(int, CP);
+
 #ifdef MAC
 #include "mac.h"
 #endif
@@ -2160,9 +2162,7 @@ CP *pcp;
 
 #if defined(MAC) || defined(OPUS_X64)
 /* %%Function:CpFirstNonBlank %%Owner:krishnam */
-NATIVE CP CpFirstNonBlank(doc, cp) /* WINIGNORE - in assembler if WIN */
-int doc;
-CP cp;
+NATIVE CP CpFirstNonBlank(int doc, CP cp) /* WINIGNORE - in assembler if WIN */
 {
 	int ch;
 

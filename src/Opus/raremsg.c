@@ -773,10 +773,7 @@ WORD cretry;
 
 
 /* %%Function:FRetrySdmError %%Owner:chic */
-BOOL FRetrySdmError(w, hdlg, sev)
-int w;
-HDLG hdlg;
-SEV sev;
+BOOL FRetrySdmError(WORD w, HDLG hdlg, SEV sev)
 {
 	extern int vsasCur;
 

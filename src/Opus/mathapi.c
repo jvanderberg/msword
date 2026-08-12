@@ -998,7 +998,7 @@ int cDigBlw;
 */
 
 /* %%Function:LWholeFromNum  %%Owner:bryanl */
-LONG LWholeFromNum (pnum, fTruncate)
+long LWholeFromNum (pnum, fTruncate)	/* `long` to match engine extern decls */
 NUM *pnum;
 BOOL fTruncate;
 {

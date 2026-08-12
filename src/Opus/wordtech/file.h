@@ -263,7 +263,12 @@ struct FCB      /* file control block */
 	int	fDMEnum: 1;
 	int	fForeignFormat: 1;
 	int   fDirty : 1; 
+	#ifdef OPUS_X64
+	int fWin16Wire : 1; /* historical 384-byte-header fixed-width records */
+	int : 2;
+	#else
 	int	: 3;
+	#endif
 #endif
 	FC      cbMac;          /* logical end of file */
 #ifdef WIN

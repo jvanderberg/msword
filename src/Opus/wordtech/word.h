@@ -120,8 +120,9 @@ struct BPS HUGE *HpbpsIbp();
 /* Native replacement for FILEWINN.ASM.  This must be declared because an
  * implicit-int call truncates the flat cache-page pointer on AMD64. */
 CHAR HUGE *HpOfBptbExt(int ibp);
-/* DEBUG.H remaps HpchGetPn calls to the translated native entry.  Declare
- * that entry before the remap so C callers retain the full AMD64 pointer. */
+/* DEBUG.H remaps these cache calls to translated native entries.  Declare
+ * them before the remap so C callers retain the full AMD64 pointers. */
+CHAR HUGE *N_HpchFromFc(int fn, long fc);
 CHAR HUGE *N_HpchGetPn(int fn, int pn);
 #endif
 
@@ -541,28 +542,32 @@ struct SELS
 or the like */
 	union {
 		struct {
-			int	: 10;
-			int	sk : 6;
+			unsigned int	: 10;
+			/* unsigned: MS C dialect. skIns is 0x20; a signed 6-bit field
+			   reads it as -32, so AdjustSels' "psels->sk != skIns" was
+			   always true and force-refetched selCur.chp on every
+			   AdjustCp, wiping pending insertion-point formatting. */
+			unsigned int	sk : 6;
 			};
 		struct {
-			int fRightward : 1;
-			int fSelAtPara: 1;
-			int fWithinCell : 1;
-			int fTableAnchor : 1;
-			int : 6;
-			int fColumn : 1;
-			int fTable :  1;
-			int fGraphics : 1;
-			int fBlock : 1;
-			int fNil : 1;
-			int fIns : 1;
+			unsigned int fRightward : 1;
+			unsigned int fSelAtPara: 1;
+			unsigned int fWithinCell : 1;
+			unsigned int fTableAnchor : 1;
+			unsigned int : 6;
+			unsigned int fColumn : 1;
+			unsigned int fTable :  1;
+			unsigned int fGraphics : 1;
+			unsigned int fBlock : 1;
+			unsigned int fNil : 1;
+			unsigned int fIns : 1;
 			};
 		};
 /* direction of selection, used for choosing anchor for extend */
-	int	fForward : 8;
+	unsigned int	fForward : 8;
 /* if on, the insertion is drawn after the last char of line (dl-1)
 rather than before the first char of line dl (same cp position!) */
-	int	fInsEnd : 8;
+	unsigned int	fInsEnd : 8;
 
 	union {
 		struct {

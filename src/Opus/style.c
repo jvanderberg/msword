@@ -2067,7 +2067,9 @@ int stc;
 		return;
 	ftc = FtcFromDocIbst(vdocStsh, ibstFontDS);
 	grpprl[0] = sprmCFtc;
-	bltbyte(&ftc, &grpprl[1], sizeof(int));
+	/* sprmCFtc is a Win16 PRL word, not a native host int. */
+	grpprl[1] = (CHAR) ftc;
+	grpprl[2] = (CHAR) (ftc >> 8);
 	ApplyGrpprlToStshPrope(grpprl, sizeof(grpprl), fTrue , fFalse);
 }
 
@@ -2362,7 +2364,9 @@ CMB * pcmb;
 		struct TBD tbd;
 		struct STTB **hsttbChpe, **hsttbPape;
 		struct STSH stsh;
-		CHAR grpprl [5 + sizeof (struct TBD)];
+		/* Longest form is reset/clear: header, count, two Win16 words,
+		   and the following add-count byte. */
+		CHAR grpprl [8];
 		CHAR stzBuf [ichMaxBufDlg + 1];
 
 		if (pcmb->tmc != tmcTabsReset)
@@ -2386,21 +2390,26 @@ CMB * pcmb;
 		if (pcmb->tmc == tmcTabsReset)
 			{
 			*pb++ = 1;
-			*((int *) pb)++ = 0;
-			*((int *) pb)++ = czaMax;
+			*pb++ = 0;
+			*pb++ = 0;
+			*pb++ = (CHAR) czaMax;
+			*pb++ = (CHAR) (czaMax >> 8);
 			}
 		else  if (*pb++ = (pcmb->tmc == tmcTabsClear))
 			{
-			*((int *) pb)++ = dxaTabPos;
-			*((int *) pb)++ = dxaCloseMin;
+			*pb++ = (CHAR) dxaTabPos;
+			*pb++ = (CHAR) (dxaTabPos >> 8);
+			*pb++ = (CHAR) dxaCloseMin;
+			*pb++ = (CHAR) (dxaCloseMin >> 8);
 			}
 
 		if (*pb++ = (pcmb->tmc == tmcTabsSet))
 			{
-			*((int *) pb)++ = dxaTabPos;
+			*pb++ = (CHAR) dxaTabPos;
+			*pb++ = (CHAR) (dxaTabPos >> 8);
 			tbd.jc = JcFromI(pcab->iAlignment);
 			tbd.tlc = TlcFromI(pcab->iLeader);
-			*((struct TBD *) pb)++ = tbd;
+			*pb++ = (CHAR) ((tbd.jc & 7) | ((tbd.tlc & 7) << 3));
 			}
 
 		cbGrpprl = pb - grpprl;

@@ -115,6 +115,9 @@ Prr (for JR)    Rgftc           (rewritten)     Plcfsea        (rewritten)
 #endif /* MAC */
 
 #include "word.h"
+#ifdef OPUS_X64
+#include "opus_doc_codec.h"
+#endif
 DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "heap.h"
 #include "file.h"
@@ -2516,7 +2519,9 @@ FSaveTbls()
 /* FUTURE: it would be nice to compress out unreferenced fonts. (bl) */
 	vpqsib->cbSttbfffn = 0;
 	vpqsib->fcSttbfffn = vfcDestLim;
-	if (pdod->ftcMac > 0)
+	/* ftc values below ftcMinUser are built-in system fonts and have no
+	   records in the document font STTB.  Omit the redundant empty table. */
+	if (pdod->ftcMac > ftcMinUser)
 		{
 		vpqsib->cbSttbfffn = CbWriteSttbFontToFile( docSave,
 				fnDest, &vfcDestLim );
@@ -3844,7 +3849,7 @@ QuicksaveCommands()
 
 /* %%Function:QuicksaveSttb %%Owner:davidlu */
 QuicksaveSttb(hsttb, pfc, pcb, pfcDestLim)
-struct STTB * hsttb;
+struct STTB ** hsttb;
 FC * pfc;
 int * pcb;
 FC * pfcDestLim;
@@ -4253,11 +4258,28 @@ PN pn;
 	Mac( vfWritingFib = fFalse );
 	if (!vmerr.fDiskWriteErr)
 		{
+		#ifdef OPUS_X64
+		unsigned char rgbFib[cbFileHeader];
+		BOOL fEncoded;
+		/* Persist the historical packed Win16 record, never the translated
+		   host struct (whose int/long widths and padding are ABI details).
+		   The engine still reserves its current cbFileHeader before text; zero
+		   that complete region so no stale host-layout fields survive. */
+		SetBytes(rgbFib, 0, sizeof(rgbFib));
+		fEncoded = OpusEncodeWin16Fib(pfib, rgbFib, sizeof(rgbFib));
+		Assert(fEncoded);
+		if (!fEncoded)
+			{
+			vmerr.fDiskWriteErr = fTrue;
+			return;
+			}
+		SetFnPos(fn, FcFromPn(pn));
+		WriteRgchToFn(fn, rgbFib, sizeof(rgbFib));
+		#else
 		bltbh(pfib, hpch, cbFIB);
 		Assert(cbFIB <= cbFileHeader);
 		SetBytes(LpOfHp(hpch+cbFIB), 0, cbFileHeader-cbFIB);
 		SetDirty(vibp);
+		#endif
 		}
 }
-
-

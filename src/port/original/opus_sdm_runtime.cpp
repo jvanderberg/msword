@@ -47,6 +47,8 @@ extern "C" void OpusX64TraceRibbon(const char*, int, int, int, int,
  * window creation is deliberately separate from this state layer.
  */
 
+extern "C" int OpusConvertHostImageToBmp(const char*, const char*);
+
 namespace {
 
 using Word = std::uint16_t;
@@ -144,6 +146,11 @@ struct Win95SaveAlias {
 Win95SaveAlias g_win95_save_alias;
 std::unordered_map<std::string, std::string> g_win95_saved_aliases;
 std::string g_win95_staging_directory;
+/* Alias lookup is deliberately case-insensitive, but DeleteFileA ultimately
+   reaches a case-sensitive host filesystem on macOS.  Retain the spelling
+   used to create each staging file instead of attempting cleanup with the
+   lower-cased lookup key. */
+std::unordered_map<std::string, std::string> g_win95_saved_alias_paths;
 
 struct Win95AliasCleanup {
     ~Win95AliasCleanup() {
@@ -151,8 +158,8 @@ struct Win95AliasCleanup {
             !g_win95_save_alias.legacy_path.empty()) {
             DeleteFileA(g_win95_save_alias.legacy_path.c_str());
         }
-        for (const auto& saved : g_win95_saved_aliases) {
-            DeleteFileA(saved.first.c_str());
+        for (const auto& saved : g_win95_saved_alias_paths) {
+            DeleteFileA(saved.second.c_str());
         }
         if (!g_win95_staging_directory.empty()) {
             RemoveDirectoryA(g_win95_staging_directory.c_str());
@@ -172,8 +179,8 @@ std::string win95_alias_key(std::string path) {
 
 bool safe_dialog_file_path(const std::string& path, const bool must_exist) {
     if (path.empty() || path.size() >= 32760 ||
-        path.starts_with(R"(\\.\)") ||
-        path.starts_with(R"(\\?\GLOBALROOT\)")) return false;
+        path.rfind(R"(\\.\)", 0) == 0 ||
+        path.rfind(R"(\\?\GLOBALROOT\)", 0) == 0) return false;
     for (std::size_t index = 0; index < path.size(); ++index) {
         if (path[index] == ':' && index != 1) return false;
     }
@@ -322,6 +329,7 @@ constexpr Word kIddCharacter = 16;
 constexpr Word kIddApplyStyle = 23;
 constexpr Word kIddDefineStyle = 24;
 constexpr Word kIddAbout = 44;
+constexpr Word kIddInsertPicture = 75;
 constexpr Word kCxtRibbonIconBar = 0x8005;
 constexpr Word kCxtRulerIconBar = 0x8006;
 constexpr Tmc kTmcOk = 1;
@@ -357,10 +365,13 @@ constexpr Tmc kTmcRNewDot = 0x0403;
 constexpr Tmc kTmcNewType = 0x0404;
 constexpr Tmc kTmcNewTypeList = 0x0405;
 constexpr Tmc kTmcOpenFileName = 0x0400;
+constexpr Tmc kTmcInsertPictureFileName = 0x0400;
+constexpr Tmc kTmcInsertPictureNew = 0x0403;
 constexpr Tmc kTmcOpenFileList = 0x0401;
 constexpr Tmc kTmcOpenFileDir = 0x0402;
 constexpr Tmc kTmcOpenCatalog = 0x0403;
 constexpr Tmc kTmcOpenReadOnly = 0x0404;
+constexpr Word kInsertPictureFileNameIag = 1;
 constexpr Tmc kTmcSaveFile = kTmcUserMin;
 constexpr Tmc kTmcSaveOptions = kTmcUserMin + 1;
 constexpr Tmc kTmcSaveDirectoryText = kTmcUserMin + 2;
@@ -422,6 +433,27 @@ int scaled_y(const int value) {
     return MulDiv(value, dac.dySysFontChar == 0 ? 16 : dac.dySysFontChar, 8);
 }
 
+/* Win3.x-style dialog frame drawn by the port backend: the SDL2 backend has
+ * no non-client area, so top-level SDM dialogs reserve an in-window margin
+ * (border + title bar) and offset every child control into the client
+ * area below the caption. Child dialogs (ribbon/ruler icon bars) get no
+ * frame. */
+constexpr int kDlgFrameEdge = 4;      /* border margin on all sides */
+constexpr int kDlgCaptionH = 19;      /* title bar height */
+
+bool dialog_has_frame(HWND window) {
+    return window != nullptr && IsWindow(window) &&
+           (GetWindowLongPtrA(window, GWL_STYLE) & WS_CHILD) == 0;
+}
+
+int dialog_client_dx(HWND window) {
+    return dialog_has_frame(window) ? kDlgFrameEdge : 0;
+}
+
+int dialog_client_dy(HWND window) {
+    return dialog_has_frame(window) ? kDlgFrameEdge + kDlgCaptionH : 0;
+}
+
 ATOM ensure_native_dialog_class() {
     static ATOM atom = 0;
     if (atom != 0) {
@@ -446,6 +478,7 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
     if (dialog.modal &&
         (dialog.hid == kIddOpen || dialog.hid == kIddNewDoc ||
          dialog.hid == kIddSaveAs || dialog.hid == kIddAbout ||
+         dialog.hid == kIddInsertPicture ||
          dialog.hid == kIddCharacter || dialog.hid == kIddApplyStyle ||
          dialog.hid == kIddDefineStyle)) {
         if (ensure_native_dialog_class() == 0) {
@@ -473,10 +506,10 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
         constexpr DWORD extended_style =
             WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
-        RECT window_rect{0, 0, client_width, client_height};
-        AdjustWindowRectEx(&window_rect, style, false, extended_style);
-        const int width = window_rect.right - window_rect.left;
-        const int height = window_rect.bottom - window_rect.top;
+        /* The SDL2 backend has no non-client area (AdjustWindowRectEx is a
+         * no-op); reserve the frame + caption inside the window instead. */
+        const int width = client_width + 2 * kDlgFrameEdge;
+        const int height = client_height + 2 * kDlgFrameEdge + kDlgCaptionH;
 
         RECT anchor{};
         if (owner == nullptr || !GetWindowRect(owner, &anchor)) {
@@ -505,6 +538,9 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
                 break;
             case kIddAbout:
                 caption = "About Microsoft Word";
+                break;
+            case kIddInsertPicture:
+                caption = "Insert Picture";
                 break;
         }
         return CreateWindowExA(
@@ -559,7 +595,8 @@ HWND create_native_control(DialogState& dialog, const Tmc tmc,
     state.window = CreateWindowExA(
         0, window_class, state.text.c_str(),
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | control_style,
-        scaled_x(rectangle.x), scaled_y(rectangle.y),
+        scaled_x(rectangle.x) + dialog_client_dx(dialog.window),
+        scaled_y(rectangle.y) + dialog_client_dy(dialog.window),
         (std::max)(1, scaled_x(rectangle.dx)),
         (std::max)(1, scaled_y(rectangle.dy)), dialog.window,
         reinterpret_cast<HMENU>(static_cast<std::uintptr_t>(tmc)),
@@ -580,7 +617,8 @@ void create_static_text(DialogState& dialog, const char* caption,
     const HWND window = CreateWindowExA(
         0, "STATIC", caption,
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_LEFT,
-        scaled_x(rectangle.x), scaled_y(rectangle.y),
+        scaled_x(rectangle.x) + dialog_client_dx(dialog.window),
+        scaled_y(rectangle.y) + dialog_client_dy(dialog.window),
         (std::max)(1, scaled_x(rectangle.dx)),
         (std::max)(1, scaled_y(rectangle.dy)), dialog.window, nullptr,
         GetModuleHandleW(nullptr), nullptr);
@@ -600,7 +638,8 @@ void create_untracked_control(DialogState& dialog, const char* window_class,
     const HWND window = CreateWindowExA(
         0, window_class, caption,
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | control_style,
-        scaled_x(rectangle.x), scaled_y(rectangle.y),
+        scaled_x(rectangle.x) + dialog_client_dx(dialog.window),
+        scaled_y(rectangle.y) + dialog_client_dy(dialog.window),
         (std::max)(1, scaled_x(rectangle.dx)),
         (std::max)(1, scaled_y(rectangle.dy)), dialog.window, nullptr,
         GetModuleHandleW(nullptr), nullptr);
@@ -967,7 +1006,9 @@ void materialize_open_template(DialogState& dialog) {
     create_static_text(dialog, "&Directories:", {71, 38, 50, 9});
     dialog.directory_label = CreateWindowExA(
         0, "STATIC", "", WS_CHILD | WS_VISIBLE | SS_LEFT,
-        scaled_x(70), scaled_y(24), scaled_x(78), scaled_y(8),
+        scaled_x(70) + dialog_client_dx(dialog.window),
+        scaled_y(24) + dialog_client_dy(dialog.window),
+        scaled_x(78), scaled_y(8),
         dialog.window, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (dialog.directory_label != nullptr) {
         SendMessageA(dialog.directory_label, WM_SETFONT,
@@ -987,6 +1028,37 @@ void materialize_open_template(DialogState& dialog) {
     dialog.caption = "Open";
     dialog.native_modal = true;
     read_open_cab(dialog);
+}
+
+void materialize_insert_picture_template(DialogState& dialog) {
+    if (dialog.hid != kIddInsertPicture || dialog.window == nullptr) {
+        return;
+    }
+    create_native_control(dialog, kTmcInsertPictureFileName, "EDIT", "",
+                          {77, 7, 72, 12},
+                          WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL);
+    create_static_text(dialog, "&Picture File Name:", {5, 8, 73, 9});
+    create_native_control(dialog, kTmcOk, "BUTTON", "OK",
+                          {156, 6, 43, 14},
+                          WS_TABSTOP | BS_DEFPUSHBUTTON);
+    create_native_control(dialog, kTmcCancel, "BUTTON", "Cancel",
+                          {156, 23, 43, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcInsertPictureNew, "BUTTON",
+                          "&New Picture", {150, 41, 54, 14},
+                          WS_TABSTOP | BS_PUSHBUTTON);
+    dialog.caption = "Insert Picture";
+    dialog.native_modal = true;
+    auto& edit = dialog.controls[kTmcInsertPictureFileName];
+    char file_name[1024] = {};
+    if (dialog.cab != nullptr) {
+        GetCabSz(dialog.cab, file_name,
+                 static_cast<Word>(sizeof(file_name)),
+                 kInsertPictureFileNameIag);
+    }
+    edit.text = file_name;
+    if (edit.window != nullptr) {
+        SetWindowTextA(edit.window, edit.text.c_str());
+    }
 }
 
 std::string read_cab_string(const DialogState& dialog, const Word iag) {
@@ -2003,6 +2075,64 @@ void finish_native_dialog(DialogState& dialog, const Tmc result) {
         sync_style_cab(dialog, kTmcDefineStyle);
     } else if (dialog.hid == kIddCharacter) {
         sync_character_cab(dialog);
+    } else if (dialog.hid == kIddInsertPicture) {
+        auto& edit = dialog.controls[kTmcInsertPictureFileName];
+        if (edit.window != nullptr) {
+            const int length = GetWindowTextLengthA(edit.window);
+            std::vector<char> text(static_cast<std::size_t>(length) + 1);
+            GetWindowTextA(edit.window, text.data(),
+                           static_cast<int>(text.size()));
+            edit.text = text.data();
+        }
+        /* The original filename pipeline only accepts DOS-era paths shorter
+           than 120 bytes. Stage the selected host file beside WORD1 under a
+           short name, as the modern Open/Save bridge does, so FTermFile and
+           the authentic picture importer can retain their original path
+           contract. */
+        if (result == kTmcOk && !edit.text.empty()) {
+            std::string extension = ".BMP";
+            const std::size_t separator = edit.text.find_last_of("\\/");
+            const std::size_t dot = edit.text.find_last_of('.');
+            if (dot != std::string::npos &&
+                (separator == std::string::npos || dot > separator) &&
+                edit.text.size() - dot <= 5) {
+                extension = edit.text.substr(dot);
+            }
+            std::string normalized_extension = extension;
+            std::transform(normalized_extension.begin(),
+                           normalized_extension.end(),
+                           normalized_extension.begin(),
+                           [](const unsigned char character) {
+                               return static_cast<char>(std::tolower(character));
+                           });
+            const bool convert_host_image = normalized_extension == ".png" ||
+                normalized_extension == ".jpg" ||
+                normalized_extension == ".jpeg" ||
+                normalized_extension == ".tif" ||
+                normalized_extension == ".tiff";
+            if (convert_host_image) extension = ".BMP";
+            std::string legacy_path;
+            const bool staged = make_win95_staging_path(
+                legacy_path, extension.c_str()) &&
+                (convert_host_image ?
+                    OpusConvertHostImageToBmp(edit.text.c_str(),
+                                              legacy_path.c_str()) != 0 :
+                    CopyFileA(edit.text.c_str(), legacy_path.c_str(), FALSE));
+            if (staged) {
+                const std::string alias_key = win95_alias_key(legacy_path);
+                g_win95_saved_alias_paths[alias_key] = legacy_path;
+                edit.text = legacy_path;
+            } else if (convert_host_image) {
+                MessageBoxA(dialog.window,
+                            "Word could not decode this PNG, JPEG, or TIFF image.",
+                            "Insert Picture", MB_OK | MB_ICONEXCLAMATION);
+                return;
+            }
+        }
+        if (dialog.cab != nullptr) {
+            FSetCabSz(dialog.cab, edit.text.c_str(),
+                      kInsertPictureFileNameIag);
+        }
     }
     if (!invoke_dialog_proc(dialog, kDlmTerm, result)) {
         return;
@@ -2145,6 +2275,16 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
         invoke_dialog_proc(*dialog, kDlmChange, tmc);
         return;
     }
+    if (dialog->hid == kIddInsertPicture &&
+        tmc == kTmcInsertPictureFileName && notification == EN_CHANGE) {
+        const int length = GetWindowTextLengthA(found->second.window);
+        std::vector<char> text(static_cast<std::size_t>(length) + 1);
+        GetWindowTextA(found->second.window, text.data(),
+                       static_cast<int>(text.size()));
+        found->second.text = text.data();
+        invoke_dialog_proc(*dialog, kDlmChange, tmc);
+        return;
+    }
     if (dialog->hid == kIddSaveAs && tmc == kTmcSaveFile &&
         notification == EN_CHANGE) {
         invoke_dialog_proc(*dialog, kDlmChange, tmc);
@@ -2255,15 +2395,21 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
     }
 
     static const char open_filter[] =
+#ifdef OPUS_MACOS
+        "Word Documents (*.doc;*.dot)\0*.doc;*.dot\0"
+#else
         "Documents (*.doc;*.docx;*.odt;*.dot)\0*.doc;*.docx;*.odt;*.dot\0"
         "OpenDocument Text (*.odt)\0*.odt\0"
+#endif
         "Rich Text Format (*.rtf)\0*.rtf\0"
         "Text Files (*.txt)\0*.txt\0"
         "All Files (*.*)\0*.*\0\0";
     static const char save_filter[] =
         "Word Documents (*.doc)\0*.doc\0"
+#ifndef OPUS_MACOS
         "Word 2007-2024 Documents (*.docx)\0*.docx\0"
         "OpenDocument Text (*.odt)\0*.odt\0"
+#endif
         "Document Templates (*.dot)\0*.dot\0"
         "All Files (*.*)\0*.*\0\0";
 
@@ -2304,11 +2450,13 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
         if (test_path_length > 0 && test_path_length < std::size(test_path)) {
             lstrcpynA(file_buffer.data(), test_path,
                       static_cast<int>(file_buffer.size()));
+#ifndef OPUS_MACOS
             if (saving && OpusModernPathIsDocx(test_path)) {
                 file_dialog.nFilterIndex = 2;
             } else if (saving && OpusModernPathIsOdt(test_path)) {
                 file_dialog.nFilterIndex = 3;
             }
+#endif
 #ifdef OPUS_TEST_HOOKS
             SetEnvironmentVariableA("WORD1_TEST_FILE_DIALOG_PATH", nullptr);
 #endif
@@ -2332,6 +2480,7 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
         }
 
         std::string selected_path = file_buffer.data();
+#ifndef OPUS_MACOS
         if (saving && (file_dialog.nFilterIndex == 2 ||
                        file_dialog.nFilterIndex == 3)) {
             const char* modern_extension = file_dialog.nFilterIndex == 2 ?
@@ -2349,6 +2498,7 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
                                       modern_extension);
             }
         }
+#endif
         if ((opening && !import_file_within_limit(selected_path)) ||
             (saving && !safe_dialog_file_path(selected_path, false))) {
             MessageBoxA(owner,
@@ -2362,6 +2512,15 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
         std::string legacy_path;
         const bool docx = OpusModernPathIsDocx(selected_path.c_str()) != 0;
         const bool odt = OpusModernPathIsOdt(selected_path.c_str()) != 0;
+#ifdef OPUS_MACOS
+        if (docx || odt) {
+            MessageBoxA(owner,
+                        "DOCX and ODT conversion is not available in this macOS build.",
+                        opening ? "Open" : "Save As",
+                        MB_OK | MB_ICONEXCLAMATION);
+            continue;
+        }
+#endif
         const bool modern = docx || odt;
         if (!make_win95_staging_path(legacy_path,
                                      modern ? ".TXT" : ".DOC")) {
@@ -2390,8 +2549,9 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
 
         establish_open_directory(dialog, selected_path);
         if (opening) {
-            g_win95_saved_aliases[win95_alias_key(legacy_path)] =
-                selected_path;
+            const std::string alias_key = win95_alias_key(legacy_path);
+            g_win95_saved_aliases[alias_key] = selected_path;
+            g_win95_saved_alias_paths[alias_key] = legacy_path;
             auto& edit = dialog.controls[kTmcOpenFileName];
             edit.text = legacy_path;
             if (edit.window != nullptr) {
@@ -2468,6 +2628,68 @@ LRESULT CALLBACK native_dialog_window_proc(const HWND window,
     const Hdlg handle = static_cast<Hdlg>(reinterpret_cast<std::uintptr_t>(
         reinterpret_cast<void*>(GetWindowLongPtrA(window, GWLP_USERDATA))));
     switch (message) {
+        case WM_ERASEBKGND:
+            if (!dialog_has_frame(window)) {
+                break; /* icon-bar child dialogs keep default behavior */
+            }
+            return 1; /* WM_PAINT covers the full window */
+        case WM_PAINT: {
+            /* Classic Win3.x dialog frame: gray panel, black outline,
+             * raised 3D edge, navy title bar with centered white caption.
+             * Only for top-level (framed) dialogs; icon-bar children keep
+             * the default paint path. */
+            if (!dialog_has_frame(window)) {
+                break;
+            }
+            PAINTSTRUCT ps{};
+            const HDC hdc = BeginPaint(window, &ps);
+            RECT r{};
+            GetClientRect(window, &r);
+            const HBRUSH face = CreateSolidBrush(RGB(192, 192, 192));
+            FillRect(hdc, &r, face);
+            DeleteObject(face);
+            if (dialog_has_frame(window)) {
+                const HBRUSH black = CreateSolidBrush(RGB(0, 0, 0));
+                const HBRUSH hilite = CreateSolidBrush(RGB(255, 255, 255));
+                const HBRUSH shadow = CreateSolidBrush(RGB(128, 128, 128));
+                const HBRUSH navy = CreateSolidBrush(RGB(0, 0, 128));
+                RECT e;
+                /* 1px black outline */
+                e = {r.left, r.top, r.right, r.top + 1}; FillRect(hdc, &e, black);
+                e = {r.left, r.bottom - 1, r.right, r.bottom}; FillRect(hdc, &e, black);
+                e = {r.left, r.top, r.left + 1, r.bottom}; FillRect(hdc, &e, black);
+                e = {r.right - 1, r.top, r.right, r.bottom}; FillRect(hdc, &e, black);
+                /* raised edge inside the outline */
+                e = {r.left + 1, r.top + 1, r.right - 1, r.top + 2}; FillRect(hdc, &e, hilite);
+                e = {r.left + 1, r.top + 1, r.left + 2, r.bottom - 1}; FillRect(hdc, &e, hilite);
+                e = {r.left + 1, r.bottom - 2, r.right - 1, r.bottom - 1}; FillRect(hdc, &e, shadow);
+                e = {r.right - 2, r.top + 1, r.right - 1, r.bottom - 1}; FillRect(hdc, &e, shadow);
+                /* title bar */
+                RECT cap{r.left + 2, r.top + 2, r.right - 2,
+                         r.top + 2 + kDlgCaptionH};
+                FillRect(hdc, &cap, navy);
+                char caption[128] = {};
+                GetWindowTextA(window, caption,
+                               static_cast<int>(sizeof(caption)));
+                if (caption[0] != '\0') {
+                    SIZE sz{};
+                    GetTextExtentPoint32A(hdc, caption,
+                                          static_cast<int>(strlen(caption)),
+                                          &sz);
+                    SetBkMode(hdc, TRANSPARENT);
+                    SetTextColor(hdc, RGB(255, 255, 255));
+                    TextOutA(hdc, (cap.left + cap.right - sz.cx) / 2,
+                             (cap.top + cap.bottom - sz.cy) / 2, caption,
+                             static_cast<int>(strlen(caption)));
+                }
+                DeleteObject(black);
+                DeleteObject(hilite);
+                DeleteObject(shadow);
+                DeleteObject(navy);
+            }
+            EndPaint(window, &ps);
+            return 0;
+        }
         case WM_COMMAND:
             handle_dialog_command(handle, w_param, l_param);
             return 0;
@@ -2488,8 +2710,9 @@ LRESULT CALLBACK native_dialog_window_proc(const HWND window,
             }
             return 0;
         default:
-            return DefWindowProcA(window, message, w_param, l_param);
+            break;
     }
+    return DefWindowProcA(window, message, w_param, l_param);
 }
 
 }  // namespace
@@ -2569,6 +2792,8 @@ int OpusFinishWin95SaveAlias(const unsigned char* st_file,
         } else if (copied) {
             g_win95_saved_aliases[key] =
                 g_win95_save_alias.selected_path;
+            g_win95_saved_alias_paths[key] =
+                g_win95_save_alias.legacy_path;
         }
         g_win95_save_alias = {};
         return copied;
@@ -2711,6 +2936,7 @@ Hdlg HdlgStartDlg(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
     materialize_icon_bar_template(g_dialogs.at(handle));
     materialize_new_template(g_dialogs.at(handle));
     materialize_open_template(g_dialogs.at(handle));
+    materialize_insert_picture_template(g_dialogs.at(handle));
     materialize_save_as_template(g_dialogs.at(handle));
     materialize_about_template(g_dialogs.at(handle));
     materialize_character_template(g_dialogs.at(handle));
@@ -2973,6 +3199,12 @@ void SetTmcText_sdm21(Tmc tmc, char* text) {
     state.text = counted_or_zero_terminated(text);
     if (state.text.size() > state.text_limit) {
         state.text.resize(state.text_limit);
+    }
+    if (getenv("WB_TRACE_SDM") != nullptr) {
+        fprintf(stderr,
+                "[trace] SetTmcText(tmc=%x, \"%s\") dlg-hid=%x win=%p\n",
+                (unsigned)tmc, state.text.c_str(), (unsigned)g_dialog.hid,
+                (void*)state.window);
     }
     if (state.window != nullptr && IsWindow(state.window)) {
         SetWindowTextA(state.window, state.text.c_str());

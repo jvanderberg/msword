@@ -46,6 +46,9 @@ extern "C" const char *OpusX64LastReport(void)
 
 extern "C" void OpusX64Trace(const char *message)
 	{
+#ifdef __APPLE__
+	fprintf(stderr, "[OpusX64Trace] %s\n", message ? message : "(null)");
+#endif
 	char module_path[MAX_PATH] = {};
 	GetModuleFileNameA(nullptr, module_path, MAX_PATH);
 	char *file_part = std::strrchr(module_path, '\\');

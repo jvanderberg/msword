@@ -68,6 +68,18 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "ruler.h"
 #include "scc.h"
 
+#ifdef OPUS_X64
+#include <stdio.h>
+#include <stdlib.h>
+static int FOpusPerfTraceIdle()
+{
+	static int enabled = -1;
+	if (enabled < 0)
+		enabled = getenv("WORD_PERF_TRACE") != NULL;
+	return enabled;
+}
+#endif
+
 
 
 /* G L O B A L S */
@@ -283,7 +295,17 @@ FIdle()
 
 	Assert(vlm != lmPreview);
 /* Update all document windows */
+	{
+#ifdef OPUS_X64
+	DWORD perfIdle = GetTickCount();
+#endif
 	UpdateAllWws( fTrue );
+#ifdef OPUS_X64
+	if (FOpusPerfTraceIdle() && GetTickCount() != perfIdle)
+		fprintf(stderr, "[perf] idle update-windows elapsed_ms=%lu\n",
+				(unsigned long)(GetTickCount() - perfIdle));
+#endif
+	}
 
 	Debug (iGotoLRet = 0);
 	if (FMsgPresent(mtyIdle & ~mtyMouseMove))
@@ -302,10 +324,18 @@ FIdle()
 /* turn on selection highlight */
 	if (!vfDeactByOtherApp)
 		{
+		#ifdef OPUS_X64
+		DWORD perfSelection = GetTickCount();
+		#endif
 		if (!selCur.fNil && selCur.fHidden)
 			TurnOnSelCur();
 		if (!selDotted.fNil && selDotted.fHidden)
 			TurnOnSel(&selDotted);
+		#ifdef OPUS_X64
+		if (FOpusPerfTraceIdle() && GetTickCount() != perfSelection)
+			fprintf(stderr, "[perf] idle turn-on-selection elapsed_ms=%lu\n",
+					(unsigned long)(GetTickCount() - perfSelection));
+		#endif
 		}
 
 	Debug (iGotoLRet = 2);
@@ -413,7 +443,17 @@ is dirtied */
 	if (vhwndRibbon != NULL)
 		if (selCur.fUpdateChp || selCur.fUpdateChpGray ||
 				selCur.fUpdateRibbon)
+			{
+#ifdef OPUS_X64
+			DWORD perfRibbon = GetTickCount();
+#endif
 			UpdateRibbon(fFalse);
+#ifdef OPUS_X64
+			if (FOpusPerfTraceIdle() && GetTickCount() != perfRibbon)
+				fprintf(stderr, "[perf] idle update-ribbon elapsed_ms=%lu\n",
+						(unsigned long)(GetTickCount() - perfRibbon));
+#endif
+			}
 
 	Debug (iGotoLRet = 7);
 	if (FMsgPresent(mtyIdle))

@@ -711,14 +711,7 @@ static csconst CHAR stAuto[] = StKey("Auto",AutoDef);
 
 /*  %%Function:  WParseOptRange  %%Owner:  bobz       */
 
-WORD WParseOptRange(tmm, sz, ppv, bArg, tmc, opt, wMin, wMax)
-TMM tmm;
-char * sz;
-void ** ppv;
-WORD bArg;
-TMC tmc;
-WORD opt; /* wParam */
-int wMin, wMax;
+WORD WParseOptRange(TMM tmm, char * sz, void ** ppv, WORD bArg, TMC tmc, WORD opt, WORD wMin, WORD wMax)
 {
 	int w;
 	DPV dpv;

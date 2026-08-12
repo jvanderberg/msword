@@ -140,6 +140,10 @@ unsigned int DaGetFileModeSz(const char* path) {
 }
 
 int CchCurSzPathNat(char* path, const int drive) {
+    /* The engine requires DOS form ("X:\...\", length >= 3): the first two
+     * chars become the drive prefix in FNormalizeSzFile.  Report the cwd on
+     * the virtual C: drive (see WBDosRootDir in win32_stubs.c). */
+    (void)drive;
     if (path == nullptr) {
         return 0;
     }
@@ -147,17 +151,23 @@ int CchCurSzPathNat(char* path, const int drive) {
        copy a modern MAX_PATH-sized current directory into that legacy buffer. */
     constexpr int kLegacyPathCapacity = 67;
     char current[MAX_PATH]{};
-    if (_getdcwd(drive, current, static_cast<int>(sizeof(current))) ==
-        nullptr) {
+    if (_getdcwd(0, current, static_cast<int>(sizeof(current))) == nullptr) {
         path[0] = '\0';
         return 0;
     }
-    std::size_t length = std::strlen(current);
+    char dos_current[MAX_PATH]{};
+    const DWORD converted_length =
+        WBDosPathFromPosix(current, dos_current, sizeof(dos_current));
+    if (converted_length == 0 || converted_length >= sizeof(dos_current)) {
+        path[0] = '\0';
+        return 0;
+    }
+    std::size_t length = std::strlen(dos_current);
     if (length + 2 > kLegacyPathCapacity) {
         path[0] = '\0';
         return 0;
     }
-    std::memcpy(path, current, length + 1);
+    std::memcpy(path, dos_current, length + 1);
     if (length == 2 && path[1] == ':') {
         path[length++] = '\\';
         path[length] = '\0';
@@ -172,7 +182,9 @@ int FSetCurStzPath(const unsigned char* stz_path) {
     if (stz_path == nullptr || stz_path[0] == 0) {
         return 1;
     }
-    return _chdir(counted_path(stz_path)) == 0;
+    /* Route through SetCurrentDirectoryA so DOS-form ("C:\...") paths get
+     * mapped onto the POSIX filesystem (stub_path). */
+    return SetCurrentDirectoryA(counted_path(stz_path)) != 0;
 }
 
 int FMakeStzPath(const unsigned char* stz_path) {

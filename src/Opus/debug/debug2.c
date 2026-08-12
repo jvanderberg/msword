@@ -217,7 +217,7 @@ struct FFB *pffb;
 BOOL fSys;
 
 {
-	CHAR chSw;
+	int chSw;
 	CHAR *pch;
 	CHAR rgch [60];
 

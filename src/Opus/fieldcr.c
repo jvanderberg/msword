@@ -80,10 +80,10 @@ extern struct CHP	vchpStc;
 extern struct MERR	vmerr;
 extern struct CA        caPara;
 
+CP CpNextVisiInOutline(int, int, CP);
 #ifdef DEBUG
 int docLastFetchVisi = docNil;
 CP cpFirstNextFetchVisi = cpNil;
-CP CpNextVisiInOutline();
 #endif /* DEBUG */
 
 #if defined(DEBUG) || defined(OPUS_X64)
@@ -1455,10 +1455,7 @@ BOOL fFetch;
 #if defined(DEBUG) || defined(OPUS_X64) /* coded inline in fieldcrn.asm */
 /* return the cpFirst of the next pad after cp that is fShow */
 /* %%Function:CpNextVisiInOutline %%Owner:peterj */
-HANDNATIVE CP CpNextVisiInOutline(ww, doc, cp)
-int ww;
-int doc;
-CP cp;
+HANDNATIVE CP CpNextVisiInOutline(int ww, int doc, CP cp)
 {
 	int ipad;
 	int ipadMac;

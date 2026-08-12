@@ -8,27 +8,30 @@
 struct CHP
 		{
 /* word 0: */
-		int     fBold : 1;
-		int     fItalic : 1;
-		int     fStrike : 1;
-		int     fOutline : 1;
+/* port dialect: old MS C bitfields were unsigned; a signed 1-bit field
+   reads set flags as -1, which e.g. UpdateRibbon passes to
+   SetValIibbHwndIb where val<0 means "gray" — bold-on grayed the button */
+		unsigned int     fBold : 1;
+		unsigned int     fItalic : 1;
+		unsigned int     fStrike : 1;
+		unsigned int     fOutline : 1;
 #ifdef WIN
-	int     fFldVanish: 1;
+	unsigned int     fFldVanish: 1;
 #else /* MAC */
-		int     fShadow : 1;
+		unsigned int     fShadow : 1;
 #endif
-		int     fSmallCaps : 1;
-		int     fCaps : 1;
-		int     fVanish : 1;
-	int     fRMark : 1;
-	int     fSpec : 1;
+		unsigned int     fSmallCaps : 1;
+		unsigned int     fCaps : 1;
+		unsigned int     fVanish : 1;
+	unsigned int     fRMark : 1;
+	unsigned int     fSpec : 1;
 /* style modify bits for multi-bit fields */
-	int     fsIco : 1;
-		int     fsFtc : 1;
-		int     fsHps : 1;
-		int     fsKul : 1;
-		int     fsPos : 1;
-		int     fsSpace : 1;
+	unsigned int     fsIco : 1;
+		unsigned int     fsFtc : 1;
+		unsigned int     fsHps : 1;
+		unsigned int     fsKul : 1;
+		unsigned int     fsPos : 1;
+		unsigned int     fsSpace : 1;
 
 /* word 1: */
 		uns     ftc;
@@ -44,11 +47,11 @@ the character in the range -7 though +56 q.p.'s. */
 		int     qpsSpace : 6;
 	int     wSpare2 : 2;
 /* color; encoded as index into the old-color table rgco */
-	int     ico : 4;
-	int	kul : 3;
+	unsigned int     ico : 4;	/* unsigned: MS C dialect (see word 0) */
+	unsigned int	kul : 3;	/* unsigned: kulDotted (4+) sign-flips in a signed 3-bit field */
 /* the following bit is used only internally to communicate from sprm's
 to FetchCp */
-		int     fSysVanish : 1;
+		unsigned int     fSysVanish : 1;
 /* word 4-5: */
 /* words to be used by fSpecial characters for their properties
 		chPicture:      fc of the picture body

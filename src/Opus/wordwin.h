@@ -85,7 +85,14 @@ string CHAR *StMap();
 
 #define PcabFromHcab(hcab)	((AG *)&(*((HCAB)hcab))->rgag [0])
 #define CopySt( stFrom, stTo )	bltbyte( (stFrom), (stTo), ((CHAR *)(stFrom)) [0] + 1)
+#ifdef OPUS_X64
+/* A raw compare sized from st1 can read past a shorter variable-sized st2
+   (notably an exact-sized FCB filename when OpenFile returns a longer name).
+   FNeSt compares the Pascal length bytes first and only then compares payload. */
+#define FStSame( st1, st2 )	!FNeSt( (st1), (st2) )
+#else
 #define FStSame( st1, st2 )	!FNeRgch( (st1), (st2), (st1) [0] + 1 )  /* until we write one */
+#endif
 #define FEqualSt( st1, st2 )	FStSame( st1, st2 )
 #ifdef OPUS_X64
 #define FNoHeap(h)		((uintptr_t)(h) == (uintptr_t)hNil)
@@ -825,7 +832,6 @@ extern int smtMemory;
 #define smtProtect  2 /* Protect mode */
 HANDLE OurGlobalAlloc(WORD, DWORD);
 HANDLE OurGlobalReAlloc(HANDLE, DWORD, WORD);
-
 
 
 

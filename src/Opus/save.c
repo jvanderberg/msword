@@ -87,10 +87,23 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "saveas.sdm"
 
 #ifdef OPUS_X64
+#include <stdio.h>
+#include <stdlib.h>
 extern int OpusWin95SaveAliasMatches();
 extern int OpusFinishWin95SaveAlias();
 extern int OpusWin95SaveAliasRequiresRtf();
 #define FWin95SaveAliasMatches(st) OpusWin95SaveAliasMatches(st)
+static int FOpusPerfTraceSave()
+{
+	static int enabled = -1;
+	if (enabled < 0)
+		enabled = getenv("WORD_PERF_TRACE") != NULL;
+	return enabled;
+}
+#define SavePerf(stage, start) \
+	do { if (FOpusPerfTraceSave()) fprintf(stderr, \
+		"[perf] save %-18s elapsed_ms=%lu\n", stage, \
+		(unsigned long)(GetTickCount() - (start))); } while (0)
 #else
 #define FWin95SaveAliasMatches(st) fFalse
 #endif
@@ -665,10 +678,13 @@ LSaveAs:
 	{
 	int dffSave = DffISaveFmt((*hcab)->iFmt);
 #ifdef OPUS_X64
+	/* The Win16 incremental-save path appends host-layout PLC/FKP records to
+	   an existing file and is not yet safe in the flat 64-bit port.  The
+	   complete-save path is deterministic and round-trips correctly. */
+	(*hcab)->fQuicksave = fFalse;
 	if (OpusWin95SaveAliasRequiresRtf(stFile))
 		{
 		dffSave = dffSaveRTF;
-		(*hcab)->fQuicksave = fFalse;
 		}
 #endif
 	if (FSaveFile(stFile, doc, dffSave,
@@ -704,9 +720,15 @@ LSaveAs:
 
 LCleanup:
 	#ifdef OPUS_X64
+	/* The document remains backed by the staging FCB after Save As.  Closing
+	   it here leaves the live document pointing at a dead file and the next
+	   repaint crashes while fetching section properties.  Flush its dirty
+	   cache pages so the alias copy sees the complete file, then reopen the
+	   same FCB before returning to the live document. */
 	if (cmd == cmdOK && pcmb->fAction &&
-			FWin95SaveAliasMatches(stFile) && PdodDoc(doc)->fn != fnNil)
-		FCloseFn(PdodDoc(doc)->fn);
+			FWin95SaveAliasMatches(stFile) && PdodDoc(doc)->fn != fnNil &&
+			!FFlushFile(PdodDoc(doc)->fn))
+		cmd = cmdError;
 	if (!OpusFinishWin95SaveAlias(stFile,
 			cmd == cmdOK && pcmb->fAction, doc) && cmd == cmdOK)
 		cmd = cmdError;
@@ -1874,6 +1896,10 @@ BOOL fQuicksave, fBackup, fReport;
 	struct DSR dsrGlsy;
 	struct BKINFO bkinfo;
 	extern BOOL vfInsertMode;
+#ifdef OPUS_X64
+	DWORD perfStart = GetTickCount();
+	DWORD perfPhase = perfStart;
+#endif
 
 	Assert(!vfInsertMode); /* bad news if we save while in insert mode */
 
@@ -1928,6 +1954,11 @@ BOOL fQuicksave, fBackup, fReport;
 			AssureAllFieldsParsed (dsrGlsy.doc);
 		}
 
+#ifdef OPUS_X64
+	SavePerf("prepare", perfPhase);
+	perfPhase = GetTickCount();
+#endif
+
 	/*  perform Quicksave, if requested */
 	if (fQuicksave && dsrGlsy.doc == docNil)
 		{
@@ -1974,6 +2005,10 @@ BOOL fQuicksave, fBackup, fReport;
 		ReportSz("Could not backup target file; abandoning save");
 		goto LQuit;
 		}
+#ifdef OPUS_X64
+	SavePerf("backup", perfPhase);
+	perfPhase = GetTickCount();
+#endif
 
 	/* Assert that this file does NOT yet exist on the dest. drive */
 	/* FBackupStFile should have assured this condition */
@@ -1993,6 +2028,10 @@ BOOL fQuicksave, fBackup, fReport;
 		eid = eidNoSaveTemp;
 		goto LQuit;
 		}
+#ifdef OPUS_X64
+	SavePerf("create-output", perfPhase);
+	perfPhase = GetTickCount();
+#endif
 
 	/* write out file.  If writing fails, restore the pre-save
 		environment by renaming the backup file to the original file
@@ -2013,6 +2052,10 @@ BOOL fQuicksave, fBackup, fReport;
 			}
 		goto LQuit;         /* Disk full or write error */
 		}       /* end if save unsuccessful */
+#ifdef OPUS_X64
+	SavePerf("serialize-flush", perfPhase);
+	perfPhase = GetTickCount();
+#endif
 
 	if (fRegenerateDoc)
 		{
@@ -2035,6 +2078,9 @@ BOOL fQuicksave, fBackup, fReport;
 			PdodDoc(doc)->fn = fn;
 		PfcbFn(fn)->fForeignFormat = fTrue;
 		}
+#ifdef OPUS_X64
+	SavePerf("regenerate", perfPhase);
+#endif
 
 LQuitOK:
 	/* At this point, file save was successful and docs should be ok */
@@ -2138,6 +2184,10 @@ LCleanupQuit:
 	if (fSaveSuccessful)
 		SetDocLockFlag(doc);
 	DisablePreload();
+
+#ifdef OPUS_X64
+	SavePerf("total", perfStart);
+#endif
 
 	return fSaveSuccessful;
 }
@@ -3422,5 +3472,3 @@ int doc;
 #endif
 
 }
-
-

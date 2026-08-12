@@ -818,9 +818,9 @@ int		dxpToXw, ywLine;
 						&rcErase, fErased, eto);
 				ich++;
 				}
-			(char *) pchr = (char *)*vhgrpchr + bchrCur;
-			(char *) pchp = (char *)*vhgrpchr + bchpCur;
-			((struct CHRT *)pchr)++;
+			pchr = (struct CHR *)((char *)*vhgrpchr + bchrCur);
+			pchp = (struct CHP *)((char *)*vhgrpchr + bchpCur);
+			pchr = (struct CHR *)((struct CHRT *)pchr + 1);
 			}
 		else  if (chrm == chrmChp)
 			{
@@ -872,7 +872,7 @@ int		dxpToXw, ywLine;
 			{
 /* real cp can be calculated as vfli.cpMin + ich + dcpVanish */
 			dcpVanish += ((struct CHRV *)pchr)->dcp;
-			(char *)pchr += cbCHRV;
+			pchr = (struct CHR *)((char *)pchr + cbCHRV);
 			}
 		else  if (chrm == chrmDisplayField)
 			{
@@ -924,7 +924,7 @@ int		dxpToXw, ywLine;
 			pchp = (char *)*vhgrpchr + bchpCur;
 			dcpVanish += ((struct CHRDF *)pchr)->dcp -1;
 			ptPen.xp = xpNew;
-			(char *) pchr += cbCHRDF;
+			pchr = (struct CHR *)((char *)pchr + cbCHRDF);
 			}
 		else  if (chrm == chrmFormula)
 			{
@@ -979,7 +979,7 @@ int		dxpToXw, ywLine;
 			ptPen.xp = xpNew;
 			ptPen.yp = ypNew;
 			fNoSkip = vfli.fPrint;
-			(char *) pchr += cbCHRF;
+			pchr = (struct CHR *)((char *)pchr + cbCHRF);
 			}
 		else  if (chrm == chrmFormatGroup)
 			{
@@ -994,7 +994,7 @@ int		dxpToXw, ywLine;
 				}
 			/* note that rcOpaque and rcErase will no
 				longer change (rcErase not used) */
-			(char *) pchr += cbCHRFG;
+			pchr = (struct CHR *)((char *)pchr + cbCHRFG);
 			}
 		else  /*if (chrm == chrmEnd)*/
 			
@@ -1065,8 +1065,8 @@ LDacNop:
 						bchrCur = (char *) pchr - (char *)*vhgrpchr;
 						bchpCur = (char *) pchp - (char *)*vhgrpchr;
 						EndUL(&uls, &rcwClip);
-						(char *) pchr = (char *)*vhgrpchr + bchrCur;
-						(char *) pchp = (char *)*vhgrpchr + bchpCur;
+						pchr = (struct CHR *)((char *)*vhgrpchr + bchrCur);
+						pchp = (struct CHP *)((char *)*vhgrpchr + bchpCur);
 						}
 
 				if (!fErased && !fPrvwPrint)
@@ -1092,8 +1092,8 @@ LDacNop:
 				bchrCur = (char *) pchr - (char *)*vhgrpchr;
 				bchpCur = (char *) pchp - (char *)*vhgrpchr;
 				ShowSpec(ww, ich, &ptPen, yp, pchp, &uls);
-				(char *) pchr = (char *)*vhgrpchr + bchrCur;
-				(char *) pchp = (char *)*vhgrpchr + bchpCur;
+				pchr = (struct CHR *)((char *)*vhgrpchr + bchrCur);
+				pchp = (struct CHP *)((char *)*vhgrpchr + bchpCur);
 
 				if (vfli.grpfvisi.fvisiShowAll && 
 						(chSpec == chFootnote 
@@ -1149,6 +1149,11 @@ LDacNop:
 					if (vfli.fAdjustForVisi)
 						CommSz(SzShared("adjust for visi...\r\n"));
 #endif
+					#ifdef OPUS_MACOS
+					/* The SDL text renderer must use the same advances that
+					   FormatLine used for selection and caret geometry. */
+					lpdxp = (int far *)&vfli.rgdxp [ich];
+					#else
 					if (pchp->qpsSpace 
 							|| vfli.ichSpace2 != ichNil 
 							|| vfli.fAdjustForVisi
@@ -1156,6 +1161,7 @@ LDacNop:
 						lpdxp = (int far *)&vfli.rgdxp [ich];
 					else
 						lpdxp = (int far *)(DWORD) NULL;
+					#endif
 
 					if (!fErased && !fPrvwPrint)
 						{
@@ -1282,8 +1288,8 @@ LRealExtTextOut:
 #endif
 	 					}
                     vrf.fInExternalCall = fFalse;
-					(char *) pchr = (char *)*vhgrpchr + bchrCur;
-					(char *) pchp = (char *)*vhgrpchr + bchpCur;
+					pchr = (struct CHR *)((char *)*vhgrpchr + bchrCur);
+					pchp = (struct CHP *)((char *)*vhgrpchr + bchpCur);
 
 					if (!fErased && !fPrvwPrint)
 						rcOpaque.xpLeft = ptPen.xp;
@@ -1419,6 +1425,7 @@ CP		cpFirstSel, cpLimSel, cpFirstLine;
 	struct RC rcwClip;
 	BOOL fTableSel;
 	struct DRF drfFetch;
+
 
 /* since FormatLine can move the heap, and we don't always call it... */
 	Debug(vdbs.fShakeHeap ? ShakeHeap() : 0);
@@ -1755,7 +1762,7 @@ struct RC *prcwClip;
 		else  if (chrm == chrmEnd)
 			break;
 		bchrCur += CbFromChrm(chrm);
-		(char *)pchr += CbFromChrm(chrm);
+		pchr = (struct CHR *)((char *)pchr + CbFromChrm(chrm));
 		}
 
 /* draw CRJ symbol if needed */

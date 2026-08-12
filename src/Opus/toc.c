@@ -364,7 +364,7 @@ CP cpInst, cpResult;
 struct FFB *pffb;
 {
 	CHAR stRange[cchBkmkMax+1];       /* bookmark range of toc */
-	char chSwitch;
+	int chSwitch;
 	CP cpFirst = cpNil, cpLim = cpNil;
 	int istError;
 	int fcr = fcrNormal;
@@ -500,7 +500,7 @@ uns pgn, nfc;
 	CHAR rgchTable[cchMaxTable]; /* one char + '\0' */
 	CHAR stLevel[cchMaxLevel+1];
 	CHAR *pch, *pchLim;
-	CHAR chSwitch;
+	int chSwitch;
 	CHAR chTbl = chTblDef;
 	int iLevel = 1;
 	int cch;
@@ -902,5 +902,4 @@ int *piMin, *piLast;
 
 	return (cFound = 2 && *piMin <= *piLast);
 }
-
 

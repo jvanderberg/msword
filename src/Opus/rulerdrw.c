@@ -1502,7 +1502,11 @@ ScrollRuler ()
 		/* this causes ruler to be redrawn */
 		UpdateWindow (hwndMark);
 
-		if (xpRight)
+		/* vpreb is only installed while the ruler is actively painting. A
+		   programmatic paragraph indent can horizontally scroll from FIdle
+		   with no paint REB live; the Win16 build's timing normally hid this
+		   null dereference. The mark window has already been scrolled above. */
+		if (xpRight && vpreb != NULL)
 			{
 			vpreb->xpRight = xpRightOld;
 			vpreb->xpLeft = 0;

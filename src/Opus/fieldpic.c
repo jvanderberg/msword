@@ -579,7 +579,7 @@ CP cpSrc, cpDest;
 		{
 		grpprl[cb++] = sprmTDxaLeft;
 		MovePwToPch(&dxaLeft, &grpprl[cb]);
-		cb += sizeof(int);
+		cb += 2;
 		}
 
 	/* take care of sprmTDxaGapHalf */
@@ -587,7 +587,7 @@ CP cpSrc, cpDest;
 		{
 		grpprl[cb++] = sprmTDxaGapHalf;
 		MovePwToPch(&tapSrc.dxaGapHalf, &grpprl[cb]);
-		cb += sizeof(int);
+		cb += 2;
 		}
 
 	/* take care of sprmTDxaCol */
@@ -606,7 +606,7 @@ CP cpSrc, cpDest;
 			grpprl[cb++] = itcFirst;
 			grpprl[cb++] = itc;
 			MovePwToPch(&dxaPrev, &grpprl[cb]);
-			cb += sizeof(int);
+			cb += 2;
 			fDiffer = dxaSrc != dxaDest;
 			itcFirst = itc;
 			}
@@ -631,7 +631,7 @@ LBagDxa:
 		{
 		grpprl[cb++] = sprmTJc;
 		MovePwToPch(&tapSrc.jc, &grpprl[cb]);
-		cb += sizeof(int);
+		cb += 2;
 		}
 
 	/* take care of sprmTDyaRowHeight */
@@ -639,7 +639,7 @@ LBagDxa:
 		{
 		grpprl[cb++] = sprmTDyaRowHeight;
 		MovePwToPch(&tapSrc.dyaRowHeight, &grpprl[cb]);
-		cb += sizeof(int);
+		cb += 2;
 		}
 
 	/* take care of sprmTSetBrc */
@@ -661,7 +661,7 @@ LBagDxa:
 				grpprl[cb++] = itc;
 				grpprl[cb++] = 1<<ibrc;
 				MovePwToPch(&brcPrev, &grpprl[cb]);
-				cb += sizeof(int);
+				cb += 2;
 				fDiffer = brcSrc != brcDest;
 				itcFirst = itc;
 				}

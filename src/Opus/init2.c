@@ -942,6 +942,14 @@ struct STTB ***phsttbChpe, ***phsttbPape;
 	char st[10];
 	struct ESTCP estcp;
 
+#ifdef OPUS_X64
+	/* stStsh1/stStsh2 are the Normal style's chpe/papx serialized in the
+	   Win16 struct CHP layout; byte-copying them into the x64 CHP puts
+	   hps (20) into chp.ftc ("out-of-range ftc"). Build the same records
+	   through the layout-independent path instead. */
+	return FCreateStshNormalStc(pstsh, phsttbChpe, phsttbPape);
+#endif
+
 	Assert(sizeof(st) >= sizeof(stStsh1));
 	Assert(sizeof(st) >= sizeof(stStsh2));
 

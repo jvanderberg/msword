@@ -235,6 +235,10 @@ char * rgszUcc [] =
 
 #define vkNil (-1)
 
+/* VKD is an in-memory lookup table, never serialized; keep its pointer
+ * members naturally aligned (Mach-O arm64 rejects unaligned pointer
+ * relocations under pack(1)). */
+#pragma pack(pop)
 typedef struct _vkd
 	{
 	char * psz;
@@ -304,6 +308,7 @@ VKD rgvkd [] =
 
 
 #define ivkdMax (sizeof (rgvkd) / sizeof (VKD))
+#pragma pack(push, 1)
 
 #define chShift         'S'
 #define chCtrl          'C'
@@ -1164,7 +1169,12 @@ WriteAsmFile()
 			}
 		else
 			{
-			fprintf(pflAsm, "\n\tdw\t%d", *((OPUS_SWORD *) pch)++);
+			{
+			/* Modern compilers reject the historical lvalue cast. */
+			OPUS_SWORD *psw = (OPUS_SWORD *) pch;
+			fprintf(pflAsm, "\n\tdw\t%d", *psw++);
+			pch = (char *) psw;
+			}
 			}
 		fprintf(pflAsm, "\n");
 
@@ -1172,10 +1182,13 @@ WriteAsmFile()
 		if (mct == mctSdm)
 			{
 			bsy += 4;
-			fprintf(pflAsm, "\tdw\t%d\t; cabi\n", 
-					*((OPUS_SWORD *) pch)++);
-			fprintf(pflAsm, "\tdw\t%d\t; ieldi\n",
-					*((OPUS_SWORD *) pch)++);
+			{
+			/* Modern compilers reject the historical lvalue cast. */
+			OPUS_SWORD *psw = (OPUS_SWORD *) pch;
+			fprintf(pflAsm, "\tdw\t%d\t; cabi\n", *psw++);
+			fprintf(pflAsm, "\tdw\t%d\t; ieldi\n", *psw++);
+			pch = (char *) psw;
+			}
 			}
 		else  if (mct != mctCmd) /* mct == mctEl */
 			{
@@ -1733,7 +1746,12 @@ int w1, w2, mct;
 
 	if (fChain)
 		{
-		*((OPUS_SWORD *) pch)++ = bsyChain; /* back pointer */
+		{
+		/* Modern compilers reject the historical lvalue cast. */
+		OPUS_SWORD *psw = (OPUS_SWORD *) pch;
+		*psw++ = bsyChain; /* back pointer */
+		pch = (char *) psw;
+		}
 		}
 	else
 		{
@@ -1763,8 +1781,13 @@ int w1, w2, mct;
 
 	case mctSdm:
 		psy->u.ssdm.iidstr = 0;
-		*((OPUS_SWORD *) pch)++ = w1; /* cabi */
-		*((OPUS_SWORD *) pch) = w2; /* ieldi */
+		{
+		/* Modern compilers reject the historical lvalue cast. */
+		OPUS_SWORD *psw = (OPUS_SWORD *) pch;
+		*psw++ = w1; /* cabi */
+		*psw = w2; /* ieldi */
+		pch = (char *) psw;
+		}
 		break;
 
 	case mctEl:

@@ -64,6 +64,22 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "rareflag.h"
 #include "automcr.h"
 
+#ifdef OPUS_X64
+#include <stdio.h>
+#include <stdlib.h>
+static int FOpusPerfTraceOpen()
+{
+	static int enabled = -1;
+	if (enabled < 0)
+		enabled = getenv("WORD_PERF_TRACE") != NULL;
+	return enabled;
+}
+#define OpenPerf(stage, start) \
+	do { if (FOpusPerfTraceOpen()) fprintf(stderr, \
+		"[perf] open %-18s elapsed_ms=%lu\n", stage, \
+		(unsigned long)(GetTickCount() - (start))); } while (0)
+#endif
+
 
 /* E X T E R N A L S */
 
@@ -135,6 +151,10 @@ struct RC * prcMw;          /* normally is NULL */
 	CP cpMac;
 	unsigned rgw [2 + (sizeof (long)/sizeof (unsigned))];
 	CHAR szAuthor [cchMaxSz];
+#ifdef OPUS_X64
+	DWORD perfStart = GetTickCount();
+	DWORD perfPhase = perfStart;
+#endif
 
 	StartLongOp();
 	sels.ca.doc = docNil;
@@ -230,6 +250,10 @@ LFileNotFound:
 			eidErr = eidCantOpen;
 			goto LReturn;
 			}
+#ifdef OPUS_X64
+		OpenPerf("open-file", perfPhase);
+		perfPhase = GetTickCount();
+#endif
 
 		if ((dof & dofNativeOnly) && !PfcbFn (fn)->fHasFib)
 			/* file is not opus native format as requested */
@@ -254,6 +278,10 @@ LFileNotFound:
 			doc = docNil;
 			goto LReturn;
 			}
+#ifdef OPUS_X64
+		OpenPerf("read-document", perfPhase);
+		perfPhase = GetTickCount();
+#endif
 
 		CopySt((*mpfnhfcb[fn])->stFile, st);
 		}
@@ -269,6 +297,10 @@ LFileNotFound:
 			eidErr = eidSessionComplex;
 			goto LReturn;
 			}
+#ifdef OPUS_X64
+		OpenPerf("create-window", perfPhase);
+		perfPhase = GetTickCount();
+#endif
 
 		/* close any non-dirty Untitled document that might be open */
 		CheckCloseUntitled();
@@ -326,6 +358,10 @@ LReturn:
 			ErrorEid (eidErr, " DocOpenStDof");
 		}
 	EndLongOp(fFalse /* fAll */);
+#ifdef OPUS_X64
+	OpenPerf("finish-command", perfPhase);
+	OpenPerf("total", perfStart);
+#endif
 	return doc;
 }
 
