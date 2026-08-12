@@ -35,6 +35,8 @@ int OpusModernRtfFileToDocx(const char*, const char*);
  * window creation is deliberately separate from this state layer.
  */
 
+extern "C" int OpusConvertHostImageToBmp(const char*, const char*);
+
 namespace {
 
 using Word = std::uint16_t;
@@ -131,6 +133,11 @@ struct Win95SaveAlias {
 
 Win95SaveAlias g_win95_save_alias;
 std::unordered_map<std::string, std::string> g_win95_saved_aliases;
+/* Alias lookup is deliberately case-insensitive, but DeleteFileA ultimately
+   reaches a case-sensitive host filesystem on macOS.  Retain the spelling
+   used to create each staging file instead of attempting cleanup with the
+   lower-cased lookup key. */
+std::unordered_map<std::string, std::string> g_win95_saved_alias_paths;
 
 struct Win95AliasCleanup {
     ~Win95AliasCleanup() {
@@ -138,8 +145,8 @@ struct Win95AliasCleanup {
             !g_win95_save_alias.legacy_path.empty()) {
             DeleteFileA(g_win95_save_alias.legacy_path.c_str());
         }
-        for (const auto& saved : g_win95_saved_aliases) {
-            DeleteFileA(saved.first.c_str());
+        for (const auto& saved : g_win95_saved_alias_paths) {
+            DeleteFileA(saved.second.c_str());
         }
     }
 };
@@ -218,6 +225,7 @@ constexpr Word kIddCharacter = 16;
 constexpr Word kIddApplyStyle = 23;
 constexpr Word kIddDefineStyle = 24;
 constexpr Word kIddAbout = 44;
+constexpr Word kIddInsertPicture = 75;
 constexpr Word kCxtRibbonIconBar = 0x8005;
 constexpr Word kCxtRulerIconBar = 0x8006;
 constexpr Tmc kTmcOk = 1;
@@ -253,10 +261,13 @@ constexpr Tmc kTmcRNewDot = 0x0403;
 constexpr Tmc kTmcNewType = 0x0404;
 constexpr Tmc kTmcNewTypeList = 0x0405;
 constexpr Tmc kTmcOpenFileName = 0x0400;
+constexpr Tmc kTmcInsertPictureFileName = 0x0400;
+constexpr Tmc kTmcInsertPictureNew = 0x0403;
 constexpr Tmc kTmcOpenFileList = 0x0401;
 constexpr Tmc kTmcOpenFileDir = 0x0402;
 constexpr Tmc kTmcOpenCatalog = 0x0403;
 constexpr Tmc kTmcOpenReadOnly = 0x0404;
+constexpr Word kInsertPictureFileNameIag = 1;
 constexpr Tmc kTmcSaveFile = kTmcUserMin;
 constexpr Tmc kTmcSaveOptions = kTmcUserMin + 1;
 constexpr Tmc kTmcSaveDirectoryText = kTmcUserMin + 2;
@@ -363,6 +374,7 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
     if (dialog.modal &&
         (dialog.hid == kIddOpen || dialog.hid == kIddNewDoc ||
          dialog.hid == kIddSaveAs || dialog.hid == kIddAbout ||
+         dialog.hid == kIddInsertPicture ||
          dialog.hid == kIddCharacter || dialog.hid == kIddApplyStyle ||
          dialog.hid == kIddDefineStyle)) {
         if (ensure_native_dialog_class() == 0) {
@@ -422,6 +434,9 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
                 break;
             case kIddAbout:
                 caption = "About Microsoft Word";
+                break;
+            case kIddInsertPicture:
+                caption = "Insert Picture";
                 break;
         }
         return CreateWindowExA(
@@ -909,6 +924,37 @@ void materialize_open_template(DialogState& dialog) {
     dialog.caption = "Open";
     dialog.native_modal = true;
     read_open_cab(dialog);
+}
+
+void materialize_insert_picture_template(DialogState& dialog) {
+    if (dialog.hid != kIddInsertPicture || dialog.window == nullptr) {
+        return;
+    }
+    create_native_control(dialog, kTmcInsertPictureFileName, "EDIT", "",
+                          {77, 7, 72, 12},
+                          WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL);
+    create_static_text(dialog, "&Picture File Name:", {5, 8, 73, 9});
+    create_native_control(dialog, kTmcOk, "BUTTON", "OK",
+                          {156, 6, 43, 14},
+                          WS_TABSTOP | BS_DEFPUSHBUTTON);
+    create_native_control(dialog, kTmcCancel, "BUTTON", "Cancel",
+                          {156, 23, 43, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcInsertPictureNew, "BUTTON",
+                          "&New Picture", {150, 41, 54, 14},
+                          WS_TABSTOP | BS_PUSHBUTTON);
+    dialog.caption = "Insert Picture";
+    dialog.native_modal = true;
+    auto& edit = dialog.controls[kTmcInsertPictureFileName];
+    char file_name[1024] = {};
+    if (dialog.cab != nullptr) {
+        GetCabSz(dialog.cab, file_name,
+                 static_cast<Word>(sizeof(file_name)),
+                 kInsertPictureFileNameIag);
+    }
+    edit.text = file_name;
+    if (edit.window != nullptr) {
+        SetWindowTextA(edit.window, edit.text.c_str());
+    }
 }
 
 std::string read_cab_string(const DialogState& dialog, const Word iag) {
@@ -1925,6 +1971,64 @@ void finish_native_dialog(DialogState& dialog, const Tmc result) {
         sync_style_cab(dialog, kTmcDefineStyle);
     } else if (dialog.hid == kIddCharacter) {
         sync_character_cab(dialog);
+    } else if (dialog.hid == kIddInsertPicture) {
+        auto& edit = dialog.controls[kTmcInsertPictureFileName];
+        if (edit.window != nullptr) {
+            const int length = GetWindowTextLengthA(edit.window);
+            std::vector<char> text(static_cast<std::size_t>(length) + 1);
+            GetWindowTextA(edit.window, text.data(),
+                           static_cast<int>(text.size()));
+            edit.text = text.data();
+        }
+        /* The original filename pipeline only accepts DOS-era paths shorter
+           than 120 bytes. Stage the selected host file beside WORD1 under a
+           short name, as the modern Open/Save bridge does, so FTermFile and
+           the authentic picture importer can retain their original path
+           contract. */
+        if (result == kTmcOk && !edit.text.empty()) {
+            std::string extension = ".BMP";
+            const std::size_t separator = edit.text.find_last_of("\\/");
+            const std::size_t dot = edit.text.find_last_of('.');
+            if (dot != std::string::npos &&
+                (separator == std::string::npos || dot > separator) &&
+                edit.text.size() - dot <= 5) {
+                extension = edit.text.substr(dot);
+            }
+            std::string normalized_extension = extension;
+            std::transform(normalized_extension.begin(),
+                           normalized_extension.end(),
+                           normalized_extension.begin(),
+                           [](const unsigned char character) {
+                               return static_cast<char>(std::tolower(character));
+                           });
+            const bool convert_host_image = normalized_extension == ".png" ||
+                normalized_extension == ".jpg" ||
+                normalized_extension == ".jpeg" ||
+                normalized_extension == ".tif" ||
+                normalized_extension == ".tiff";
+            if (convert_host_image) extension = ".BMP";
+            std::string legacy_path;
+            const bool staged = make_win95_staging_path(
+                legacy_path, extension.c_str()) &&
+                (convert_host_image ?
+                    OpusConvertHostImageToBmp(edit.text.c_str(),
+                                              legacy_path.c_str()) != 0 :
+                    CopyFileA(edit.text.c_str(), legacy_path.c_str(), FALSE));
+            if (staged) {
+                const std::string alias_key = win95_alias_key(legacy_path);
+                g_win95_saved_alias_paths[alias_key] = legacy_path;
+                edit.text = legacy_path;
+            } else if (convert_host_image) {
+                MessageBoxA(dialog.window,
+                            "Word could not decode this PNG, JPEG, or TIFF image.",
+                            "Insert Picture", MB_OK | MB_ICONEXCLAMATION);
+                return;
+            }
+        }
+        if (dialog.cab != nullptr) {
+            FSetCabSz(dialog.cab, edit.text.c_str(),
+                      kInsertPictureFileNameIag);
+        }
     }
     if (!invoke_dialog_proc(dialog, kDlmTerm, result)) {
         return;
@@ -2064,6 +2168,16 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
     }
     if (dialog->hid == kIddOpen && tmc == kTmcOpenFileName &&
         notification == EN_CHANGE) {
+        invoke_dialog_proc(*dialog, kDlmChange, tmc);
+        return;
+    }
+    if (dialog->hid == kIddInsertPicture &&
+        tmc == kTmcInsertPictureFileName && notification == EN_CHANGE) {
+        const int length = GetWindowTextLengthA(found->second.window);
+        std::vector<char> text(static_cast<std::size_t>(length) + 1);
+        GetWindowTextA(found->second.window, text.data(),
+                       static_cast<int>(text.size()));
+        found->second.text = text.data();
         invoke_dialog_proc(*dialog, kDlmChange, tmc);
         return;
     }
@@ -2284,8 +2398,9 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
 
         establish_open_directory(dialog, selected_path);
         if (opening) {
-            g_win95_saved_aliases[win95_alias_key(legacy_path)] =
-                selected_path;
+            const std::string alias_key = win95_alias_key(legacy_path);
+            g_win95_saved_aliases[alias_key] = selected_path;
+            g_win95_saved_alias_paths[alias_key] = legacy_path;
             auto& edit = dialog.controls[kTmcOpenFileName];
             edit.text = legacy_path;
             if (edit.window != nullptr) {
@@ -2525,6 +2640,8 @@ int OpusFinishWin95SaveAlias(const unsigned char* st_file,
         } else if (copied) {
             g_win95_saved_aliases[key] =
                 g_win95_save_alias.selected_path;
+            g_win95_saved_alias_paths[key] =
+                g_win95_save_alias.legacy_path;
         }
         g_win95_save_alias = {};
         return copied;
@@ -2661,6 +2778,7 @@ Hdlg HdlgStartDlg(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
     materialize_icon_bar_template(g_dialogs.at(handle));
     materialize_new_template(g_dialogs.at(handle));
     materialize_open_template(g_dialogs.at(handle));
+    materialize_insert_picture_template(g_dialogs.at(handle));
     materialize_save_as_template(g_dialogs.at(handle));
     materialize_about_template(g_dialogs.at(handle));
     materialize_character_template(g_dialogs.at(handle));

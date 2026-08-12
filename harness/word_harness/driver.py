@@ -15,20 +15,35 @@ import time
 from pathlib import Path
 
 
+FATAL_OUTPUT_MARKERS = (
+    "ERROR: AddressSanitizer",
+    "SUMMARY: AddressSanitizer",
+    "AddressSanitizer:DEADLYSIGNAL",
+    "UndefinedBehaviorSanitizer",
+    "runtime error:",
+    "=== signal ",
+)
+
+
 class DriverError(RuntimeError):
     pass
 
 
 class WordDriver:
     def __init__(self, binary: str | Path, headless: bool = True,
-                 startup_timeout: float = 15.0, env: dict | None = None):
+                 startup_timeout: float = 15.0, env: dict | None = None,
+                 output_path: str | Path | None = None):
         self.binary = str(binary)
         self.headless = headless
         self.startup_timeout = startup_timeout
         self.extra_env = env or {}
+        self.output_path = Path(output_path) if output_path is not None else None
+        self._output_file = None
         self.process: subprocess.Popen | None = None
         self.sock: socket.socket | None = None
         self._recv_buffer = b""
+        self.returncode: int | None = None
+        self.last_output = ""
         self.socket_path = os.path.join(
             tempfile.mkdtemp(prefix="word-driver-"), "driver.sock")
 
@@ -40,15 +55,21 @@ class WordDriver:
         if self.headless:
             env["WORD_HEADLESS"] = "1"
         env.update(self.extra_env)
+        if self.output_path is not None:
+            self.output_path.parent.mkdir(parents=True, exist_ok=True)
+            self._output_file = self.output_path.open("wb")
         self.process = subprocess.Popen(
             [self.binary], env=env,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            stdout=self._output_file or subprocess.PIPE,
+            stderr=subprocess.STDOUT)
         deadline = time.time() + self.startup_timeout
         last_error: Exception | None = None
         while time.time() < deadline:
             if self.process.poll() is not None:
-                out = (self.process.stdout.read() or b"").decode(
-                    "utf-8", "replace")
+                out = ""
+                if self.process.stdout is not None:
+                    out = (self.process.stdout.read() or b"").decode(
+                        "utf-8", "replace")
                 raise DriverError(
                     f"app exited during startup (rc={self.process.returncode}):"
                     f"\n{out}")
@@ -66,27 +87,67 @@ class WordDriver:
                 time.sleep(0.1)
         raise DriverError(f"could not connect to driver socket: {last_error}")
 
-    def stop(self) -> None:
+    def stop(self, allow_already_exited: bool = False,
+             raise_on_failure: bool = True) -> None:
+        """Request a clean quit, reap the child, and audit its termination.
+
+        Calling ``stop`` while Word is alive is an intentional shutdown (and
+        is how restart scenarios work). A process already gone before teardown
+        is unexpected unless a scenario explicitly opts into that behavior.
+        """
+        process = self.process
+        exited_before_stop = process is not None and process.poll() is not None
+        quit_acknowledged = False
         if self.sock is not None:
             try:
-                self.send({"cmd": "quit"})
-            except OSError:
+                if not exited_before_stop:
+                    self.send({"cmd": "quit"})
+                    quit_acknowledged = True
+            except (OSError, DriverError):
+                # Reap first, then report the actual exit status below.
                 pass
             self.sock.close()
             self.sock = None
-        if self.process is not None:
+        if process is not None:
             try:
-                self.process.wait(timeout=5)
+                process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
+                process.kill()
+                process.wait()
+            self.returncode = process.returncode
+            if process.stdout is not None:
+                self.last_output = (process.stdout.read() or b"").decode(
+                    "utf-8", "replace")
             self.process = None
+        if self._output_file is not None:
+            self._output_file.close()
+            self._output_file = None
+            if self.output_path is not None and self.output_path.exists():
+                self.last_output = self.output_path.read_text(
+                    encoding="utf-8", errors="replace")
+
+        problems = []
+        if process is not None:
+            if self.returncode != 0:
+                problems.append(f"app exited with rc={self.returncode}")
+            elif exited_before_stop and not allow_already_exited:
+                problems.append("app exited before harness teardown")
+            elif not quit_acknowledged and not allow_already_exited:
+                problems.append("app closed without acknowledging harness quit")
+        marker = next((item for item in FATAL_OUTPUT_MARKERS
+                       if item in self.last_output), None)
+        if marker is not None:
+            problems.append(f"app output contains fatal marker {marker!r}")
+        if problems and raise_on_failure:
+            raise DriverError("; ".join(problems))
 
     def __enter__(self) -> "WordDriver":
         return self.start()
 
-    def __exit__(self, *exc) -> None:
-        self.stop()
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        # Preserve an action-time exception as the primary failure. A clean
+        # scenario, however, must not hide a crash that arrives during teardown.
+        self.stop(raise_on_failure=exc_type is None)
 
     # -- protocol ------------------------------------------------------
 
@@ -105,10 +166,54 @@ class WordDriver:
             raise DriverError(reply.get("error", f"command failed: {command}"))
         return reply
 
+    def send_batch(self, commands: list[dict]) -> list[dict]:
+        """Queue several input commands before waiting for their replies.
+
+        Real window systems commonly deliver a short mouse gesture as one
+        event-pump batch.  Keeping this distinct from repeated ``send`` calls
+        lets scenarios exercise that ordering rather than accidentally
+        spacing every event across separate pump turns.
+        """
+        if self.sock is None:
+            raise DriverError("not connected")
+        self.sock.sendall(b"".join(
+            json.dumps(command).encode("utf-8") + b"\n"
+            for command in commands))
+        replies = []
+        for command in commands:
+            while b"\n" not in self._recv_buffer:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    raise DriverError("driver connection closed")
+                self._recv_buffer += chunk
+            line, _, self._recv_buffer = self._recv_buffer.partition(b"\n")
+            reply = json.loads(line)
+            if not reply.get("ok", False):
+                raise DriverError(reply.get(
+                    "error", f"command failed: {command}"))
+            replies.append(reply)
+        return replies
+
     # -- user actions --------------------------------------------------
 
     def ping(self) -> dict:
         return self.send({"cmd": "ping"})
+
+    def state(self) -> dict:
+        """Return live selection, insertion geometry, and backend focus."""
+        return self.send({"cmd": "state"})
+
+    def props(self, cp: int) -> dict:
+        """Return character and paragraph properties at document CP."""
+        return self.send({"cmd": "props", "cp": cp})
+
+    def char_code(self, cp: int) -> int:
+        """Return the raw document character at CP without fetching CHP/PAP."""
+        return self.send({"cmd": "char", "cp": cp})["charCode"]
+
+    def exec_bcm(self, bcm: int) -> dict:
+        """Execute an allowlisted engine formatting command."""
+        return self.send({"cmd": "exec", "bcm": bcm})
 
     def wait_idle(self) -> None:
         self.send({"cmd": "wait_idle"})

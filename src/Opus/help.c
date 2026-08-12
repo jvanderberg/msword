@@ -934,6 +934,15 @@ CMB *pcmb;
 CMD CmdHelpTutorial(pcmb)
 CMB *pcmb;
 {
+#ifdef OPUS_X64
+	/* The Win16 CBT launcher is unavailable on the native macOS port.
+	   FRunCBT prepares for the external tutorial by disposing every open
+	   document before it searches for WINWORD.CBT; its failure path therefore
+	   leaves no document pane and the next idle caret blink dereferences a nil
+	   hwwdCur.  Reject the unsupported command before that destructive setup. */
+	ErrorEid(eidCantFindCbt, "");
+	return cmdError;
+#else
 	if (fElActive)
 		{
 		PostMessage(vhwndApp, WM_COMMAND, imiHelpTutorial, 0L);
@@ -945,6 +954,7 @@ CMB *pcmb;
 		return cmdOK;
 	else
 		return cmdError;
+#endif
 }
 
 
@@ -2118,4 +2128,3 @@ int	cch;
 	GlobalFree(hText);
 }
 #endif /* TEXTEVENT */
-

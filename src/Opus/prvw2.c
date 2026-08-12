@@ -525,7 +525,7 @@ int fFree;      /* true if free-floating header/footer */
 	caSect.doc = docNil;
 
 	/* effect the change */
-	bltb(&ya, &rgb[1], sizeof(int));
+	MovePwToPch(&ya, &rgb[1]);
 	ApplyGrpprlCa(rgb, 3, &ca);
 	DirtyDoc(vpvs.docPrvw);
 
@@ -639,13 +639,13 @@ struct RC *prcNew, *prcPage;
 	if (dxa != tmvalNinch)
 		{
 		rgb[0] = sprmPDxaAbs;
-		bltb(&dxa, &rgb[1], sizeof(int));
+		MovePwToPch(&dxa, &rgb[1]);
 		cch += 3;
 		}
 	if (dya != tmvalNinch)
 		{
 		rgb[cch] = sprmPDyaAbs;
-		bltb(&dya, &rgb[cch + 1], sizeof(int));
+		MovePwToPch(&dya, &rgb[cch + 1]);
 		cch += 3;
 		}
 	if (pcVert != vpapFetch.pcVert || pcHorz != vpapFetch.pcHorz || cch != 0)
@@ -1857,5 +1857,4 @@ FLeftLbs()
 {
 	return (vpref.fPrvwTwo && (vpvs.tShowAreas == tAreasLeft));
 }
-
 

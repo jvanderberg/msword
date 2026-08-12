@@ -164,11 +164,13 @@ int XpFromXw(void** hpldr, int idr, int xw) {
     return xw - WindowOffset(C_PtOrigin(hpldr, idr)).x;
 }
 
-OpusRect* PrcSet(OpusRect* rect, int x, int y, int dx, int dy) {
-    rect->left = x;
-    rect->top = y;
-    rect->right = x + dx;
-    rect->bottom = y + dy;
+OpusRect* PrcSet(OpusRect* rect, int left, int top, int right, int bottom) {
+    /* Match res.c/RESN2.ASM exactly: PrcSet stores rectangle edges.  Callers
+       that are constructing a DRC deliberately follow this with DrcToRc. */
+    rect->left = left;
+    rect->top = top;
+    rect->right = right;
+    rect->bottom = bottom;
     return rect;
 }
 

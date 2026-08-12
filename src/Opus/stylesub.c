@@ -1093,7 +1093,7 @@ int *peid;
 	while (stcBase != stcStdMin);
 
 	/* Set map to unknown state, expcept for stcStdMin whose length is 0 */
-	SetWords(mpstccstc, 0xffff, 128);
+	SetBytes(mpstccstc, 0xff, sizeof(mpstccstc));
 	mpstccstc[stcStdMin] = 0;
 
 	/* ...now check for any chain too long */
@@ -1909,6 +1909,5 @@ struct CA *pcaDest;
 			}
 		}
 }
-
 
 

@@ -450,8 +450,12 @@ static LRESULT CALLBACK FdDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_fd.done = 1;
             return 0;
         case FD_ID_LIST:
-            if (HIWORD(wp) == LBN_SELCHANGE)
+            if (HIWORD(wp) == LBN_SELCHANGE) {
                 fd_list_selection();
+            } else if (HIWORD(wp) == LBN_DBLCLK) {
+                fd_list_selection();
+                if (!g_fd.done) fd_accept();
+            }
             return 0;
         }
         return 0;
@@ -509,6 +513,7 @@ static HWND fd_child(const char *cls, const char *text, DWORD style, int x,
 
 static BOOL fd_run(OPENFILENAMEA *ofn, int saving) {
     HWND owner;
+    HWND previous_focus;
     int restore_owner = 0;
     RECT anchor;
     const char *title;
@@ -535,6 +540,9 @@ static BOOL fd_run(OPENFILENAMEA *ofn, int saving) {
     owner = ofn->hwndOwner;
     if (owner != NULL && !IsWindow(owner)) owner = NULL;
     if (owner == NULL) owner = GetActiveWindow();
+    previous_focus = GetFocus();
+    if (previous_focus != NULL && !IsWindow(previous_focus))
+        previous_focus = NULL;
 
     title = ofn->lpstrTitle != NULL ? ofn->lpstrTitle
                                     : (saving ? "Save As" : "Open");
@@ -625,6 +633,14 @@ static BOOL fd_run(OPENFILENAMEA *ofn, int saving) {
         EnableWindow(owner, TRUE);
         SetActiveWindow(owner);
     }
+    /* Destroying the dialog also destroys its focused edit child, leaving
+     * the backend with no focus.  Restore the exact pre-modal document pane
+     * so immediate typing/Shift+Arrow does not target the top-level owner. */
+    if (previous_focus != NULL && IsWindow(previous_focus)) {
+        SetFocus(previous_focus);
+    } else if (owner != NULL && IsWindow(owner)) {
+        SetFocus(owner);
+    }
     g_fd.dlg = g_fd.edit = g_fd.list = g_fd.path_static = NULL;
     return g_fd.accepted;
 }
@@ -657,6 +673,7 @@ BOOL CreateDirectoryA(LPCSTR path, void *security) {
  * output in the same flavor the caller used; every file API round-trips
  * both forms through stub_path. */
 UINT GetTempFileNameA(LPCSTR dir, LPCSTR prefix, UINT unique, LPSTR out) {
+    static UINT next_unique;
     char posix_dir[1024], posix_file[1200];
     const char *base = dir != NULL ? dir : "/tmp";
     const char *pre = prefix != NULL ? prefix : "tmp";
@@ -673,7 +690,10 @@ UINT GetTempFileNameA(LPCSTR dir, LPCSTR prefix, UINT unique, LPSTR out) {
                  need_sep ? (dos ? "\\" : "/") : "", pre, unique & 0xFFFF);
         return unique;
     }
-    for (attempt = (UINT)(getpid() & 0xFFFF) | 1; attempt != 0;
+    if (next_unique == 0) {
+        next_unique = (UINT)(getpid() & 0xFFFF) | 1;
+    }
+    for (attempt = next_unique; attempt != 0;
          attempt = (attempt + 1) & 0xFFFF) {
         int fd;
         snprintf(posix_file, sizeof(posix_file), "%s/%.3s%04X.TMP",
@@ -681,6 +701,11 @@ UINT GetTempFileNameA(LPCSTR dir, LPCSTR prefix, UINT unique, LPSTR out) {
         fd = open(posix_file, O_CREAT | O_EXCL | O_RDWR, 0644);
         if (fd >= 0) {
             close(fd);
+            /* The caller is allowed to remove this file and immediately ask
+             * for another name.  Advance the seed before returning so that
+             * such a retry cannot regenerate the same candidate forever. */
+            next_unique = (attempt + 1) & 0xFFFF;
+            if (next_unique == 0) next_unique = 1;
             snprintf(out, MAX_PATH, "%s%s%.3s%04X.TMP", base,
                      need_sep ? (dos ? "\\" : "/") : "", pre, attempt);
             return attempt;

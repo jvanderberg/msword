@@ -324,8 +324,9 @@ CaseByte:
 					*/
 					{
 					char *pch = (*((**hribl).hstGrid) + cb + 1);  /* where val will go */
-					*(int *)pch = val;
-					**((**hribl).hstGrid) += sizeof(int);
+					pch[0] = (char)(val & 0xff);
+					pch[1] = (char)((val >> 8) & 0xff);
+					**((**hribl).hstGrid) += 2;
 					}
 
 				break;
@@ -1599,5 +1600,4 @@ CHAR * szNumber;
 		}
 	return fNeg ? -w : w;
 }
-
 

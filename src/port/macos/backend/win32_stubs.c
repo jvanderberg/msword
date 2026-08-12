@@ -351,7 +351,18 @@ WEAK LONG _llseek(HFILE file, LONG offset, int origin) {
 }
 
 WEAK HFILE OpenFile(LPCSTR name, OFSTRUCT *ofs, UINT style) {
-    const char *path = stub_path(name);
+    char reopen_name[sizeof(((OFSTRUCT *)0)->szPathName)] = {0};
+    LPCSTR effective_name = name;
+    /* Win16 callers pass an empty name with OF_REOPEN and expect OpenFile to
+       use the path already stored in OFSTRUCT.  Preserve it before refreshing
+       the output structure; clearing OFSTRUCT first made an online file look
+       absent, so Save deleted its own source before a complete rewrite. */
+    if ((style & OF_REOPEN) && (name == NULL || name[0] == '\0') &&
+        ofs != NULL) {
+        strncpy(reopen_name, ofs->szPathName, sizeof(reopen_name) - 1);
+        effective_name = reopen_name;
+    }
+    const char *path = stub_path(effective_name);
     fprintf(stderr, "[trace] OpenFile('%s' -> '%s', style=0x%x)\n",
             name ? name : "(null)", path ? path : "(null)", style);
     if (ofs != NULL) {
@@ -566,35 +577,40 @@ WEAK BOOL SetCurrentDirectoryA(LPCSTR path) {
 }
 
 WEAK DWORD GetTempPathA(DWORD size, LPSTR out) {
-    const char *tmp = getenv("TMPDIR");
-    if (tmp == NULL || tmp[0] == '\0') tmp = "/tmp/";
-    size_t len = strlen(tmp);
-    int need_slash = tmp[len - 1] != '/';
-    DWORD needed = (DWORD)(len + (need_slash ? 1 : 0));
+    static const char tmp[] = "C:\\W95TEMP\\";
+    const DWORD needed = (DWORD)(sizeof(tmp) - 1);
+    /* Keep host paths out of Win16's 120-byte OFSTRUCT and filename buffers.
+       The filesystem boundary maps this short DOS path below the executable. */
+    (void)CreateDirectoryA("C:\\W95TEMP", NULL);
     if (out == NULL || size <= needed) return needed + 1;
-    memcpy(out, tmp, len);
-    if (need_slash) out[len] = '/';
-    out[needed] = '\0';
+    memcpy(out, tmp, sizeof(tmp));
     return needed;
 }
 
 WEAK UINT GetTempFileNameA(LPCSTR dir, LPCSTR prefix, UINT unique,
                            LPSTR out) {
-    const char *base = dir != NULL ? stub_path(dir) : "/tmp";
+    static UINT next_unique;
+    const char *base = dir != NULL ? dir : "C:\\W95TEMP";
     const char *pre = prefix != NULL ? prefix : "tmp";
+    const char separator = strchr(base, '\\') != NULL ? '\\' : '/';
     if (unique != 0) {
         snprintf(out, MAX_PATH, "%s%s%.3s%04X.TMP", base,
-                 base[strlen(base) - 1] == '/' ? "" : "/", pre,
+                 base[strlen(base) - 1] == separator ? "" :
+                     (separator == '\\' ? "\\" : "/"), pre,
                  unique & 0xFFFF);
         return unique;
     }
-    for (UINT attempt = (UINT)(getpid() & 0xFFFF) | 1; attempt != 0;
+    if (next_unique == 0) next_unique = (UINT)(getpid() & 0xFFFF) | 1;
+    for (UINT attempt = next_unique; attempt != 0;
          attempt = (attempt + 1) & 0xFFFF) {
         snprintf(out, MAX_PATH, "%s%s%.3s%04X.TMP", base,
-                 base[strlen(base) - 1] == '/' ? "" : "/", pre, attempt);
-        int fd = open(out, O_CREAT | O_EXCL | O_RDWR, 0644);
+                 base[strlen(base) - 1] == separator ? "" :
+                     (separator == '\\' ? "\\" : "/"), pre, attempt);
+        int fd = open(stub_path(out), O_CREAT | O_EXCL | O_RDWR, 0644);
         if (fd >= 0) {
             close(fd);
+            next_unique = (attempt + 1) & 0xFFFF;
+            if (next_unique == 0) next_unique = 1;
             return attempt;
         }
         if (errno != EEXIST) break;

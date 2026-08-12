@@ -176,7 +176,7 @@ struct RIBL **hribl;
 			lineStart !=  vsepFetch.lnnMin)
 		{
 		rgb[cb] = sprmSLnnMin;
-		bltbyte(&lineStart, &rgb[cb + 1], sizeof(int));
+		MovePwToPch(&lineStart, &rgb[cb + 1]);
 		cb += 3;
 		}
 
@@ -184,7 +184,7 @@ struct RIBL **hribl;
 		{
 		Assert (cb >= 2);
 		rgb[cb] = sprmSPgnStart;
-		bltbyte(&pgnStart, &rgb[cb + 1], sizeof(int));
+		MovePwToPch(&pgnStart, &rgb[cb + 1]);
 		cb += 3;
 		}
 
@@ -1487,7 +1487,7 @@ struct RIBL **hribl;
 	CP cpFirst = (**hribl).cpRdsFirst;
 	CHAR *pst, grpprl[2];
 	int cColumns, itc, dxaCenter;
-	int *rgdxa;
+	char *rgdxa;
 	struct TBD *ptbd;
 	struct CA caT, caDummy;
 	struct TAP tapNew;
@@ -1530,8 +1530,10 @@ struct RIBL **hribl;
 	rgdxa = pst + 2;
 	for (itc = 1; itc <= cColumns; itc++)
 		{
+		unsigned dxaWire = (unsigned char)rgdxa[(itc - 1) * 2] |
+				((unsigned)(unsigned char)rgdxa[(itc - 1) * 2 + 1] << 8);
 		tapNew.rgdxaCenter[itc] =
-				(dxaCenter += rgdxa[itc-1] + 2 * dxaDefaultGapHalf);
+				(dxaCenter += (int)dxaWire + 2 * dxaDefaultGapHalf);
 		/* table too wide, leave as tabified text */
 		if (dxaCenter >= xaRightMaxSci ||
 				dxaCenter < tapNew.rgdxaCenter[itc-1] /* int overflow */)

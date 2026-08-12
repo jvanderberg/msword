@@ -9,6 +9,10 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "resource.h"
 #include "debug.h"
 
+#ifdef OPUS_X64
+typedef char RsbNativeRcCountMatchesSize[
+	(cwRC * sizeof(int) == sizeof(struct RC)) ? 1 : -1];
+#endif
 
 
 extern struct SCI	vsci;
@@ -486,7 +490,10 @@ int spsNew;
 	izpp = (grpzppNew.zppThumb.zpMin > grpzpp.zppThumb.zpMin ?
 			izppAboveThumb : izppBelowThumb);
 	RSBZppToRc( hwnd, &grpzppNew.rgzpp [izpp], &rcT );
-	if (!FSectRc( &rcUpdate, &rcT, &rcT ) || FNeRgw( &rcUpdate, &rcT, sizeof(struct RC)/sizeof(WORD)))
+	/* FNeRgw's count is native int elements in the flat port.  RC still has
+	   four coordinates; dividing its widened byte size by Win16 WORD doubled
+	   the compare and read beyond both stack rectangles during PageDown. */
+	if (!FSectRc( &rcUpdate, &rcT, &rcT ) || FNeRgw( &rcUpdate, &rcT, cwRC))
 		/* CASE 1 */
 		RSBPaintCore( hwnd, hdc, spsNew, &rcUpdate );
 	else
@@ -927,5 +934,3 @@ int fVert, fTopLeft;
 
 	return &vrsbi.rgbms [((!fVert) << 1) + (!fTopLeft)];
 }
-
-

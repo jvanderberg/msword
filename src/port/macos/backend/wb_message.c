@@ -4,6 +4,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "wb_internal.h"
@@ -247,7 +248,7 @@ static int WBAnyWindowDirty(void) {
     WBWindow *w;
     for (w = g_wb.windows; w != NULL; w = w->next) {
         if (w->dirty && !w->destroyed && w->wndproc != NULL &&
-            WBWindowVisible(w)) {
+            WBWindowVisible(w) && !WBWindowFullyOccluded(w)) {
             return 1;
         }
     }
@@ -259,6 +260,18 @@ static int WBAnyWindowDirty(void) {
  * cap so periodic timers can never deadlock the driver protocol. */
 #define WB_WAIT_IDLE_SETTLE_MS 60
 #define WB_WAIT_IDLE_CAP_MS 2000
+
+static int WBStallTraceEnabled(void) {
+    const char *value = getenv("WB_STALL_TRACE");
+    return value != NULL && value[0] != '\0' && value[0] != '0';
+}
+#define WB_PRESENT_INTERVAL_MS 16
+
+static Uint32 g_last_present_tick;
+static int g_last_caret_phase = -1;
+static int g_stall_last_queue = -1;
+static int g_stall_last_dirty = -1;
+static int g_stall_last_engine = -1;
 
 static void WBCheckTimers(void) {
     Uint32 now = SDL_GetTicks();
@@ -301,7 +314,9 @@ void WBPresent(void) {
                             Uint32 *p =
                                 (Uint32 *)((Uint8 *)ws->pixels +
                                            (size_t)y * ws->pitch) + x;
-                            *p = ~*p;
+                            Uint32 old = *p;
+                            *p = (~old & ~ws->format->Amask) |
+                                 (old & ws->format->Amask);
                         }
                     }
                 }
@@ -323,6 +338,12 @@ void WBPumpOnce(int block) {
     WBEnsureInit();
 
     while (WordDriverPoll(&cmd)) {
+        if (WBStallTraceEnabled()) {
+            fprintf(stderr, "[stall] driver cmd=%d queue=%d dirty=%d "
+                            "menu=%d tick=%u\n",
+                    (int)cmd.cmd, !WBQueueEmpty(), WBAnyWindowDirty(),
+                    WBMenuTrackActive(), (unsigned)SDL_GetTicks());
+        }
         WBHandleDriverEvent(&cmd);
         worked = 1;
     }
@@ -332,21 +353,45 @@ void WBPumpOnce(int block) {
     }
     WBCheckTimers();
 
-    /* wait_idle: reply only when the posted queue is empty AND no visible
-     * window is dirty AND that state has held for a short settle window.
+    /* wait_idle: reply only when the posted queue is empty, no visible
+     * window is dirty, Word has made its current selection visible again,
+     * AND that state has held for a short settle window.
      * Rationale: Word repaints the ribbon/status line from FIdle, which the
      * engine only reaches AFTER PeekMessage returns empty — replying the
      * instant the queue drains races the idle-time repaint (the harness
      * would screenshot before UpdateRibbon runs).  The settle window gives
      * FIdle time to run, invalidate, and have the resulting WM_PAINT
-     * delivered + validated.  Caret blink is composited in WBPresent only
-     * (never marks windows dirty), so it cannot starve this.  A hard cap
-     * guards against any other periodic re-dirtier (e.g. WM_TIMER). */
+     * delivered + validated. selCur.fHidden is the semantic gate for
+     * multi-stage commands: Open keeps it set until the new document is
+     * installed and FIdle calls TurnOnSelCur, avoiding an Open-specific
+     * sleep duration. Caret blink is composited in WBPresent only (never
+     * marks windows dirty), so it cannot starve this. A hard cap guards
+     * against any other periodic re-dirtier (e.g. WM_TIMER). */
     if (g_wb.wait_idle_pending) {
         Uint32 now = SDL_GetTicks();
-        if (WBQueueEmpty() && !WBAnyWindowDirty()) {
+        int queue = !WBQueueEmpty();
+        int dirty = WBAnyWindowDirty();
+        int engine = WBDriverEngineSettled();
+        if (WBStallTraceEnabled() &&
+            (queue != g_stall_last_queue || dirty != g_stall_last_dirty ||
+             engine != g_stall_last_engine)) {
+            fprintf(stderr,
+                    "[stall] wait_idle state age=%u queue=%d dirty=%d "
+                    "engine=%d\n",
+                    (unsigned)(now - g_wb.wait_idle_since), queue, dirty,
+                    engine);
+            g_stall_last_queue = queue;
+            g_stall_last_dirty = dirty;
+            g_stall_last_engine = engine;
+        }
+        if (!queue && !dirty && engine) {
             if (g_wb.wait_idle_clean_since == 0) {
                 g_wb.wait_idle_clean_since = now ? now : 1;
+                if (WBStallTraceEnabled()) {
+                    fprintf(stderr,
+                            "[stall] wait_idle clean-start age=%u\n",
+                            (unsigned)(now - g_wb.wait_idle_since));
+                }
             }
             if ((Sint32)(now - g_wb.wait_idle_clean_since) >=
                     WB_WAIT_IDLE_SETTLE_MS ||
@@ -354,18 +399,54 @@ void WBPumpOnce(int block) {
                     WB_WAIT_IDLE_CAP_MS) {
                 g_wb.wait_idle_pending = 0;
                 g_wb.wait_idle_clean_since = 0;
+                g_stall_last_queue = -1;
+                g_stall_last_dirty = -1;
+                g_stall_last_engine = -1;
+                if (WBStallTraceEnabled()) {
+                    fprintf(stderr, "[stall] wait_idle reply clean age=%u\n",
+                            (unsigned)(now - g_wb.wait_idle_since));
+                }
                 WordDriverReplyOk();
             }
         } else {
             g_wb.wait_idle_clean_since = 0;
             if ((Sint32)(now - g_wb.wait_idle_since) >= WB_WAIT_IDLE_CAP_MS) {
                 g_wb.wait_idle_pending = 0;
+                g_stall_last_queue = -1;
+                g_stall_last_dirty = -1;
+                g_stall_last_engine = -1;
+                if (WBStallTraceEnabled()) {
+                    fprintf(stderr,
+                            "[stall] wait_idle reply cap age=%u queue=%d "
+                            "dirty=%d menu=%d engine=%d\n",
+                            (unsigned)(now - g_wb.wait_idle_since),
+                            !WBQueueEmpty(), WBAnyWindowDirty(),
+                            WBMenuTrackActive(), WBDriverEngineSettled());
+                }
                 WordDriverReplyOk();
             }
         }
     }
-    if (g_wb.present_dirty || (g_wb.caret.exists && g_wb.caret.shown)) {
-        WBPresent();
+    {
+        Uint32 now = SDL_GetTicks();
+        int caret_phase = g_wb.caret.exists && g_wb.caret.shown
+                              ? (int)((now / 530) & 1)
+                              : -1;
+        int caret_changed = caret_phase != g_last_caret_phase;
+        /* GDI primitives mark the framebuffer dirty very frequently while
+         Word formats a line.  Upload at display cadence instead of copying
+         the full surface after each primitive/message-pump turn.  A blocked
+         pump wakes every 5 ms, so deferred pixels are still presented
+         promptly.  Caret-only frames are emitted only when blink phase
+         changes, not continuously. */
+        if ((g_wb.present_dirty &&
+             (Sint32)(now - g_last_present_tick) >=
+                 WB_PRESENT_INTERVAL_MS) ||
+            caret_changed) {
+            WBPresent();
+            g_last_present_tick = now;
+            g_last_caret_phase = caret_phase;
+        }
     }
     if (block && !worked && WBQueueEmpty()) {
         SDL_Delay(5);
@@ -375,7 +456,12 @@ void WBPumpOnce(int block) {
 BOOL PeekMessageA(MSG *msg, HWND hwnd, UINT first, UINT last, UINT remove) {
     int idx;
     WBEnsureInit();
-    WBPumpOnce(0);
+    /* Word's active main loop performs background FIdle work and then polls
+     * PeekMessage again immediately. A strictly nonblocking empty poll made
+     * the native port consume an entire core forever and eventually harmed
+     * input latency. The pump only waits when neither SDL/driver work nor a
+     * queued message exists, capping wake latency at 5 ms. */
+    WBPumpOnce(1);
     if (g_wb.quit_posted) {
         if (msg != NULL) {
             memset(msg, 0, sizeof(*msg));
@@ -430,7 +516,7 @@ BOOL PeekMessageA(MSG *msg, HWND hwnd, UINT first, UINT last, UINT remove) {
         for (w = g_wb.windows; w != NULL; w = w->next) {
             HWND h;
             if (!w->dirty || w->destroyed || w->wndproc == NULL ||
-                !WBWindowVisible(w)) {
+                !WBWindowVisible(w) || WBWindowFullyOccluded(w)) {
                 continue;
             }
             h = (HWND)WBHandleEncode(w);
@@ -466,6 +552,20 @@ BOOL GetMessageA(MSG *msg, HWND hwnd, UINT first, UINT last) {
 
 BOOL GetMessage(MSG *msg, HWND hwnd, UINT first, UINT last) {
     return GetMessageA(msg, hwnd, first, last);
+}
+
+/* Yield until USER has something observable: a posted/quit/timer message or
+ * a synthesized WM_PAINT for a dirty window. PeekMessage performs the SDL,
+ * driver, and timer pump; PM_NOREMOVE preserves the message for Word's outer
+ * loop. This replaces the old zero stub that could busy-spin while inactive. */
+BOOL WaitMessage(void) {
+    MSG pending;
+    for (;;) {
+        if (PeekMessageA(&pending, NULL, 0, 0, PM_NOREMOVE)) {
+            return TRUE;
+        }
+        WBPumpOnce(1);
+    }
 }
 
 /* Minimal dialog-manager keyboard semantics for the SDM modal loop:

@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "wb_internal.h"
+#include "wb_word95_toolbar.h"
 
 #define WBH(p) ((HWND)WBHandleEncode((void *)(p)))
 
@@ -35,8 +36,31 @@ HBRUSH CreateSolidBrush(COLORREF color) {
 }
 
 HBRUSH CreatePatternBrush(HBITMAP bitmap) {
+    WBGdiObj *source = WBObjFromHandle((HGDIOBJ)bitmap);
     WBGdiObj *o = WBNewObj(WB_OBJ_BRUSH);
-    o->pattern = WBObjFromHandle((HGDIOBJ)bitmap);
+    WBGdiObj *pattern;
+    if (source == NULL || source->type != WB_OBJ_BITMAP ||
+        source->surface == NULL) {
+        o->magic = 0;
+        WBLowFree(o);
+        return NULL;
+    }
+    /* CreatePatternBrush takes a snapshot of the bitmap. Win16/Win32 callers
+     * may delete the HBITMAP immediately after creating the brush (Word does
+     * this for its lit-button dither), so retaining the source object would
+     * leave the brush with a dangling pointer. */
+    pattern = WBNewObj(WB_OBJ_BITMAP);
+    pattern->surface = SDL_ConvertSurface(source->surface,
+                                          source->surface->format, 0);
+    if (pattern->surface == NULL) {
+        pattern->magic = 0;
+        WBLowFree(pattern);
+        o->magic = 0;
+        WBLowFree(o);
+        return NULL;
+    }
+    SDL_SetSurfaceBlendMode(pattern->surface, SDL_BLENDMODE_NONE);
+    o->pattern = pattern;
     o->color = RGB(0, 0, 0);
     return (HBRUSH)WBHandleEncode((void *)(o));
 }
@@ -66,6 +90,7 @@ HBITMAP CreateCompatibleBitmap(HDC hdc, int width, int height) {
 }
 
 static void WBSetPx(SDL_Surface *s, int x, int y, Uint32 c);
+static void WBPlot(WBDC *dc, int x, int y, Uint32 color);
 
 /* Win16 CreateBitmap(w, h, planes, bpp, bits). For monochrome bitmaps we
  * honor the bit data (Word builds its dithered "lit button" pattern brush
@@ -107,6 +132,188 @@ static void WBSetPx(SDL_Surface *s, int x, int y, Uint32 c) {
     if (x >= 0 && x < s->w && y >= 0 && y < s->h) {
         *((Uint32 *)((Uint8 *)s->pixels + y * s->pitch) + x) = c;
     }
+}
+
+static HICON WBCreateBuiltinIcon(int width, int height, int shared) {
+    WBGdiObj *icon;
+    SDL_Surface *surface;
+    Uint32 transparent, white, black, gray;
+    int left, top, right, bottom, fold, x, y;
+    WBEnsureInit();
+    if (width <= 0) width = GetSystemMetrics(SM_CXICON);
+    if (height <= 0) height = GetSystemMetrics(SM_CYICON);
+    icon = WBNewObj(WB_OBJ_ICON);
+    icon->stock = shared;
+    icon->surface = WBNewSurface(width, height);
+    surface = icon->surface;
+    if (surface == NULL) {
+        icon->magic = 0;
+        WBLowFree(icon);
+        return NULL;
+    }
+    transparent = SDL_MapRGBA(surface->format, 0, 0, 0, 0);
+    white = SDL_MapRGBA(surface->format, 255, 255, 255, 255);
+    black = SDL_MapRGBA(surface->format, 0, 0, 0, 255);
+    gray = SDL_MapRGBA(surface->format, 128, 128, 128, 255);
+    SDL_FillRect(surface, NULL, transparent);
+    left = width / 5;
+    top = height / 8;
+    right = width - width / 5 - 1;
+    bottom = height - height / 8 - 1;
+    fold = (width < height ? width : height) / 4;
+    if (fold < 2) fold = 2;
+    /* Recognizable classic document: white page, black outline, folded
+     * upper-right corner, and two gray text rules. */
+    for (y = top; y <= bottom; ++y) {
+        for (x = left; x <= right; ++x) {
+            if (y < top + fold && x > right - fold &&
+                x - (right - fold) > y - top) {
+                continue;
+            }
+            WBSetPx(surface, x, y, white);
+        }
+    }
+    for (x = left; x <= right - fold; ++x) WBSetPx(surface, x, top, black);
+    for (y = top; y <= bottom; ++y) WBSetPx(surface, left, y, black);
+    for (x = left; x <= right; ++x) WBSetPx(surface, x, bottom, black);
+    for (y = top + fold; y <= bottom; ++y) WBSetPx(surface, right, y, black);
+    for (x = 0; x <= fold; ++x) {
+        WBSetPx(surface, right - fold + x, top + x, black);
+    }
+    for (x = left + 3; x <= right - 3; ++x) {
+        WBSetPx(surface, x, top + height / 2, gray);
+        WBSetPx(surface, x, top + height / 2 + 3, gray);
+    }
+    return (HICON)WBHandleEncode(icon);
+}
+
+static HICON WBLoadIconImage(int cx, int cy, UINT flags) {
+    static HICON shared_icon;
+    if (flags & LR_SHARED) {
+        if (shared_icon == NULL) {
+            shared_icon = WBCreateBuiltinIcon(cx, cy, 1);
+        }
+        return shared_icon;
+    }
+    return WBCreateBuiltinIcon(cx, cy, 0);
+}
+
+static DWORD WBReadU32(const unsigned char *bytes) {
+    return (DWORD)bytes[0] | ((DWORD)bytes[1] << 8) |
+           ((DWORD)bytes[2] << 16) | ((DWORD)bytes[3] << 24);
+}
+
+static HBITMAP WBLoadEmbeddedBitmap(unsigned id, int cx, int cy) {
+    const unsigned char *file;
+    size_t size;
+    DWORD file_size, bits_offset, header_size, width, height, bits_size;
+    WORD planes, bpp;
+    if (id != 201 || (cx != 0 && cx != 340) || (cy != 0 && cy != 20)) {
+        return NULL;
+    }
+    file = wb_word95_toolbar_bmp;
+    size = (size_t)wb_word95_toolbar_bmp_size;
+    if (size < 54 || file[0] != 'B' || file[1] != 'M') return NULL;
+    file_size = WBReadU32(file + 2);
+    bits_offset = WBReadU32(file + 10);
+    header_size = WBReadU32(file + 14);
+    width = WBReadU32(file + 18);
+    height = WBReadU32(file + 22);
+    planes = (WORD)(file[26] | ((WORD)file[27] << 8));
+    bpp = (WORD)(file[28] | ((WORD)file[29] << 8));
+    if (file_size != size || header_size != sizeof(BITMAPINFOHEADER) ||
+        width != 340 || height != 20 || planes != 1 || bpp != 24 ||
+        WBReadU32(file + 30) != BI_RGB || bits_offset < 54 ||
+        bits_offset > size) {
+        return NULL;
+    }
+    bits_size = (((width * bpp + 31) / 32) * 4) * height;
+    if (bits_size > size - bits_offset) return NULL;
+    return CreateDIBitmap(NULL, file + 14, CBM_INIT, file + bits_offset,
+                          file + 14, DIB_RGB_COLORS);
+}
+
+HICON LoadIconA(HINSTANCE instance, LPCSTR name) {
+    (void)instance;
+    (void)name;
+    return WBLoadIconImage(0, 0, LR_SHARED);
+}
+
+HICON LoadIcon(HINSTANCE instance, LPCSTR name) {
+    return LoadIconA(instance, name);
+}
+
+HANDLE LoadImageA(HINSTANCE instance, LPCSTR name, UINT type, int cx, int cy,
+                  UINT flags) {
+    unsigned id = 0;
+    (void)instance;
+    if (type == IMAGE_ICON) {
+        return (HANDLE)WBLoadIconImage(cx, cy, flags);
+    }
+    if (((uintptr_t)name >> 16) == 0) id = (unsigned)(uintptr_t)name;
+    if (type == IMAGE_BITMAP) {
+        return (HANDLE)WBLoadEmbeddedBitmap(id, cx, cy);
+    }
+    return NULL;
+}
+
+HANDLE LoadImage(HINSTANCE instance, LPCSTR name, UINT type, int cx, int cy,
+                 UINT flags) {
+    return LoadImageA(instance, name, type, cx, cy, flags);
+}
+
+HANDLE LoadImageW(HINSTANCE instance, LPCWSTR name, UINT type, int cx, int cy,
+                  UINT flags) {
+    if (((uintptr_t)name >> 16) == 0) {
+        return LoadImageA(instance, (LPCSTR)(uintptr_t)name,
+                          type, cx, cy, flags);
+    }
+    return NULL;
+}
+
+BOOL DestroyIcon(HICON handle) {
+    WBGdiObj *icon = WBObjFromHandle((HGDIOBJ)handle);
+    if (icon == NULL || icon->type != WB_OBJ_ICON) {
+        return FALSE;
+    }
+    return DeleteObject((HGDIOBJ)handle);
+}
+
+BOOL DrawIconEx(HDC hdc, int x, int y, HICON handle, int cx, int cy,
+                UINT step, HBRUSH flicker_free, UINT flags) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    WBGdiObj *icon = WBObjFromHandle((HGDIOBJ)handle);
+    SDL_Surface *source;
+    int dx, dy;
+    (void)step;
+    (void)flicker_free;
+    if (dc == NULL || icon == NULL || icon->type != WB_OBJ_ICON ||
+        icon->surface == NULL || (flags & (DI_IMAGE | DI_MASK)) == 0) {
+        return FALSE;
+    }
+    source = icon->surface;
+    if (cx <= 0) cx = source->w;
+    if (cy <= 0) cy = source->h;
+    for (dy = 0; dy < cy; ++dy) {
+        int sy = dy * source->h / cy;
+        for (dx = 0; dx < cx; ++dx) {
+            int sx = dx * source->w / cx;
+            Uint32 pixel = *((Uint32 *)((Uint8 *)source->pixels +
+                                        (size_t)sy * source->pitch) + sx);
+            Uint8 red, green, blue, alpha;
+            SDL_GetRGBA(pixel, source->format, &red, &green, &blue, &alpha);
+            if (alpha == 0) {
+                continue;
+            }
+            if ((flags & DI_IMAGE) == 0) {
+                red = green = blue = 0; /* mask-only request */
+            }
+            WBPlot(dc, x + dx + dc->s.org_x, y + dy + dc->s.org_y,
+                   SDL_MapRGB(dc->target->format, red, green, blue));
+        }
+    }
+    g_wb.present_dirty = 1;
+    return TRUE;
 }
 
 HBITMAP LoadBitmapA(HINSTANCE instance, LPCSTR name) {
@@ -260,6 +467,14 @@ BOOL DeleteObject(HGDIOBJ object) {
     if (o->stock) {
         return TRUE;
     }
+    if (o->type == WB_OBJ_BRUSH && o->pattern != NULL) {
+        if (o->pattern->surface != NULL) {
+            SDL_FreeSurface(o->pattern->surface);
+        }
+        o->pattern->magic = 0;
+        WBLowFree(o->pattern);
+        o->pattern = NULL;
+    }
     if (o->surface != NULL) {
         SDL_FreeSurface(o->surface);
     }
@@ -335,6 +550,8 @@ HGDIOBJ SelectObject(HDC hdc, HGDIOBJ object) {
         dc->s.clip.w = o->surface->w;
         dc->s.clip.h = o->surface->h;
         break;
+    case WB_OBJ_ICON:
+        return NULL; /* icons are drawn with DrawIconEx, never selected */
     }
     return (HGDIOBJ)WBHandleEncode((void *)(prev));
 }
@@ -648,26 +865,36 @@ static void WBFillOp(WBDC *dc, int x0, int y0, int w, int h, Uint32 color,
         Uint32 *row = WBPixelPtr(s, 0, y);
         for (x = x0; x < x1; ++x) {
             Uint32 src = color;
+            Uint32 old, out;
             if (pattern != NULL && pattern->surface != NULL) {
                 SDL_Surface *ps = pattern->surface;
                 src = *WBPixelPtr(ps, x % ps->w, y % ps->h);
             }
+            old = row[x];
+            out = old;
             switch (op) {
             case 0:
                 row[x] = src;
                 break;
             case 1:
-                row[x] = ~row[x] | 0; /* alpha inverted too; harmless */
+                out = ~old;
                 break;
             case 2:
-                row[x] ^= src;
+                out = old ^ src;
                 break;
             case 3:
-                row[x] &= src;
+                out = old & src;
                 break;
             case 4:
-                row[x] |= src;
+                out = old | src;
                 break;
+            }
+            /* Win32 ROPs operate on display color, not an alpha channel.
+             * Flipping alpha made DSTINVERT visible in framebuffer captures
+             * but transparent during SDL's headed surface blit. */
+            if (op != 0) {
+                row[x] = (out & ~s->format->Amask) |
+                         (old & s->format->Amask);
             }
         }
     }
@@ -711,6 +938,57 @@ int FrameRect(HDC hdc, const RECT *rect, HBRUSH brush) {
     WBFillOp(dc, x + w - 1, y, 1, h, c, 0, NULL);
     g_wb.present_dirty = 1;
     return 1;
+}
+
+static void WBDrawEdgeLayer(WBDC *dc, const RECT *rect, UINT flags,
+                            int inset, COLORREF top_left,
+                            COLORREF bottom_right) {
+    int left = (int)rect->left + inset + dc->s.org_x;
+    int top = (int)rect->top + inset + dc->s.org_y;
+    int right = (int)rect->right - inset + dc->s.org_x;
+    int bottom = (int)rect->bottom - inset + dc->s.org_y;
+    Uint32 tl = WBMapColor(dc->target, top_left);
+    Uint32 br = WBMapColor(dc->target, bottom_right);
+    if (right <= left || bottom <= top) {
+        return;
+    }
+    if (flags & BF_TOP)
+        WBFillOp(dc, left, top, right - left, 1, tl, 0, NULL);
+    if (flags & BF_LEFT)
+        WBFillOp(dc, left, top, 1, bottom - top, tl, 0, NULL);
+    if (flags & BF_BOTTOM)
+        WBFillOp(dc, left, bottom - 1, right - left, 1, br, 0, NULL);
+    if (flags & BF_RIGHT)
+        WBFillOp(dc, right - 1, top, 1, bottom - top, br, 0, NULL);
+}
+
+/* Classic USER 3-D borders used by Word's ruler and Win95 chrome.  DrawEdge
+ * is deliberately independent of the DC's selected pen/brush. */
+BOOL DrawEdge(HDC hdc, RECT *rect, UINT edge, UINT flags) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    int inset = 0;
+    if (dc == NULL || rect == NULL || rect->right <= rect->left ||
+        rect->bottom <= rect->top) {
+        return FALSE;
+    }
+    if (edge & (BDR_RAISEDOUTER | BDR_SUNKENOUTER)) {
+        int raised = (edge & BDR_RAISEDOUTER) != 0;
+        WBDrawEdgeLayer(dc, rect, flags, inset++,
+                        GetSysColor(raised ? COLOR_BTNHIGHLIGHT
+                                           : COLOR_WINDOWFRAME),
+                        GetSysColor(raised ? COLOR_WINDOWFRAME
+                                           : COLOR_BTNHIGHLIGHT));
+    }
+    if (edge & (BDR_RAISEDINNER | BDR_SUNKENINNER)) {
+        int raised = (edge & BDR_RAISEDINNER) != 0;
+        WBDrawEdgeLayer(dc, rect, flags, inset,
+                        GetSysColor(raised ? COLOR_BTNHIGHLIGHT
+                                           : COLOR_BTNSHADOW),
+                        GetSysColor(raised ? COLOR_BTNSHADOW
+                                           : COLOR_BTNHIGHLIGHT));
+    }
+    g_wb.present_dirty = 1;
+    return TRUE;
 }
 
 BOOL InvertRect(HDC hdc, const RECT *rect) {
@@ -988,6 +1266,7 @@ static void WBBlitRop(WBDC *dst, int dx, int dy, int w, int h, WBDC *src,
                       int sx, int sy, int sw, int sh, DWORD rop) {
     SDL_Surface *d = dst->target;
     SDL_Surface *s = src != NULL ? src->target : NULL;
+    const WBGdiObj *brush = dst->s.brush;
     int x, y;
     if (s == NULL) {
         return;
@@ -1005,13 +1284,24 @@ static void WBBlitRop(WBDC *dst, int dx, int dy, int w, int h, WBDC *src,
         for (x = 0; x < w; ++x) {
             int tx = dx + x;
             int sxx = sx + (sw == w ? x : (int)((long long)x * sw / (w > 0 ? w : 1)));
-            Uint32 sp, *dp;
+            Uint32 sp, pp, old_dp, out, *dp;
             if (tx < 0 || tx >= d->w || sxx < 0 || sxx >= s->w ||
                 !WBClipContains(&dst->s.clip, tx, ty)) {
                 continue;
             }
             sp = *WBPixelPtr(s, sxx, syy);
             dp = WBPixelPtr(d, tx, ty);
+            old_dp = *dp;
+            pp = brush != NULL ? WBMapColor(d, brush->color) : 0;
+            if (brush != NULL && brush->pattern != NULL &&
+                brush->pattern->surface != NULL) {
+                SDL_Surface *ps = brush->pattern->surface;
+                int px = tx % ps->w;
+                int py = ty % ps->h;
+                if (px < 0) px += ps->w;
+                if (py < 0) py += ps->h;
+                pp = *WBPixelPtr(ps, px, py);
+            }
             switch (rop) {
             case SRCCOPY:
                 *dp = sp;
@@ -1033,6 +1323,16 @@ static void WBBlitRop(WBDC *dst, int dx, int dy, int w, int h, WBDC *src,
                 break;
             case MERGEPAINT:
                 *dp |= ~sp;
+                break;
+            case 0x00960169: /* ROP_DPSxx: D xor P xor S */
+                out = old_dp ^ pp ^ sp;
+                *dp = (out & ~d->format->Amask) |
+                      (old_dp & d->format->Amask);
+                break;
+            case 0x00690145: /* ROP_PDSxxn: not (P xor D xor S) */
+                out = ~(pp ^ old_dp ^ sp);
+                *dp = (out & ~d->format->Amask) |
+                      (old_dp & d->format->Amask);
                 break;
             default:
                 *dp = sp;

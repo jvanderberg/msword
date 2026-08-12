@@ -35,6 +35,10 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "sdmtmpl.h"
 #include "sdmparse.h"
 
+#ifdef OPUS_X64
+typedef char DialogCabWordMustBeTwoBytes[(sizeof(WORD) == 2) ? 1 : -1];
+#endif
+
 extern BOOL fElActive;
 extern struct PREF vpref;
 extern HWND vhwndStartup;
@@ -472,8 +476,8 @@ int ciag;      /* iags to copy */
 {
 	/* copy entries from prb into cab.  Assumes in sync. Assert in caller */
 
-	blt ( (prb + 1 + iagStart),	((WORD *) (*hcab)) + cwCabMin + iagStart,
-			ciag );
+	bltb ( (prb + 1 + iagStart),	((WORD *) (*hcab)) + cwCabMin + iagStart,
+			ciag * sizeof(WORD) );
 }
 
 

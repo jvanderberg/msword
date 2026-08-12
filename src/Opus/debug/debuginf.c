@@ -940,7 +940,12 @@ char **ppch, *rgch;
 		if ((cchSprm = esprm.cch) == 0)
 		{
 			if (sprm == sprmTDefTable)
+				#ifdef OPUS_X64
+				cchSprm = (unsigned char)*(hpprl + 1) |
+						((unsigned)(unsigned char)*(hpprl + 2) << 8);
+				#else
 				bltbh(hpprl + 1, &cchSprm, sizeof(int));
+				#endif
 			else
 			{
 				cchSprm = val;

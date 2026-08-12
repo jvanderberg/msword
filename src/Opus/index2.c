@@ -140,7 +140,8 @@ uns pgn, nfc;
 {
 	CHAR stEntry[cchMaxEntry+1];
 	CHAR stRange[cchBkmkMax+1];
-	CHAR *pch, *pchLim, ch;
+	CHAR *pch, *pchLim;
+	int ch;
 	CHAR *rgpch[cLevels];
 	int rgcch[cLevels], iLevel, cch;
 	int grpf = 0, wSequence;

@@ -1145,6 +1145,11 @@ LDacNop:
 					if (vfli.fAdjustForVisi)
 						CommSz(SzShared("adjust for visi...\r\n"));
 #endif
+					#ifdef OPUS_MACOS
+					/* The SDL text renderer must use the same advances that
+					   FormatLine used for selection and caret geometry. */
+					lpdxp = (int far *)&vfli.rgdxp [ich];
+					#else
 					if (pchp->qpsSpace 
 							|| vfli.ichSpace2 != ichNil 
 							|| vfli.fAdjustForVisi
@@ -1152,6 +1157,7 @@ LDacNop:
 						lpdxp = (int far *)&vfli.rgdxp [ich];
 					else
 						lpdxp = (int far *)(DWORD) NULL;
+					#endif
 
 					if (!fErased && !fPrvwPrint)
 						{
@@ -1402,6 +1408,7 @@ CP		cpFirstSel, cpLimSel, cpFirstLine;
 	struct RC rcwClip;
 	BOOL fTableSel;
 	struct DRF drfFetch;
+
 
 /* since FormatLine can move the heap, and we don't always call it... */
 	Debug(vdbs.fShakeHeap ? ShakeHeap() : 0);

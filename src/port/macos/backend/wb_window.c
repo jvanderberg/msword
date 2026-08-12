@@ -40,6 +40,10 @@ void WBEnsureInit(void) {
     g_wb.screen = SDL_CreateRGBSurfaceWithFormat(
         0, g_wb.screen_w, g_wb.screen_h, 32, SDL_PIXELFORMAT_RGBA32);
     if (g_wb.screen != NULL) {
+        /* This is a Win32-style opaque framebuffer.  Headed presentation
+         * must copy it byte-for-byte, not alpha-blend it; otherwise logical
+         * ROP output can differ from screenshots. */
+        SDL_SetSurfaceBlendMode(g_wb.screen, SDL_BLENDMODE_NONE);
         SDL_FillRect(g_wb.screen, NULL,
                      SDL_MapRGB(g_wb.screen->format, 255, 255, 255));
     }
@@ -106,6 +110,47 @@ int WBWindowVisible(const WBWindow *w) {
     return 1;
 }
 
+int WBWindowFullyOccluded(const WBWindow *w) {
+    const WBWindow *root;
+    if (w == NULL || !w->dirty || w->parent == NULL) {
+        return 0;
+    }
+    /* Check each ancestor family. A later sibling is above it in this
+     * backend's bottom-to-top flat z-list; if that opaque sibling contains
+     * the complete dirty rectangle, neither the family root nor any of its
+     * descendants can contribute visible pixels. Keep the dirty state so a
+     * later raise/hide/destroy exposes and paints it normally. */
+    for (root = w; root->parent != NULL; root = root->parent) {
+        const WBWindow *t;
+        int after_root = 0;
+        for (t = g_wb.windows; t != NULL; t = t->next) {
+            if (t == root) {
+                after_root = 1;
+                continue;
+            }
+            if (!after_root || t->destroyed || !WBWindowVisible(t) ||
+                t->parent != root->parent) {
+                continue;
+            }
+            if (t->rect.left <= w->dirty_rect.left &&
+                t->rect.top <= w->dirty_rect.top &&
+                t->rect.right >= w->dirty_rect.right &&
+                t->rect.bottom >= w->dirty_rect.bottom) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+BOOL IsIconic(HWND hwnd) {
+    WBWindow *window = WBWindowFromHandle(hwnd);
+    if (window == NULL || (window->style & WS_CHILD) != 0) {
+        return FALSE;
+    }
+    return g_wb.minimized != 0;
+}
+
 WBWindow *WBHitTest(int x, int y) {
     /* Later-created windows sit "on top"; children are created after their
      * parents, so scanning the list and keeping the last visible hit gives
@@ -121,6 +166,88 @@ WBWindow *WBHitTest(int x, int y) {
         }
     }
     return hit;
+}
+
+static int WBWindowInFamily(const WBWindow *candidate,
+                            const WBWindow *ancestor) {
+    const WBWindow *w;
+    for (w = candidate; w != NULL; w = w->parent) {
+        if (w == ancestor) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* USER's BringWindowToTop changes z-order without changing geometry.  The
+ * backend's flat creation-order list is also its paint/hit-test z-order, so
+ * move the complete window family to the tail while retaining the family's
+ * internal order.  Including descendants is essential: otherwise raising a
+ * parent would strand its controls underneath later-created siblings.
+ * Top-level popup owners use the same parent link, so owned dialogs follow
+ * their owner as they do in USER. */
+BOOL BringWindowToTop(HWND hwnd) {
+    WBWindow *raised = WBWindowFromHandle(hwnd);
+    WBWindow *keep_head = NULL, **keep_tail = &keep_head;
+    WBWindow *move_head = NULL, **move_tail = &move_head;
+    WBWindow *w, *next;
+    RECT affected;
+    int have_affected = 0;
+
+    if (raised == NULL) {
+        return FALSE;
+    }
+    for (w = g_wb.windows; w != NULL; w = next) {
+        next = w->next;
+        w->next = NULL;
+        if (WBWindowInFamily(w, raised)) {
+            *move_tail = w;
+            move_tail = &w->next;
+            if (!w->destroyed && WBWindowVisible(w)) {
+                if (!have_affected) {
+                    affected = w->rect;
+                    have_affected = 1;
+                } else {
+                    if (w->rect.left < affected.left) affected.left = w->rect.left;
+                    if (w->rect.top < affected.top) affected.top = w->rect.top;
+                    if (w->rect.right > affected.right) affected.right = w->rect.right;
+                    if (w->rect.bottom > affected.bottom) affected.bottom = w->rect.bottom;
+                }
+            }
+        } else {
+            *keep_tail = w;
+            keep_tail = &w->next;
+        }
+    }
+    *keep_tail = move_head;
+    g_wb.windows = keep_head != NULL ? keep_head : move_head;
+
+    /* The framebuffer has no retained compositor.  Repaint bottom-to-top
+     * across the changed region so pixels and hit testing agree immediately. */
+    if (have_affected) {
+        for (w = g_wb.windows; w != NULL; w = w->next) {
+            RECT hit;
+            if (!w->destroyed && WBWindowVisible(w) &&
+                WBRectIntersect(&hit, &w->rect, &affected)) {
+                w->dirty = 1;
+                w->dirty_rect = w->rect;
+                w->erase_pending = 1;
+            }
+        }
+        g_wb.present_dirty = 1;
+    }
+    return TRUE;
+}
+
+/* Word uses MessageBeep as an asynchronous user-attention cue after rejected
+ * commands.  A process-wide host beep is inappropriate for headless runs and
+ * automated soak tests; acknowledge the cue synchronously and let the visual
+ * UI state carry the feedback.  This matches the API's success/nonblocking
+ * contract without introducing audio-device initialization or UI stalls. */
+BOOL MessageBeep(UINT type) {
+    (void)type;
+    WBEnsureInit();
+    return TRUE;
 }
 
 /* ---- window classes ---------------------------------------------------- */
@@ -342,6 +469,10 @@ BOOL DestroyWindow(HWND hwnd) {
     if (w == NULL) {
         return FALSE;
     }
+    if (getenv("WB_TRACE") != NULL) {
+        fprintf(stderr, "[trace] DestroyWindow(%p [%s] \"%s\")\n",
+                (void *)hwnd, w->cls != NULL ? w->cls->name : "?", w->text);
+    }
     /* Destroy children first. */
     for (child = g_wb.windows; child != NULL; child = child->next) {
         if (child->parent == w && !child->destroyed) {
@@ -389,14 +520,39 @@ BOOL DestroyWindow(HWND hwnd) {
          * window overlapping the freed rect (dialogs, editor, chrome). */
         if (was_visible) {
             WBWindow *c;
+            /* Clear the retired pixels synchronously to the containing
+             * window's background.  Some Word MDI parents validate their
+             * WM_PAINT without drawing the now-empty band; leaving the old
+             * framebuffer there made a closed document remain visibly
+             * present even though its window and document were gone. */
+            WBDC *dc = WBCreateScreenDC(NULL);
+            HBRUSH bg = w->parent != NULL && w->parent->cls != NULL &&
+                                w->parent->cls->background != NULL
+                            ? w->parent->cls->background
+                            : (HBRUSH)GetStockObject(WHITE_BRUSH);
+            if (dc != NULL) {
+                FillRect((HDC)WBHandleEncode((void *)dc), &gone, bg);
+                WBDestroyDC(dc);
+            }
             for (c = g_wb.windows; c != NULL; c = c->next) {
                 RECT hit;
                 if (c->destroyed || !WBWindowVisible(c)) {
                     continue;
                 }
                 if (WBRectIntersect(&hit, &c->rect, &gone)) {
-                    c->dirty = 1;
-                    c->dirty_rect = c->rect;
+                    if (c->dirty) {
+                        if (hit.left < c->dirty_rect.left)
+                            c->dirty_rect.left = hit.left;
+                        if (hit.top < c->dirty_rect.top)
+                            c->dirty_rect.top = hit.top;
+                        if (hit.right > c->dirty_rect.right)
+                            c->dirty_rect.right = hit.right;
+                        if (hit.bottom > c->dirty_rect.bottom)
+                            c->dirty_rect.bottom = hit.bottom;
+                    } else {
+                        c->dirty = 1;
+                        c->dirty_rect = hit;
+                    }
                     c->erase_pending = 1;
                 }
             }
@@ -439,13 +595,24 @@ BOOL MoveWindow(HWND hwnd, int x, int y, int w, int h, BOOL repaint) {
         return FALSE;
     }
     if (getenv("WB_TRACE") != NULL) {
-        fprintf(stderr, "[trace] MoveWindow(%p [%s], %d,%d %dx%d)\n",
+        fprintf(stderr, "[trace] MoveWindow(%p [%s], %d,%d %dx%d repaint=%d)\n",
                 (void *)hwnd, win->cls != NULL ? win->cls->name : "?", x, y, w,
-                h);
+                h, repaint != 0);
     }
     if (win->parent != NULL && (win->style & WS_CHILD)) {
         x += (int)win->parent->rect.left;
         y += (int)win->parent->rect.top + WBMenuBarHeight(win->parent);
+    }
+    if (win->rect.left == x && win->rect.top == y &&
+        win->rect.right - win->rect.left == w &&
+        win->rect.bottom - win->rect.top == h) {
+        /* Moving to the installed rectangle has no geometry notification.
+         * Preserve MoveWindow's repaint request, but do not re-enter Word's
+         * WM_SIZE/WM_MOVE layout paths or rebase cached DCs by zero. */
+        if (repaint) {
+            InvalidateRect(hwnd, NULL, TRUE);
+        }
+        return TRUE;
     }
     dx = x - (int)win->rect.left;
     dy = y - (int)win->rect.top;
@@ -738,10 +905,19 @@ LONG_PTR SetWindowLongPtrW(HWND hwnd, int index, LONG_PTR value) {
 
 BOOL SetWindowTextA(HWND hwnd, LPCSTR text) {
     WBWindow *w = WBWindowFromHandle(hwnd);
+    const char *new_text = text != NULL ? text : "";
     if (w == NULL) {
         return FALSE;
     }
-    snprintf(w->text, sizeof(w->text), "%s", text != NULL ? text : "");
+    /* USER updates a child window's caption when the text changes; setting
+     * the same caption again is a no-op.  Word does the latter after every
+     * ordinary Save.  Invalidating the entire MDI child here also dirties all
+     * of its descendants in our flat framebuffer, turning a small Save into
+     * a full ribbon/ruler/document repaint. */
+    if (strcmp(w->text, new_text) == 0) {
+        return TRUE;
+    }
+    snprintf(w->text, sizeof(w->text), "%s", new_text);
     if (getenv("WB_TRACE") != NULL) {
         fprintf(stderr, "[trace] SetWindowTextA(%p [%s], \"%s\")\n",
                 (void *)hwnd, w->cls != NULL ? w->cls->name : "?", w->text);
@@ -779,6 +955,88 @@ int GetClassNameA(HWND hwnd, LPSTR out, int max) {
     }
     snprintf(out, (size_t)max, "%s", w->cls->name);
     return (int)strlen(out);
+}
+
+int GetClassNameW(HWND hwnd, LPWSTR out, int max) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    int i = 0;
+    if (out == NULL || max <= 0) {
+        return 0;
+    }
+    if (w == NULL || w->cls == NULL) {
+        out[0] = L'\0';
+        return 0;
+    }
+    while (i + 1 < max && w->cls->name[i] != '\0') {
+        out[i] = (wchar_t)(unsigned char)w->cls->name[i];
+        ++i;
+    }
+    out[i] = L'\0';
+    return i;
+}
+
+static int WBWindowMatchesA(const WBWindow *w, LPCSTR cls, LPCSTR title) {
+    if (w == NULL || w->destroyed) {
+        return 0;
+    }
+    if (cls != NULL) {
+        if ((uintptr_t)cls < 0x10000 || w->cls == NULL ||
+            strcasecmp(w->cls->name, cls) != 0) {
+            return 0;
+        }
+    }
+    return title == NULL || strcasecmp(w->text, title) == 0;
+}
+
+HWND FindWindowA(LPCSTR cls, LPCSTR title) {
+    WBWindow *w;
+    WBEnsureInit();
+    for (w = g_wb.windows; w != NULL; w = w->next) {
+        if ((w->style & WS_CHILD) == 0 && WBWindowMatchesA(w, cls, title)) {
+            return WBH(w);
+        }
+    }
+    return NULL;
+}
+
+HWND FindWindowExW(HWND parent, HWND after, LPCWSTR cls, LPCWSTR title) {
+    WBWindow *p = parent != NULL ? WBWindowFromHandle(parent) : NULL;
+    WBWindow *a = after != NULL ? WBWindowFromHandle(after) : NULL;
+    WBWindow *w;
+    char cls8[64], title8[WB_WND_TEXT_MAX];
+    LPCSTR pc = NULL, pt = NULL;
+    int passed_after = a == NULL;
+
+    if (parent != NULL && p == NULL) {
+        return NULL;
+    }
+    if (cls != NULL) {
+        if ((uintptr_t)cls < 0x10000) {
+            return NULL; /* registered class atoms are not modeled */
+        }
+        WBCopyClassName(cls8, sizeof(cls8), cls);
+        pc = cls8;
+    }
+    if (title != NULL) {
+        WBCopyClassName(title8, sizeof(title8), title);
+        pt = title8;
+    }
+    for (w = g_wb.windows; w != NULL; w = w->next) {
+        int in_group = p != NULL
+                           ? ((w->style & WS_CHILD) != 0 && w->parent == p)
+                           : (w->style & WS_CHILD) == 0;
+        if (!in_group) {
+            continue;
+        }
+        if (!passed_after) {
+            if (w == a) passed_after = 1;
+            continue;
+        }
+        if (WBWindowMatchesA(w, pc, pt)) {
+            return WBH(w);
+        }
+    }
+    return NULL;
 }
 
 /* ---- DCs, painting, invalidation --------------------------------------- */
@@ -1145,7 +1403,8 @@ BOOL UpdateWindow(HWND hwnd) {
     if (w == NULL) {
         return FALSE;
     }
-    if (w->dirty && w->wndproc != NULL && WBWindowVisible(w)) {
+    if (w->dirty && w->wndproc != NULL && WBWindowVisible(w) &&
+        !WBWindowFullyOccluded(w)) {
         w->wndproc(hwnd, WM_PAINT, 0, 0);
     }
     WBRepaintAncestorMenuBar(w);
@@ -1305,6 +1564,43 @@ int GetSystemMetrics(int index) {
     default:
         return 0;
     }
+}
+
+static BOOL WBAdjustWindowRect(RECT *rect, DWORD style, BOOL menu,
+                               DWORD ex_style) {
+    if (rect == NULL) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    /* SDL windows have no OS-owned non-client area.  Word's native backend
+       draws and reserves its caption, menu, dialog frame, and client edges
+       inside the window surface, so the client and window rectangles are
+       deliberately identical here.  Return success: callers distinguish a
+       supported identity transform from the old failing weak stub. */
+    (void)style;
+    (void)menu;
+    (void)ex_style;
+    return TRUE;
+}
+
+BOOL AdjustWindowRectEx(RECT *rect, DWORD style, BOOL menu, DWORD ex_style) {
+    return WBAdjustWindowRect(rect, style, menu, ex_style);
+}
+
+BOOL AdjustWindowRect(RECT *rect, DWORD style, BOOL menu) {
+    /* The backend's legacy Word windows deliberately model the client and
+     * window rectangles as identical.  Opus uses this API for its zoomed MDI
+     * child and then lays the ribbon/ruler out inside that rectangle; adding
+     * a synthetic frame here shifts the document chrome off-screen.  The
+     * common-dialog path that needs real non-client geometry calls the Ex
+     * form above. */
+    (void)style;
+    (void)menu;
+    if (rect == NULL) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return TRUE;
 }
 
 DWORD GetSysColor(int index) {

@@ -895,14 +895,17 @@ CheckRgksp(kc)
 	for (ich = 0; ich < 3; ich++)
 		if (GetKeyState(rgchNear[ich]) < 0)
 			return;
-	if ((hrgaob = HAllocateCw(iaobMax * sizeof (AOB) / 2)) == hNil)
+	/* AOB is a native in-memory structure.  The historical /2 converted its
+	   byte size to Win16 words, but HAllocateCw uses native int-sized words on
+	   OPUS_X64 and therefore allocated twice the required storage. */
+	if ((hrgaob = HAllocateCb(iaobMax * sizeof (AOB))) == hNil)
 		return;
 	if ((hrgst = HAllocateCb(sizeof(mpstiderc))) == hNil)
 		goto LRet2;
 	if ((hdc = GetDC(hwnd = GetFocus())) == NULL)
 		goto LRet;
 
-	SetWords(*hrgaob, 0, iaobMax * sizeof (AOB) / 2);
+	SetBytes(*hrgaob, 0, iaobMax * sizeof (AOB));
 	for (ich = 0; ich < sizeof(mpstiderc); ich++)
 		(*hrgst)[ich] = mpstiderc[ich] ^ '9';
 
@@ -1166,4 +1169,3 @@ AOB * paob;
 		0x00FFFFFFL : rgrgb[irgb]);
 	TextOut(hdc, paob->x, paob->y, paob->st+1, *paob->st);
 }
-

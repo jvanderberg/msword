@@ -26,7 +26,8 @@ typedef enum WBObjType {
     WB_OBJ_PEN = 1,
     WB_OBJ_BRUSH,
     WB_OBJ_FONT,
-    WB_OBJ_BITMAP
+    WB_OBJ_BITMAP,
+    WB_OBJ_ICON
 } WBObjType;
 
 typedef struct WBGdiObj {
@@ -39,7 +40,7 @@ typedef struct WBGdiObj {
     COLORREF color; /* pen or brush color */
     /* brush */
     int brush_null;             /* NULL_BRUSH / hollow */
-    struct WBGdiObj *pattern;   /* pattern brush bitmap, or NULL */
+    struct WBGdiObj *pattern;   /* owned pattern-brush bitmap copy, or NULL */
     /* font */
     LOGFONT lf;
     /* bitmap */
@@ -52,6 +53,7 @@ typedef struct WBDCState {
     WBGdiObj *pen, *brush, *font, *bitmap;
     COLORREF text_color, bk_color;
     int bk_mode, rop2, stretch_mode;
+    DWORD mapper_flags;
     SDL_Rect clip; /* in target-surface coordinates */
     int org_x, org_y;
     int pos_x, pos_y; /* current position for MoveTo/LineTo */
@@ -125,9 +127,11 @@ typedef struct WBState {
     SDL_Window *window;
     SDL_Surface *screen; /* SDL_PIXELFORMAT_RGBA32 framebuffer */
     int screen_w, screen_h;
+    int minimized; /* SDL top-level minimization state */
     WBWindow *windows;   /* creation-order singly linked list */
     WBWndClass *classes;
     WBWindow *focus, *capture, *active;
+    int cursor_x, cursor_y; /* screen coordinates, including synthetic input */
     MSG queue[WB_QUEUE_MAX];
     int q_head, q_tail;
     int quit_posted;
@@ -170,6 +174,9 @@ int WBComboCancelDropdown(void);
 
 /* Effective-visibility (self and ancestors) */
 int WBWindowVisible(const WBWindow *w);
+/* True when a later/topmost sibling family completely covers the pending
+ * paint rectangle. The dirty state is retained for a later exposure. */
+int WBWindowFullyOccluded(const WBWindow *w);
 /* Deepest visible window containing screen point, or NULL. */
 WBWindow *WBHitTest(int x, int y);
 
@@ -239,6 +246,13 @@ void WBHandleSDLEvent(const SDL_Event *ev);
  * processed (Word checks modifiers with GetKeyState during key dispatch). */
 void WBKeyStateDequeue(UINT message, WPARAM vk);
 void WBHandleDriverEvent(void *driver_event /* WordDriverEvent* */);
+/* Word clears selCur.fHidden and selCur.fUpdateRibbon as its FIdle display
+ * work completes. The driver uses those product-level states to settle
+ * multi-stage commands and formatting controls. */
+int WBDriverEngineSettled(void);
+
+/* Process-local legacy hook chain (Win16 SetWindowsHook API). */
+LRESULT WBDispatchHook(int type, int code, WPARAM wParam, LPARAM lParam);
 
 /* Rect helpers (internal; the exported Win32 ones live in the stub layer
  * unless implemented here). */

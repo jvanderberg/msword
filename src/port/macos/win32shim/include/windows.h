@@ -1301,7 +1301,7 @@ typedef struct tagBITMAPINFO {
 #define BI_RLE4 2
 #define BI_BITFIELDS 3
 
-typedef struct tagBITMAPFILEHEADER {
+typedef struct __attribute__((packed)) tagBITMAPFILEHEADER {
     WORD bfType;
     DWORD bfSize;
     WORD bfReserved1;
@@ -1811,6 +1811,7 @@ BOOL OffsetRect(RECT *rect, int dx, int dy);
 BOOL ScreenToClient(HWND hwnd, POINT *point);
 BOOL MoveWindow(HWND hwnd, int x, int y, int w, int h, BOOL repaint);
 BOOL ShowWindow(HWND hwnd, int show);
+BOOL BringWindowToTop(HWND hwnd);
 BOOL IsZoomed(HWND hwnd);
 int GetDlgCtrlID(HWND hwnd);
 HANDLE GetPropW(HWND hwnd, LPCWSTR name);
@@ -1878,6 +1879,7 @@ HWND SetCapture(HWND hwnd);
 HWND GetCapture(void);
 BOOL ReleaseCapture(void);
 BOOL GetCursorPos(POINT *out);
+BOOL SetCursorPos(int x, int y);
 UINT_PTR SetTimer(HWND hwnd, UINT_PTR id, UINT elapse, TIMERPROC proc);
 BOOL KillTimer(HWND hwnd, UINT_PTR id);
 BOOL SetPropW(HWND hwnd, LPCWSTR name, HANDLE data);
@@ -1887,6 +1889,14 @@ HCURSOR LoadCursorW(HINSTANCE instance, LPCWSTR name);
 HCURSOR SetCursor(HCURSOR cursor);
 HANDLE LoadImageW(HINSTANCE instance, LPCWSTR name, UINT type, int cx, int cy,
                   UINT flags);
+HANDLE LoadImageA(HINSTANCE instance, LPCSTR name, UINT type, int cx, int cy,
+                  UINT flags);
+HANDLE LoadImage(HINSTANCE instance, LPCSTR name, UINT type, int cx, int cy,
+                 UINT flags);
+BOOL DrawIconEx(HDC hdc, int x, int y, HICON icon, int cx, int cy,
+                UINT step, HBRUSH flicker_free, UINT flags);
+BOOL DestroyIcon(HICON icon);
+BOOL IsIconic(HWND hwnd);
 BOOL EnumThreadWindows(DWORD thread, WNDENUMPROC proc, LPARAM lParam);
 
 #define MAKEINTRESOURCEW(i) ((LPCWSTR)(ULONG_PTR)((WORD)(i)))
@@ -2101,6 +2111,7 @@ BOOL IsWindowEnabled(HWND hwnd);
 /* ---- message loop (ANSI), common dialogs, environment ----------------- */
 
 BOOL GetMessageA(MSG *msg, HWND hwnd, UINT first, UINT last);
+BOOL WaitMessage(void);
 BOOL PeekMessageA(MSG *msg, HWND hwnd, UINT first, UINT last, UINT remove);
 LRESULT DispatchMessageA(const MSG *msg);
 BOOL TranslateMessage(const MSG *msg);
@@ -2199,6 +2210,7 @@ BOOL ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT *rect,
 BOOL ExtTextOut(HDC hdc, int x, int y, UINT options, const RECT *rect,
                 LPCSTR text, UINT count, const INT *dx);
 BOOL GetTextMetricsA(HDC hdc, struct tagTEXTMETRIC *out);
+DWORD SetMapperFlags(HDC hdc, DWORD flags);
 BOOL GetTextMetrics(HDC hdc, struct tagTEXTMETRIC *out);
 DWORD GetTextExtent(HDC hdc, LPCSTR text, int count);
 BOOL MoveTo(HDC hdc, int x, int y); /* engine wrapper in opus_win16_platform */
@@ -2272,6 +2284,7 @@ HWND GetNextWindow(HWND hwnd, UINT cmd);
 HWND WindowFromPoint(POINT pt);
 HANDLE GetClipboardData(UINT format);
 FARPROC SetWindowsHook(int type, FARPROC proc);
+BOOL UnhookWindowsHook(int type, FARPROC proc);
 LRESULT DefHookProc(int code, WPARAM wParam, LPARAM lParam, FARPROC *next);
 HANDLE GlobalWire(HGLOBAL mem);
 

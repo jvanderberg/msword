@@ -398,19 +398,22 @@ CHAR *stPrFrom, *stPrTo;
 			}
 		if (!vsepFetch.fPgnRestart)
 			{
-			int w = 1;
+			short w = 1;
 			/* change the doc */
 			*pch++ = sprmSFPgnRestart;
 			*pch++ = 1;
 			*pch++ = sprmSPgnStart;
-			blt (&w, pch, sizeof(int));
-			pch += sizeof(int);
+			blt (&w, pch, sizeof(w));
+			pch += sizeof(w);
 			/* set up to undo change */
 			*pchCleanup++ = sprmSFPgnRestart;
 			*pchCleanup++ = 0;
 			*pchCleanup++ = sprmSPgnStart;
-			blt (&vsepFetch.pgnStart, pchCleanup, sizeof(int));
-			pchCleanup += sizeof(int);
+			{
+			short pgnStart = (short)vsepFetch.pgnStart;
+			blt (&pgnStart, pchCleanup, sizeof(pgnStart));
+			pchCleanup += sizeof(pgnStart);
+			}
 			}
 		if ((cch = pch - grpprl) > 0)
 			{
@@ -1133,5 +1136,4 @@ CP cp;
 	pffb->cpField = cpNil;
 	pffb->fPMergeRules = fTrue;
 }
-
 

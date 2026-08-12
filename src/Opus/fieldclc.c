@@ -490,7 +490,7 @@ CP cpResult, dcpNew, dcpPrev;
 int fcr;
 
 {
-	CHAR chSw;
+	int chSw;
 	BOOL fPicDefined = fTrue;
 
 	pffb->fGroupInternal = fFalse;
@@ -1201,7 +1201,7 @@ struct FFB *pffb;
 */
 
 /* %%Function:ChFetchSwitch %%Owner:peterj */
-CHAR ChFetchSwitch (pffb, fSys)
+int ChFetchSwitch (pffb, fSys)
 struct FFB *pffb;
 BOOL fSys;
 
@@ -1291,6 +1291,5 @@ int doc, ifld;
 	GetIfldFlcd (doc, ifld, &flcd);
 	return flcd.cpFirst + flcd.dcpInst + flcd.dcpResult;
 }
-
 
 

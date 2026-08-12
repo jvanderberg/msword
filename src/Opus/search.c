@@ -82,6 +82,10 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "char.hs"
 #include "para.hs"
 
+#if defined(OPUS_X64) && defined(OPUS_MACOS)
+typedef char SearchCpMustBeEightBytes[(sizeof(CP) == 8) ? 1 : -1];
+#endif
+
 
 #ifdef PROTOTYPE
 #include "search.cpt"
@@ -1615,7 +1619,8 @@ LBBackUp:
 	else
 		{
 		Assert(icpFetchMac == 128);
-		blt(&rgcpFetch[1], &rgcpFetch[0], sizeof(CP) * (128 - 1));
+		bltb(&rgcpFetch[1], &rgcpFetch[0],
+				sizeof(rgcpFetch[0]) * (128 - 1));
 		rgcpFetch[128 - 1] = vcpFetch;
 		}
 	goto LBAfterFetch;
@@ -1895,7 +1900,8 @@ LContinue:
 					else
 						{
 						Assert(*picpFetchMac == 128);
-						blt(&rgcpFetch[1], &rgcpFetch[0], sizeof(CP) * (128 - 1));
+						bltb(&rgcpFetch[1], &rgcpFetch[0],
+								sizeof(rgcpFetch[0]) * (128 - 1));
 						rgcpFetch[128 - 1] = vcpFetch;
 						}
 					}
@@ -1918,7 +1924,8 @@ LContinue:
 			else
 				{
 				Assert(*picpFetchMac == 128);
-				blt(&rgcpFetch[1], &rgcpFetch[0], sizeof(CP) * (128 - 1));
+				bltb(&rgcpFetch[1], &rgcpFetch[0],
+						sizeof(rgcpFetch[0]) * (128 - 1));
 				rgcpFetch[128 - 1] = vcpFetch;
 				}
 			return;

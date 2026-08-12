@@ -13,6 +13,11 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "debug.h"
 #include "border.h"
 #include "error.h"
+#ifdef OPUS_X64
+#include "opus_doc_codec.h"
+extern int OpusNativePropValue();
+extern int OpusSetNativePropValue();
+#endif
 #ifdef WIN
 #include "field.h"
 #include "format.h"
@@ -184,6 +189,94 @@ Outputs:
 	vfEndFetch      fTrue iff end of document is reached
 The output variables must not be disturbed.
 */
+
+#ifdef OPUS_X64
+static BOOL FWin16FkpRunForFc(page, fc, pifc, pfcFirst, pfcLim)
+const unsigned char *page;
+FC fc;
+int *pifc;
+FC *pfcFirst, *pfcLim;
+{
+	int32_t first, limit;
+	uint16_t propertyOffset;
+	size_t runs, i, start;
+
+	if (page == NULL || pifc == NULL || pfcFirst == NULL || pfcLim == NULL ||
+		!OpusDecodeWin16FkpRun(page, OPUS_WIN16_FKP_SIZE, 0,
+			&first, &limit, &propertyOffset, &runs))
+		return fFalse;
+	start = (*pifc >= 0 && (size_t)*pifc < runs) ? (size_t)*pifc : 0;
+	for (i = 0; i < runs; ++i)
+		{
+		size_t run = (start + i) % runs;
+		if (!OpusDecodeWin16FkpRun(page, OPUS_WIN16_FKP_SIZE, run,
+				&first, &limit, &propertyOffset, NULL))
+			return fFalse;
+		if (fc >= (FC)first && fc < (FC)limit)
+			{
+			*pifc = (int)run;
+			*pfcFirst = (FC)first;
+			*pfcLim = (FC)limit;
+			return fTrue;
+			}
+		}
+	return fFalse;
+}
+
+static BOOL FWin16ChpxToNative(wire, wireSize, pchp)
+const unsigned char *wire;
+size_t wireSize;
+struct CHP *pchp;
+{
+	struct OpusWin16Chp decoded;
+
+	if (!OpusDecodeWin16Chpx(wire, wireSize, &decoded))
+		return fFalse;
+	SetWords(pchp, 0, cwCHP);
+	pchp->fBold = decoded.f_bold;
+	pchp->fItalic = decoded.f_italic;
+	pchp->fStrike = decoded.f_strike;
+	pchp->fOutline = decoded.f_outline;
+	pchp->fFldVanish = decoded.f_fld_vanish;
+	pchp->fSmallCaps = decoded.f_small_caps;
+	pchp->fCaps = decoded.f_caps;
+	pchp->fVanish = decoded.f_vanish;
+	pchp->fRMark = decoded.f_rmark;
+	pchp->fSpec = decoded.f_spec;
+	pchp->fsIco = decoded.fs_ico;
+	pchp->fsFtc = decoded.fs_ftc;
+	pchp->fsHps = decoded.fs_hps;
+	pchp->fsKul = decoded.fs_kul;
+	pchp->fsPos = decoded.fs_pos;
+	pchp->fsSpace = decoded.fs_space;
+	pchp->ftc = decoded.ftc;
+	pchp->hps = decoded.hps;
+	pchp->hpsPos = decoded.hps_pos;
+	pchp->qpsSpace = decoded.qps_space;
+	pchp->ico = decoded.ico;
+	pchp->kul = decoded.kul;
+	pchp->fSysVanish = decoded.f_sys_vanish;
+	pchp->fcPic = decoded.fc_pic;
+	return fTrue;
+}
+
+static BOOL FWin16PheToNative(wire, pphe)
+const unsigned char *wire;
+struct PHE *pphe;
+{
+	struct OpusWin16Phe decoded;
+
+	if (!OpusDecodeWin16Phe(wire, OPUS_WIN16_PHE_SIZE, &decoded))
+		return fFalse;
+	SetWords(pphe, 0, cwPHE);
+	pphe->fUnk = decoded.f_unk;
+	pphe->fDiffLines = decoded.f_diff_lines;
+	pphe->clMac = decoded.cl_mac;
+	pphe->dxaCol = decoded.dxa_col;
+	pphe->dylLine = decoded.dyl_line;
+	return fTrue;
+}
+#endif
 
 #ifdef DEBUGORNOTWIN
 /* %%Function:FetchCp %%Owner:davidlu */
@@ -389,6 +482,10 @@ looked at */
 					int crun;
 					int bchpx;
 					struct CHP chpX;
+					#ifdef OPUS_X64
+					const unsigned char *wireChpx = NULL;
+					size_t wireChpxSize = 0;
+					#endif
 					Debug(vcFetchChp++);
 					pn = PnFromPlcbteFc(pfcb->hplcbteChp, fcFetch);
 #ifdef MAC
@@ -401,6 +498,24 @@ looked at */
 					hpfkp = (struct FKP HUGE *) HpchGetPn(fnFetch, pn);
 #endif /* WIN */
 					Mac(vplb.fNoTsNonDest = fFalse);
+					#ifdef OPUS_X64
+					if (pfcb->fWin16Wire)
+						{
+						if (!FWin16FkpRunForFc((const unsigned char *)hpfkp,
+								fcFetch, &pfcb->ifcChpHint, &fcMin, &fcMac) ||
+							!OpusGetWin16FkpProperty(hpfkp,
+								OPUS_WIN16_FKP_SIZE, pfcb->ifcChpHint, 0,
+								&wireChpx, &wireChpxSize) ||
+							wireChpxSize > OPUS_WIN16_CHP_SIZE)
+							{
+							MeltHp();
+							return;
+							}
+						pfcb->pnChpHint = pn;
+						bchpx = wireChpx != NULL;
+						}
+					else
+					#endif
 					if ((pn == pfcb->pnChpHint && pfcb->ifcChpHint != ifcFkpNil &&
 							*(hpfc = &hpfkp->rgfc[pfcb->ifcChpHint]) <= fcFetch) &&
 							fcFetch < *(hpfc + 1))
@@ -429,12 +544,28 @@ looked at */
 					ccpChp = fcMac - fcFetch;
 					if (bchpx != 0/*nil*/)
 						{
+						#ifdef OPUS_X64
+						if (pfcb->fWin16Wire)
+							{
+							if (!FWin16ChpxToNative(wireChpx, wireChpxSize, &chpX))
+								{
+								MeltHp();
+								return;
+								}
+							ApplyChpxTransforms(&chpX);
+							}
+						else
+							{
+						#endif
 						CHAR HUGE *hpchpx = &((CHAR HUGE *)hpfkp)[bchpx];
 						int cch = *hpchpx++;
 						SetWords(&chpX, 0, cwCHP);
 						bltbh(hpchpx, &chpX, cch);
 						/* "apply" transformations expressed in the chpx */
 						ApplyChpxTransforms(&chpX);
+						#ifdef OPUS_X64
+							}
+						#endif
 						}
 					}
 				}
@@ -742,6 +873,16 @@ If there is no Eop at fc' in [fcMin, fc), goto NoParaEnd1. */
 #endif /* WIN */
 					Mac(vplb.fNoTsNonDest = fFalse);
 					ifc = pfcb->ifcPapHint1;
+					#ifdef OPUS_X64
+					if (pfcb->fWin16Wire)
+						{
+						if (!FWin16FkpRunForFc((const unsigned char *)hpfkp,
+								fc, &pfcb->ifcPapHint1, &fcFirst, &fcLim))
+							goto LNoParaEnd1;
+						pfcb->pnPapHint1 = pn;
+						}
+					else
+					#endif
 					if (ifc != ifcFkpNil && pn == pfcb->pnPapHint1 &&
 							(((ifc > 1 && *(hpfc = &hpfkp->rgfc[ifcT = ifc - 1]) <= fc) &&
 							fc < *(hpfc + 1)) ||
@@ -956,6 +1097,10 @@ while (fc < fcMac)
 #endif /* MAC */
 				int nFib = pfcb->nFib;
 				int crun;
+				#ifdef OPUS_X64
+				const unsigned char *wirePapx = NULL;
+				size_t wirePapxSize = 0;
+				#endif
 
 				hplcbtePap = pfcb->hplcbtePap;
 				if (fc >= (FC) CpMacPlc(hplcbtePap))
@@ -981,6 +1126,25 @@ while (fc < fcMac)
 #endif /* WIN */
 				Mac(vplb.fNoTsNonDest = fFalse);
 				ifc = pfcb->ifcPapHint2;
+				#ifdef OPUS_X64
+				if (pfcb->fWin16Wire)
+					{
+					if (!FWin16FkpRunForFc((const unsigned char *)hpfkp, fc,
+							&pfcb->ifcPapHint2, &fcFirst, &fcLim) ||
+						!OpusGetWin16FkpProperty(hpfkp, OPUS_WIN16_FKP_SIZE,
+							pfcb->ifcPapHint2, 1, &wirePapx, &wirePapxSize))
+						goto LNoParaEnd2;
+					pfcb->pnPapHint2 = pn;
+					/* Preserve the actual property-record identity.  CachePara's
+					   unchanged fast path compares bpapx; using a boolean here made
+					   distinct PAPX records on one page appear identical. */
+					bpapx = wirePapx == NULL ? 0 :
+						(int)(wirePapx - (const unsigned char *)hpfkp - 1);
+					crun = 0;
+					}
+				else
+					{
+				#endif
 				crun = hpfkp->crun;
 #ifdef MAC
 				if (fWord3File)
@@ -1033,6 +1197,9 @@ while (fc < fcMac)
 #endif /* DEBUG */
 						pfcb->pnPapHint2 = pn;
 					}
+				#ifdef OPUS_X64
+					}
+				#endif
 				if (fcLim <= fcMac)
 					{
 					CHAR HUGE *hpch;
@@ -1040,10 +1207,24 @@ while (fc < fcMac)
 					int cch, stc;
 					if (bpapx != 0/*nil*/)
 						{
+						#ifdef OPUS_X64
+						if (pfcb->fWin16Wire)
+							{
+							if (wirePapxSize < (size_t)(1 + OPUS_WIN16_PHE_SIZE))
+								goto LNoParaEnd2;
+							hpch = (CHAR HUGE *)wirePapx;
+							cch = (int)wirePapxSize;
+							}
+						else
+							{
+						#endif
 						hpch = ((CHAR HUGE *)hpfkp) + bpapx;
 						cch = *hpch++;
 						if (WinMac(nFib >= 25, !fWord3File && nFib >= 9))
 							cch <<= 1;
+						#ifdef OPUS_X64
+							}
+						#endif
 						stc = *hpch++;
 /* we only need to check for sprmPStcPermute application, if the papx stc is
 	not normal and there is a prm for this piece. */
@@ -1083,8 +1264,19 @@ while (fc < fcMac)
 						struct PHE phe;
 
 #ifdef WIN
-						cbPhe = cbPHE;
-						bltbh(hpch, &phe, cbPHE);
+						#ifdef OPUS_X64
+						if (pfcb->fWin16Wire)
+							{
+							cbPhe = OPUS_WIN16_PHE_SIZE;
+							if (!FWin16PheToNative((const unsigned char *)hpch, &phe))
+								goto LNoParaEnd2;
+							}
+						else
+						#endif
+							{
+							cbPhe = cbPHE;
+							bltbh(hpch, &phe, cbPHE);
+							}
 #else
 						if (!fWord3File)
 							{
@@ -1797,7 +1989,12 @@ BOOL fOldVersion;
 		if ((cchSprm = esprm.cch) == 0)
 			{
 			if (sprm == sprmTDefTable)
+				#ifdef OPUS_X64
+				cchSprm = (unsigned char)*(hpprl + 1) |
+						((unsigned)(unsigned char)*(hpprl + 2) << 8);
+				#else
 				bltbh(hpprl + 1, &cchSprm, sizeof(int));
+				#endif
 			else
 				{
 				cchSprm = val;
@@ -1818,14 +2015,62 @@ BOOL fOldVersion;
 				{
 			case spraWord:
 /* sprm has a word parameter that is to be stored at b */
+				#ifdef OPUS_X64
+				{
+					unsigned valueWire = (unsigned char)*(hpprl + 1) |
+							((unsigned)(unsigned char)*(hpprl + 2) << 8);
+					int valueNative;
+					switch (sprm)
+					{
+					case sprmPDxaRight:
+					case sprmPDxaLeft:
+					case sprmPDxaLeft1:
+					case sprmPDyaLine:
+					case sprmPDxaAbs:
+					case sprmPDyaAbs:
+					case sprmPDxaWidth:
+					case sprmPFromText:
+					case sprmTDyaRowHeight:
+						valueNative = (valueWire & 0x8000U) ?
+								(int)valueWire - 0x10000 : (int)valueWire;
+						break;
+					default:
+						valueNative = (int)valueWire;
+						break;
+					}
+					(void)OpusSetNativePropValue((char *)prgbProps,
+							sprm, valueNative);
+				}
+				#else
 				bltbh(hpprl+1, (CHAR *)prgbProps + esprm.b, 2);
+				#endif
 				break;
 			case spraByte:
 /* sprm has a byte parameter that is to be stored at b */
+				#ifdef OPUS_X64
+				(void)OpusSetNativePropValue((char *)prgbProps, sprm, val);
+				#else
 				*((CHAR *)prgbProps + esprm.b) = val;
+				#endif
 				break;
 			case spraBit:
 /* sprm has a byte parameter that is to be stored at bit b in word 0 */
+				#ifdef OPUS_X64
+				{
+				int valueNative;
+				if (val & 0x80)
+					{
+					int valueStyle = 0;
+					(void)OpusNativePropValue((char *)&vchpStc,
+							sprm, &valueStyle);
+					valueNative = valueStyle ^ (val & 1);
+					}
+				else
+					valueNative = val != 0;
+				(void)OpusSetNativePropValue((char *)prgbProps,
+						sprm, valueNative);
+				}
+				#else
 /* WARNING: FOLLOWING CONSTRUCTION DEPENDS ON BIT ALLOCATION ORDER WITHIN
 	STRUCTURES; DIFFERENT FOR Mac Word AND Opus */
 #ifdef MAC
@@ -1848,6 +2093,7 @@ BOOL fOldVersion;
 					*((int *)prgbProps) &= ~(maskBit);
 				else
 					*((int *)prgbProps) |= maskBit;
+				#endif
 				break;
 			case spraCPlain:
 				/*  fSpec and fFldVanish are properties that

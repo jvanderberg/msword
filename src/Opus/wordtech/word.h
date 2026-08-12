@@ -120,8 +120,9 @@ struct BPS HUGE *HpbpsIbp();
 /* Native replacement for FILEWINN.ASM.  This must be declared because an
  * implicit-int call truncates the flat cache-page pointer on AMD64. */
 CHAR HUGE *HpOfBptbExt(int ibp);
-/* DEBUG.H remaps HpchGetPn calls to the translated native entry.  Declare
- * that entry before the remap so C callers retain the full AMD64 pointer. */
+/* DEBUG.H remaps these cache calls to translated native entries.  Declare
+ * them before the remap so C callers retain the full AMD64 pointers. */
+CHAR HUGE *N_HpchFromFc(int fn, long fc);
 CHAR HUGE *N_HpchGetPn(int fn, int pn);
 #endif
 

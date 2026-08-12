@@ -13,6 +13,17 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(SDL2 REQUIRED CONFIG)
 
+# macOS has no PE resource section. Embed the one RT_BITMAP consumed by the
+# optional Word 95 toolbar so LoadImage(201, IMAGE_BITMAP) can return the real
+# repository asset instead of forcing its synthetic fallback.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../assets/word95-toolbar.bmp"
+    WORD95_TOOLBAR_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," WORD95_TOOLBAR_BYTES
+    "${WORD95_TOOLBAR_HEX}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wb_word95_toolbar.h"
+    "static const unsigned char wb_word95_toolbar_bmp[] = {${WORD95_TOOLBAR_BYTES}};\n"
+    "static const unsigned long wb_word95_toolbar_bmp_size = sizeof(wb_word95_toolbar_bmp);\n")
+
 add_library(word_driver STATIC driver/word_driver.c)
 target_include_directories(word_driver PUBLIC driver)
 
@@ -36,6 +47,7 @@ add_library(word_backend STATIC
     backend/wb_menu.c
     backend/wb_lowmem.c
     backend/wb_user2.c
+    backend/wb_hooks.c
     backend/wb_controls.c
     backend/wb_dialog.c
     backend/wb_commdlg.c
@@ -43,13 +55,15 @@ add_library(word_backend STATIC
 target_include_directories(word_backend PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/win32shim/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/driver"
+    "${CMAKE_CURRENT_BINARY_DIR}"
 )
 target_link_libraries(word_backend PUBLIC word_driver SDL2::SDL2
     SDL2_ttf::SDL2_ttf)
 set_property(TARGET word_backend PROPERTY C_STANDARD 11)
 
 add_executable(word_backend_selftest backend/wb_selftest.c)
-target_link_libraries(word_backend_selftest PRIVATE word_backend word_driver)
+target_link_libraries(word_backend_selftest PRIVATE word_backend
+    word_backend_stubs word_driver)
 
 add_executable(word_stub stub/stub_main.c)
 target_link_libraries(word_stub PRIVATE word_driver SDL2::SDL2)
@@ -61,6 +75,34 @@ target_link_libraries(word_stub PRIVATE word_driver SDL2::SDL2)
 
 set(MSWORD_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
 set(OPUS_GEN_DIR "${MSWORD_ROOT}/build/macos/generated/original")
+
+# Byte-level guard for the historical packed document header. Keep this
+# independent of the engine archive so it tests the codec without unrelated
+# runtime globals.
+add_executable(opus_doc_codec_test
+    "${MSWORD_ROOT}/src/port/original/opus_doc_codec.c"
+    "${MSWORD_ROOT}/src/port/original/opus_doc_codec_test.c")
+target_include_directories(opus_doc_codec_test PRIVATE
+    "${OPUS_GEN_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/win32shim/include"
+    "${MSWORD_ROOT}/src/port/original"
+    "${MSWORD_ROOT}/src/Opus/wordtech"
+    "${MSWORD_ROOT}/src/Opus/lib"
+    "${MSWORD_ROOT}/src/Opus/dlg"
+    "${MSWORD_ROOT}/src/Opus/resource"
+    "${MSWORD_ROOT}/src/Opus")
+target_compile_definitions(opus_doc_codec_test PRIVATE
+    WIN WIN23 CRLF NONATIVE OPUS_X64 OPUS_MACOS NOMINMAX
+    OPUS_README_DOC_PATH="${MSWORD_ROOT}/src/OpusProg/README.DOC")
+target_compile_options(opus_doc_codec_test PRIVATE
+    -funsigned-char -fms-extensions -w -std=gnu89)
+
+# The full modern-format module depends on Windows OPC/COM, but its path
+# classifier is platform-neutral and is used by the shared SDM runtime.
+add_executable(opus_modern_path_test
+    "${MSWORD_ROOT}/src/port/original/opus_modern_path.cpp"
+    "${MSWORD_ROOT}/src/port/original/opus_modern_path_test.cpp")
+target_compile_features(opus_modern_path_test PRIVATE cxx_std_17)
 
 include(opus_engine_sources.cmake)
 
@@ -91,6 +133,7 @@ list(APPEND OPUS_ENGINE_SOURCES
 # runtime, translated assembly, and modern-format import/export.
 set(OPUS_RUNTIME_SOURCES
     original/opus_original_chupper.c
+    original/opus_doc_codec.c
     original/opus_elx_dispatch.cpp
     original/opus_startup_diagnostics.cpp
     original/opus_win16_platform.cpp
@@ -108,6 +151,8 @@ set(OPUS_RUNTIME_SOURCES
     original/opus_asm_search.cpp
     original/opus_sdm_cab.cpp
     original/opus_sdm_runtime.cpp
+    original/opus_modern_path.cpp
+    original/opus_image_convert.cpp
     # opus_modern_formats.cpp (DOCX/PDF export) requires Windows OPC COM
     # (msopc.h); excluded on macOS until replaced. Link stubs live in the
     # backend.
@@ -135,7 +180,7 @@ target_include_directories(opus_engine PRIVATE
     "${MSWORD_ROOT}/src/Opus"
 )
 target_compile_definitions(opus_engine PRIVATE
-    WIN WIN23 CRLF NONATIVE OPUS_X64 NOMINMAX)
+    WIN WIN23 CRLF NONATIVE OPUS_X64 OPUS_MACOS NOMINMAX)
 target_compile_options(opus_engine PRIVATE
     -funsigned-char -fms-extensions -w
     -Wno-return-mismatch -Wno-implicit-function-declaration
@@ -153,8 +198,12 @@ target_include_directories(WORD1 PRIVATE win32shim/include driver)
 target_link_libraries(WORD1 PRIVATE
     -Wl,-force_load,$<TARGET_FILE:opus_engine>
     -Wl,-force_load,$<TARGET_FILE:word_backend>
+    opus_engine
     word_backend
     word_backend_stubs
     word_driver
+    "-framework CoreFoundation"
+    "-framework CoreGraphics"
+    "-framework ImageIO"
 )
 add_dependencies(WORD1 opus_engine word_backend word_backend_stubs)

@@ -9,12 +9,25 @@
 
 #include "wb_internal.h"
 
+/* SDL_ttf uses scalable fonts, so aspect filtering does not change the
+ * selected face. The mapper flag is still device-context state. */
+DWORD SetMapperFlags(HDC hdc, DWORD flags) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    DWORD previous;
+    if (dc == NULL || (flags & ~ASPECT_FILTERING) != 0) {
+        return (DWORD)~0u;
+    }
+    previous = dc->s.mapper_flags;
+    dc->s.mapper_flags = flags;
+    return previous;
+}
+
 #define WBH(p) ((HWND)WBHandleEncode((void *)(p)))
 
 #define WB_FONT_CACHE_MAX 32
 
 typedef struct WBFontCacheEntry {
-    int size, bold, italic, fixed;
+    int size, bold, italic, family;
     TTF_Font *font;
 } WBFontCacheEntry;
 
@@ -22,33 +35,83 @@ static WBFontCacheEntry g_font_cache[WB_FONT_CACHE_MAX];
 static int g_font_cache_count;
 static int g_ttf_ready;
 
-static const char *WBFontPath(int fixed, int bold, int italic) {
-    static const char *arial_candidates[] = {
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/Library/Fonts/Arial.ttf",
+enum {
+    WB_FONT_HELVETICA,
+    WB_FONT_TIMES,
+    WB_FONT_MONO
+};
+
+static int WBFontFamily(const char *face, int fixed) {
+    if (fixed) {
+        return WB_FONT_MONO;
+    }
+    if (face != NULL &&
+        (strncasecmp(face, "Tms Rmn", 7) == 0 ||
+         strncasecmp(face, "Times", 5) == 0 ||
+         strncasecmp(face, "Roman", 5) == 0 ||
+         strncasecmp(face, "Symbol", 6) == 0)) {
+        return WB_FONT_TIMES;
+    }
+    return WB_FONT_HELVETICA;
+}
+
+static const char *WBFontPath(int family, int bold, int italic,
+                              int *native_style) {
+    static const char *styled[3][4] = {
+        { "/System/Library/Fonts/Supplemental/Arial.ttf",
+          "/System/Library/Fonts/Supplemental/Arial Italic.ttf",
+          "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+          "/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf" },
+        { "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+          "/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf",
+          "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
+          "/System/Library/Fonts/Supplemental/Times New Roman Bold Italic.ttf" },
+        { "/System/Library/Fonts/Supplemental/Courier New.ttf",
+          "/System/Library/Fonts/Supplemental/Courier New Italic.ttf",
+          "/System/Library/Fonts/Supplemental/Courier New Bold.ttf",
+          "/System/Library/Fonts/Supplemental/Courier New Bold Italic.ttf" }
+    };
+    static const char *fallback[3] = {
         "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/Times.ttc",
+        "/System/Library/Fonts/Menlo.ttc"
     };
-    static const char *mono_candidates[] = {
-        "/System/Library/Fonts/Supplemental/Courier New.ttf",
-        "/System/Library/Fonts/Monaco.ttf",
-        "/System/Library/Fonts/Menlo.ttc",
-    };
-    const char **cand = fixed ? mono_candidates : arial_candidates;
-    size_t i, n = 3;
-    (void)bold;
-    (void)italic;
-    for (i = 0; i < n; ++i) {
-        FILE *f = fopen(cand[i], "rb");
+    int style = (bold ? 2 : 0) | (italic ? 1 : 0);
+    const char *candidate = styled[family][style];
+    FILE *f = fopen(candidate, "rb");
+    if (native_style != NULL) {
+        *native_style = 0;
+    }
+    if (f != NULL) {
+        fclose(f);
+        if (native_style != NULL) {
+            *native_style = 1;
+        }
+        return candidate;
+    }
+    /* A style-specific file may be absent on older macOS installations.
+     * Prefer the regular member of the requested family and let SDL_ttf
+     * synthesize the style before falling back to a system family. */
+    candidate = styled[family][0];
+    f = fopen(candidate, "rb");
+    if (f != NULL) {
+        fclose(f);
+        return candidate;
+    }
+    {
+        const char *cand = fallback[family];
+        f = fopen(cand, "rb");
         if (f != NULL) {
             fclose(f);
-            return cand[i];
+            return cand;
         }
     }
     return "/System/Library/Fonts/Helvetica.ttc";
 }
 
-static TTF_Font *WBOpenFont(int size, int bold, int italic, int fixed) {
+static TTF_Font *WBOpenFont(int size, int bold, int italic, int family) {
     TTF_Font *f;
+    int native_style = 0;
     int i;
     if (!g_ttf_ready) {
         if (TTF_Init() != 0) {
@@ -63,25 +126,26 @@ static TTF_Font *WBOpenFont(int size, int bold, int italic, int fixed) {
     for (i = 0; i < g_font_cache_count; ++i) {
         WBFontCacheEntry *e = &g_font_cache[i];
         if (e->size == size && e->bold == bold && e->italic == italic &&
-            e->fixed == fixed) {
+            e->family == family) {
             return e->font;
         }
     }
-    f = TTF_OpenFont(WBFontPath(fixed, bold, italic), size);
+    f = TTF_OpenFont(WBFontPath(family, bold, italic, &native_style), size);
     if (f == NULL) {
         f = TTF_OpenFont("/System/Library/Fonts/Helvetica.ttc", size);
     }
     if (f == NULL) {
         return NULL;
     }
-    TTF_SetFontStyle(f, (bold ? TTF_STYLE_BOLD : 0) |
-                            (italic ? TTF_STYLE_ITALIC : 0));
+    TTF_SetFontStyle(f, native_style ? TTF_STYLE_NORMAL :
+                            ((bold ? TTF_STYLE_BOLD : 0) |
+                             (italic ? TTF_STYLE_ITALIC : 0)));
     if (g_font_cache_count < WB_FONT_CACHE_MAX) {
         WBFontCacheEntry *e = &g_font_cache[g_font_cache_count++];
         e->size = size;
         e->bold = bold;
         e->italic = italic;
-        e->fixed = fixed;
+        e->family = family;
         e->font = f;
     }
     return f;
@@ -96,6 +160,7 @@ static int WBFaceIsFixed(const char *face) {
 
 TTF_Font *WBResolveFont(const WBGdiObj *font_obj) {
     int size = 12, bold = 0, italic = 0, fixed = 0;
+    const char *face = NULL;
     if (font_obj != NULL && font_obj->type == WB_OBJ_FONT) {
         const LOGFONT *lf = &font_obj->lf;
         size = lf->lfHeight < 0 ? (int)-lf->lfHeight
@@ -103,8 +168,9 @@ TTF_Font *WBResolveFont(const WBGdiObj *font_obj) {
         bold = lf->lfWeight >= FW_BOLD;
         italic = lf->lfItalic != 0;
         fixed = WBFaceIsFixed(lf->lfFaceName);
+        face = lf->lfFaceName;
     }
-    return WBOpenFont(size, bold, italic, fixed);
+    return WBOpenFont(size, bold, italic, WBFontFamily(face, fixed));
 }
 
 /* ---- font object creation ---------------------------------------------- */
@@ -356,9 +422,28 @@ BOOL TextOutW(HDC hdc, int x, int y, LPCWSTR text, int count) {
 BOOL ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT *rect,
                  LPCSTR text, UINT count, const INT *dx) {
     WBDC *dc = WBDCFromHandle(hdc);
-    (void)dx; /* per-character advances not honored (TODO) */
+    UINT i;
+    int pen_x;
+    int old_bk_mode;
     if (dc == NULL) {
         return FALSE;
+    }
+    if (dx != NULL && text != NULL && count > 0) {
+        /* Word lays out each line itself and supplies the exact advance for
+         * every character.  Rendering the whole run with SDL_ttf's natural
+         * spacing makes the pixels drift away from Word's selection and
+         * insertion coordinates, so honor those advances explicitly. */
+        WBDrawTextRun(dc, x, y, NULL, 0, rect, options);
+        old_bk_mode = dc->s.bk_mode;
+        dc->s.bk_mode = TRANSPARENT;
+        pen_x = x;
+        for (i = 0; i < count; ++i) {
+            WBDrawTextRun(dc, pen_x, y, text + i, 1, rect,
+                          options & ETO_CLIPPED);
+            pen_x += dx[i];
+        }
+        dc->s.bk_mode = old_bk_mode;
+        return TRUE;
     }
     WBDrawTextRun(dc, x, y, text, (int)count, rect, options);
     return TRUE;
@@ -399,8 +484,18 @@ BOOL GetTextMetricsA(HDC hdc, TEXTMETRICA *tm) {
     }
     memset(tm, 0, sizeof(*tm));
     tm->tmAscent = TTF_FontAscent(font);
-    tm->tmDescent = -TTF_FontDescent(font);
-    tm->tmHeight = tm->tmAscent + tm->tmDescent;
+    tm->tmHeight = TTF_FontHeight(font);
+    /* SDL_ttf can round FontAscent and FontDescent such that their sum is
+     * one pixel shorter than both FontHeight and the surface returned by
+     * TTF_Render*.  Word clips ExtTextOut to tmHeight, so reporting that
+     * shorter sum cuts the last raster row off g/y/p/q/j.  TEXTMETRIC
+     * requires tmHeight == tmAscent + tmDescent; give the rounding pixel to
+     * the descent so the line box describes the surface we actually blit. */
+    tm->tmDescent = tm->tmHeight - tm->tmAscent;
+    if (tm->tmDescent < -TTF_FontDescent(font)) {
+        tm->tmDescent = -TTF_FontDescent(font);
+        tm->tmHeight = tm->tmAscent + tm->tmDescent;
+    }
     tm->tmInternalLeading =
         tm->tmHeight - (dc->s.font != NULL && dc->s.font->lf.lfHeight != 0
                             ? labs(dc->s.font->lf.lfHeight)
@@ -433,8 +528,15 @@ BOOL GetTextMetricsA(HDC hdc, TEXTMETRICA *tm) {
     tm->tmBreakChar = ' ';
     tm->tmDigitizedAspectX = 96;
     tm->tmDigitizedAspectY = 96;
+    /* TEXTMETRIC's low bit has the historical inverted meaning: set means
+     * variable pitch.  LOGFONT uses separate FIXED_PITCH/VARIABLE_PITCH
+     * values, so copying lfPitchAndFamily verbatim made every font appear
+     * fixed-width to Word. */
     tm->tmPitchAndFamily =
-        dc->s.font != NULL ? dc->s.font->lf.lfPitchAndFamily : 0;
+        dc->s.font != NULL ? (dc->s.font->lf.lfPitchAndFamily & 0xF0) : 0;
+    if (dc->s.font == NULL || !WBFaceIsFixed(dc->s.font->lf.lfFaceName)) {
+        tm->tmPitchAndFamily |= 1;
+    }
     tm->tmCharSet = ANSI_CHARSET;
     return TRUE;
 }

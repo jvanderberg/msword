@@ -1389,7 +1389,12 @@ be deleted. It relies on the coincidence that all sgcPap sprms commute. */
 					{
 					char *pgrpprlT = pgrpprlLeft + bprlLeft + 1;
 					if (sprmLeft == sprmTDefTable)
+						#ifdef OPUS_X64
+						cch = (unsigned char)pgrpprlT[0] |
+								((unsigned)(unsigned char)pgrpprlT[1] << 8);
+						#else
 						bltb(pgrpprlT, &cch, sizeof(int));
+						#endif
 					else
 						{
 						cch = *pgrpprlT;
@@ -1491,10 +1496,23 @@ LDefault:
 			if (sprmAtIns >= sprmLimComb)
 				goto LDefault;
 /* add word op from right to left (which is a PDxaLeft or PNest... */
+#ifdef OPUS_X64
+			{
+			short valLeft16, valRight16;
+			/* Win16 paragraph PRLs carry a two-byte signed operand. Reading
+			   sizeof(int) here consumed the following PRL bytes on x64, so an
+			   indent rendered live but was lost/corrupted by full Save. */
+			bltb(pprlLeft + 1, &valLeft16, sizeof(short));
+			bltb(pprlNew + 1, &valRight16, sizeof(short));
+			valLeft16 = (short)(valLeft16 + valRight16);
+			bltb(&valLeft16, pprlLeft + 1, sizeof(short));
+			}
+#else
 			bltb(pprlLeft + 1, &valLeft, sizeof (int));
 			bltb(pprlNew + 1, &valRight, sizeof (int));
 			valLeft += valRight;
 			bltb(&valLeft, pprlLeft + 1, sizeof (int));
+#endif
 			continue;
 		case sprmPIncLvl:
 			if (sprmAtIns >= sprmLimComb)
@@ -2171,6 +2189,92 @@ NoGray:
 
 #ifdef WIN
 /* %%Function:SetPropFromSprmVal %%Owner:davidlu */
+#ifdef OPUS_X64
+int OpusSetNativePropValue(prgbProps, sprm, val)
+char *prgbProps;
+int sprm, val;
+{
+	struct CHP *pchp = (struct CHP *)prgbProps;
+	struct PAP *ppap = (struct PAP *)prgbProps;
+	struct SEP *psep = (struct SEP *)prgbProps;
+	struct TAP *ptap = (struct TAP *)prgbProps;
+
+	switch (sprm)
+		{
+		case sprmCFStrikeRM: pchp->fStrike = val != 0; break;
+		case sprmCFRMark: pchp->fRMark = val != 0; break;
+		case sprmCFFldVanish: pchp->fFldVanish = val != 0; break;
+		case sprmCFBold: pchp->fBold = val != 0; break;
+		case sprmCFItalic: pchp->fItalic = val != 0; break;
+		case sprmCFStrike: pchp->fStrike = val != 0; break;
+		case sprmCFOutline: pchp->fOutline = val != 0; break;
+		case sprmCFShadow: break;
+		case sprmCFSmallCaps: pchp->fSmallCaps = val != 0; break;
+		case sprmCFCaps: pchp->fCaps = val != 0; break;
+		case sprmCFVanish: pchp->fVanish = val != 0; break;
+		case sprmCHps: pchp->hps = val; break;
+		case sprmCHpsPos: pchp->hpsPos = val; break;
+
+		case sprmPJc: ppap->jc = val; break;
+		case sprmPFSideBySide: ppap->fSideBySide = val; break;
+		case sprmPFKeep: ppap->fKeep = val; break;
+		case sprmPFKeepFollow: ppap->fKeepFollow = val; break;
+		case sprmPFPageBreakBefore: ppap->fPageBreakBefore = val; break;
+		case sprmPBrcl: ppap->brcl = val; break;
+		case sprmPBrcp: ppap->brcp = val; break;
+		case sprmPNfcSeqNumb: ppap->nfcSeqNumb = val; break;
+		case sprmPNoSeqNumb: ppap->nnSeqNumb = val; break;
+		case sprmPFNoLineNumb: ppap->fNoLnn = val; break;
+		case sprmPFInTable: ppap->fInTable = val; break;
+		case sprmPFTtp: ppap->fTtp = val; break;
+		case sprmPDxaRight: ppap->dxaRight = val; break;
+		case sprmPDxaLeft: ppap->dxaLeft = val; break;
+		case sprmPDxaLeft1: ppap->dxaLeft1 = val; break;
+		case sprmPDyaLine: ppap->dyaLine = val; break;
+		case sprmPDyaBefore: ppap->dyaBefore = val; break;
+		case sprmPDyaAfter: ppap->dyaAfter = val; break;
+		case sprmPDxaAbs: ppap->dxaAbs = val; break;
+		case sprmPDyaAbs: ppap->dyaAbs = val; break;
+		case sprmPDxaWidth: ppap->dxaWidth = val; break;
+		case sprmPBrcTop: ppap->brcTop = val; break;
+		case sprmPBrcLeft: ppap->brcLeft = val; break;
+		case sprmPBrcBottom: ppap->brcBottom = val; break;
+		case sprmPBrcRight: ppap->brcRight = val; break;
+		case sprmPBrcBetween: ppap->brcBetween = val; break;
+		case sprmPBrcBar: ppap->brcBar = val; break;
+		case sprmPFromText: ppap->dxaFromText = val; break;
+
+		case sprmSBkc: psep->bkc = val; break;
+		case sprmSFTitlePage: psep->fTitlePage = val; break;
+		case sprmSCcolumns: psep->ccolM1 = val; break;
+		case sprmSDxaColumns: psep->dxaColumns = val; break;
+		case sprmSFAutoPgn: psep->fAutoPgn = val; break;
+		case sprmSNfcPgn: psep->nfcPgn = val; break;
+		case sprmSDyaPgn: case sprmSDxaPgn: break;
+		case sprmSFPgnRestart: psep->fPgnRestart = val; break;
+		case sprmSFEndnote: psep->fEndnote = val; break;
+		case sprmSLnc: psep->lnc = val; break;
+		case sprmSGrpfIhdt: psep->grpfIhdt = val; break;
+		case sprmSNLnnMod: psep->nLnnMod = val; break;
+		case sprmSDxaLnn: psep->dxaLnn = val; break;
+		case sprmSDyaHdrTop: psep->dyaHdrTop = val; break;
+		case sprmSDyaHdrBottom: psep->dyaHdrBottom = val; break;
+		case sprmSLBetween: psep->fLBetween = val; break;
+		case sprmSVjc: psep->vjc = val; break;
+		case sprmSLnnMin: psep->lnnMin = val; break;
+		case sprmSPgnStart: psep->pgnStart = val; break;
+
+		case sprmTJc: ptap->jc = val; break;
+		case sprmTDyaRowHeight: ptap->dyaRowHeight = val; break;
+		default:
+			if (dnsprm[sprm].cch != 0)
+				return fFalse;
+			break;
+		}
+	return fTrue;
+}
+#endif
+
 SetPropFromSprmVal(prgbProps, sprm, val)
 char * prgbProps;
 int sprm, val;
@@ -2182,14 +2286,25 @@ int sprm, val;
 	switch (esprm.spra)
 		{
 	case spraWord:
+		#ifdef OPUS_X64
+		(void)OpusSetNativePropValue(prgbProps, sprm, val);
+		#else
 		bltb(&val, prgbProps + esprm.b, 2);
+		#endif
 		break;
 
 	case spraByte:
+		#ifdef OPUS_X64
+		(void)OpusSetNativePropValue(prgbProps, sprm, val);
+		#else
 		*(prgbProps + esprm.b) = val;
+		#endif
 		break;
 
 	case spraBit:
+		#ifdef OPUS_X64
+		(void)OpusSetNativePropValue(prgbProps, sprm, val);
+		#else
 		/* WARNING: shift is machine-dependent */
 #ifdef WIN
 		if (val)
@@ -2202,6 +2317,7 @@ int sprm, val;
 		else
 			*(int *) prgbProps &= ~(1 << (15 - esprm.b));
 #endif /* WIN / MAC */
+		#endif /* OPUS_X64 */
 		break;
 
 	case spraCFtc:
@@ -2460,5 +2576,3 @@ inval page view */
 		pprl += cchSprm;
 		}
 }
-
-

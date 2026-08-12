@@ -1275,6 +1275,7 @@ int     fn;
 char    st[];
 {
 	struct FCB **hfcb = mpfnhfcb [fn];
+	int cbNew;
 
 	Assert( hfcb != NULL );
 	Assert( cwFCB * sizeof (int) == sizeof (struct FCB) );
@@ -1286,10 +1287,13 @@ char    st[];
 		return fFalse;
 		}
 
-	/* cwFCB includes stFile[2], so subtract 2 but add 1 for st[0] */
-/* this is a hack to prevent heap movement when the scratch file becomes real */
-	if (st [0] > (*hfcb)->stFile [0] &&
-			!FChngSizeHCw( hfcb, cwFCB + CwFromCch(st[0] - 1), fTrue ))
+	/* stFile already contains its length byte and one payload byte.  Size the
+	   variable tail in bytes so this remains correct for both Win16 words and
+	   the native-int OPUS_X64 heap.  The pre-grown scratch FCB still avoids a
+	   heap move when it receives its real name. */
+	cbNew = sizeof(struct FCB) + st[0] - 1;
+	if (cbNew > CbOfH(hfcb) &&
+			!FChngSizeHCb(hfcb, cbNew, fTrue))
 		return fFalse;
 	bltbyte( st, (*hfcb)->stFile, st[0] + 1);
 	return fTrue;

@@ -35,6 +35,7 @@
 #define NOFONT
 #define NOMETAFILE
 
+#include <stdlib.h>
 #include "word.h"
 DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "version.h"
@@ -48,6 +49,9 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "ch.h"
 #include "ruler.h"
 #include "debug.h"
+#ifdef OPUS_X64
+#include "opus_doc_codec.h"
+#endif
 #include "format.h"
 #include "screen.h"
 #include "wininfo.h"
@@ -125,6 +129,541 @@ extern FC               FcAppendRgchToFn();
 struct STTB      **HsttbPropeFromStsh();
 struct DTTM DttmCur();
 struct PLC **HplcReadPlcf();
+
+#ifdef OPUS_X64
+static struct STTB **HsttbFromWin16StyleTable(wire, byteCount,
+		expectedEntries, tableKind)
+const unsigned char *wire;
+size_t byteCount;
+size_t expectedEntries;
+int tableKind; /* 0 name, 1 CHPX, 2 PAPX */
+{
+	struct STTB **hsttb;
+	size_t offset, index;
+	char st[256];
+
+	if (wire == NULL || byteCount < 2 ||
+		((size_t)wire[0] | ((size_t)wire[1] << 8)) != byteCount)
+		return hNil;
+	hsttb = HsttbInit1(CwFromCch((int)byteCount - 2), 128, 0,
+		fTrue, fTrue);
+	if (hsttb == hNil)
+		hsttb = HsttbInit1(CwFromCch((int)byteCount - 2), 0, 0,
+			fTrue, fTrue);
+	if (hsttb == hNil)
+		return hNil;
+	(*hsttb)->fNoShrink = fTrue;
+	for (offset = 2, index = 0; offset < byteCount; ++index)
+		{
+		size_t length = wire[offset++];
+		if (index >= expectedEntries ||
+			(length != 0xff && length > byteCount - offset))
+			goto Bad;
+		st[0] = (char)length;
+		if (tableKind == 1 && length != 0xff)
+			{
+			struct OpusWin16Chp decoded;
+			struct CHP chp;
+			if (!OpusDecodeWin16Chpx(wire + offset, length, &decoded) ||
+				cbCHP > 254)
+				goto Bad;
+			SetWords(&chp, 0, cwCHP);
+			chp.fBold = decoded.f_bold;
+			chp.fItalic = decoded.f_italic;
+			chp.fStrike = decoded.f_strike;
+			chp.fOutline = decoded.f_outline;
+			chp.fFldVanish = decoded.f_fld_vanish;
+			chp.fSmallCaps = decoded.f_small_caps;
+			chp.fCaps = decoded.f_caps;
+			chp.fVanish = decoded.f_vanish;
+			chp.fRMark = decoded.f_rmark;
+			chp.fSpec = decoded.f_spec;
+			chp.fsIco = decoded.fs_ico;
+			chp.fsFtc = decoded.fs_ftc;
+			chp.fsHps = decoded.fs_hps;
+			chp.fsKul = decoded.fs_kul;
+			chp.fsPos = decoded.fs_pos;
+			chp.fsSpace = decoded.fs_space;
+			chp.ftc = decoded.ftc;
+			chp.hps = decoded.hps;
+			chp.hpsPos = decoded.hps_pos;
+			chp.qpsSpace = decoded.qps_space;
+			chp.ico = decoded.ico;
+			chp.kul = decoded.kul;
+			chp.fSysVanish = decoded.f_sys_vanish;
+			chp.fcPic = decoded.fc_pic;
+			st[0] = (char)cbCHP;
+			bltbyte(&chp, st + 1, cbCHP);
+			offset += length;
+			}
+		else if (tableKind == 2 && length != 0xff)
+			{
+			struct OpusWin16Phe decoded;
+			struct PHE phe;
+			size_t nativeLength;
+			if (length < 1 + OPUS_WIN16_PHE_SIZE ||
+				!OpusDecodeWin16Phe(wire + offset + 1,
+					OPUS_WIN16_PHE_SIZE, &decoded))
+				goto Bad;
+			nativeLength = length + cbPHE - OPUS_WIN16_PHE_SIZE;
+			if (nativeLength > 254)
+				goto Bad;
+			SetWords(&phe, 0, cwPHE);
+			phe.fUnk = decoded.f_unk;
+			phe.fDiffLines = decoded.f_diff_lines;
+			phe.clMac = decoded.cl_mac;
+			phe.dxaCol = decoded.dxa_col;
+			phe.dylLine = decoded.dyl_line;
+			st[0] = (char)nativeLength;
+			st[1] = (char)wire[offset];
+			bltbyte(&phe, st + 2, cbPHE);
+			bltbyte(wire + offset + 1 + OPUS_WIN16_PHE_SIZE,
+				st + 2 + cbPHE, length - 1 - OPUS_WIN16_PHE_SIZE);
+			offset += length;
+			}
+		else if (length != 0xff && length != 0)
+			{
+			bltbyte(wire + offset, st + 1, length);
+			offset += length;
+			}
+		if (!FInsStInSttb1(hsttb, (int)index, st, NULL))
+			goto Bad;
+		}
+	if (index != expectedEntries)
+		goto Bad;
+	CloseUpSttb(hsttb);
+	return hsttb;
+Bad:
+	FreeHsttb(hsttb);
+	return hNil;
+}
+
+static BOOL FReadWin16Stsh(fn, pfib, pstsh)
+int fn;
+const struct FIB *pfib;
+struct STSH *pstsh;
+{
+	unsigned char *wire = NULL;
+	struct OpusWin16Estcp *decoded = NULL;
+	struct OpusWin16StshLayout layout;
+	struct STTB **tables[3];
+	struct PL **hplestcp = hNil;
+	size_t i;
+	BOOL result = fFalse;
+
+	tables[0] = tables[1] = tables[2] = hNil;
+	if (pfib->fcStshf < 0 || pfib->cbStshf < 10 ||
+		pfib->fcStshf > PfcbFn(fn)->cbMac ||
+		pfib->cbStshf > PfcbFn(fn)->cbMac - pfib->fcStshf)
+		return fFalse;
+	wire = (unsigned char *)malloc(pfib->cbStshf);
+	if (wire == NULL)
+		return fFalse;
+	SetFnPos(fn, pfib->fcStshf);
+	ReadRgchFromFn(fn, wire, pfib->cbStshf);
+	if (!OpusDecodeWin16StshEstcp(wire, pfib->cbStshf, &layout,
+			NULL, 0))
+		goto Done;
+	decoded = (struct OpusWin16Estcp *)malloc(
+		layout.estcp_count * sizeof(*decoded));
+	if (layout.estcp_count != 0 && decoded == NULL)
+		goto Done;
+	if (!OpusDecodeWin16StshEstcp(wire, pfib->cbStshf, &layout,
+			decoded, layout.estcp_count))
+		goto Done;
+	tables[0] = HsttbFromWin16StyleTable(wire + layout.name_offset,
+		layout.name_size, layout.estcp_count, 0);
+	tables[1] = HsttbFromWin16StyleTable(wire + layout.chpx_offset,
+		layout.chpx_size, layout.estcp_count, 1);
+	tables[2] = HsttbFromWin16StyleTable(wire + layout.papx_offset,
+		layout.papx_size, layout.estcp_count, 2);
+	if (tables[0] == hNil || tables[1] == hNil || tables[2] == hNil)
+		goto Done;
+	hplestcp = HplInit(cbESTCP, layout.estcp_count);
+	if (hplestcp == hNil)
+		goto Done;
+	for (i = 0; i < layout.estcp_count; ++i)
+		{
+		struct ESTCP estcp;
+		estcp.stcNext = decoded[i].stc_next;
+		estcp.stcBase = decoded[i].stc_base;
+		if (!FInsertInPl(hplestcp, (int)i, &estcp))
+			goto Done;
+		}
+	pstsh->cstcStd = layout.cstc_std;
+	pstsh->hsttbName = tables[0]; tables[0] = hNil;
+	pstsh->hsttbChpx = tables[1]; tables[1] = hNil;
+	pstsh->hsttbPapx = tables[2]; tables[2] = hNil;
+	pstsh->hplestcp = hplestcp; hplestcp = hNil;
+	result = fTrue;
+Done:
+	for (i = 0; i < 3; ++i)
+		if (tables[i] != hNil) FreeHsttb(tables[i]);
+	if (hplestcp != hNil) FreeHpl(hplestcp);
+	free(decoded);
+	free(wire);
+	return result;
+}
+
+static BOOL FReadWin16Dop(fn, pfib, pdop)
+int fn;
+const struct FIB *pfib;
+struct DOP *pdop;
+{
+	unsigned char wire[OPUS_WIN16_DOP_SIZE];
+	struct OpusWin16Dop decoded;
+
+	if (pfib->fcDop < 0 || pfib->cbDop != OPUS_WIN16_DOP_SIZE ||
+		pfib->fcDop > PfcbFn(fn)->cbMac ||
+		pfib->cbDop > PfcbFn(fn)->cbMac - pfib->fcDop)
+		return fFalse;
+	SetFnPos(fn, pfib->fcDop);
+	ReadRgchFromFn(fn, wire, sizeof(wire));
+	if (!OpusDecodeWin16Dop(wire, sizeof(wire), &decoded))
+		return fFalse;
+
+	SetWords(pdop, 0, cwDOP);
+	pdop->fFacingPages = decoded.f_facing_pages;
+	pdop->fWidowControl = decoded.f_widow_control;
+	pdop->fpc = decoded.fpc;
+	pdop->fWide = decoded.f_wide;
+	pdop->grpfIhdt = decoded.grpf_ihdt;
+	pdop->fFtnRestart = decoded.f_ftn_restart;
+	pdop->nFtn = decoded.n_ftn;
+	pdop->irmBar = decoded.irm_bar;
+	pdop->irmProps = decoded.irm_props;
+	pdop->fRevMarking = decoded.f_rev_marking;
+	pdop->fBackup = decoded.f_backup;
+	pdop->fExactCWords = decoded.f_exact_c_words;
+	pdop->fPagHidden = decoded.f_pag_hidden;
+	pdop->fPagResults = decoded.f_pag_results;
+	pdop->fLockAtn = decoded.f_lock_atn;
+	pdop->fMirrorMargins = decoded.f_mirror_margins;
+	pdop->fSpares = decoded.f_spares;
+	pdop->yaPage = decoded.ya_page;
+	pdop->xaPage = decoded.xa_page;
+	pdop->dyaTop = decoded.dya_top;
+	pdop->dxaLeft = decoded.dxa_left;
+	pdop->dyaBottom = decoded.dya_bottom;
+	pdop->dxaRight = decoded.dxa_right;
+	pdop->dxaGutter = decoded.dxa_gutter;
+	pdop->dxaTab = decoded.dxa_tab;
+	pdop->wSpare = decoded.w_spare;
+	pdop->dxaHotZ = decoded.dxa_hot_z;
+	pdop->rgwSpare[0] = decoded.rgw_spare[0];
+	pdop->rgwSpare[1] = decoded.rgw_spare[1];
+	pdop->dttmCreated.lDttm = decoded.dttm_created;
+	pdop->dttmRevised.lDttm = decoded.dttm_revised;
+	pdop->dttmLastPrint.lDttm = decoded.dttm_last_print;
+	pdop->nRevision = decoded.n_revision;
+	pdop->tmEdited = decoded.tm_edited;
+	pdop->cWords = decoded.c_words;
+	pdop->cCh = decoded.c_ch;
+	pdop->cPg = decoded.c_pg;
+	pdop->rgwSpareDocSum[0] = decoded.rgw_spare_doc_sum[0];
+	pdop->rgwSpareDocSum[1] = decoded.rgw_spare_doc_sum[1];
+	return fTrue;
+}
+
+/* Construct a host-width PLC only after its CPs and records have been fully
+   decoded.  This keeps the historical interleaved CP32/record bytes out of
+   the native external-PLC storage layout. */
+static struct PLC **HplcFromWin16Decoded(cps, entryCount, records, cbRecord)
+const int32_t *cps;
+size_t entryCount;
+const void *records;
+int cbRecord;
+{
+	struct PLC **hplc;
+	const unsigned char *recordBytes = (const unsigned char *)records;
+	size_t i;
+
+	if (cps == NULL || entryCount > 0x7fff || cbRecord < 0 ||
+		(entryCount != 0 && cbRecord != 0 && records == NULL))
+		return hNil;
+	hplc = HplcInit(cbRecord, (int)entryCount, (CP)cps[0], fTrue);
+	if (hplc == hNil)
+		return hNil;
+	if (entryCount != 0 && !FOpenPlc(hplc, 0, (int)entryCount))
+		goto Bad;
+	for (i = 0; i <= entryCount; ++i)
+		PutCpPlc(hplc, (int)i, (CP)cps[i]);
+	if (cbRecord != 0)
+		for (i = 0; i < entryCount; ++i)
+			/* PutPlcLast ignores its apparent arguments and writes through the
+			   process-global fast-PLC cache populated by a preceding GetPlc.
+			   This constructor has no such GetPlc; using it here reused an
+			   unrelated (and sometimes expired stack) source pointer. */
+			PutPlc(hplc, (int)i, recordBytes + i * cbRecord);
+	return hplc;
+Bad:
+	FreeHplc(hplc);
+	return hNil;
+}
+
+static struct PLC **HplcReadWin16Plcbte(fn, fc, cbTotal)
+int fn;
+FC fc;
+uns cbTotal;
+{
+	unsigned char *wire = NULL;
+	int32_t *cps = NULL;
+	uint16_t *pns = NULL;
+	struct BTE *nativeRecords = NULL;
+	struct PLC **hplc = hNil;
+	size_t entries, decodedEntries, i;
+
+	if (fc < 0 || cbTotal < 4 || (cbTotal - 4) % 6 != 0 ||
+		fc > PfcbFn(fn)->cbMac || cbTotal > PfcbFn(fn)->cbMac - fc)
+		return hNil;
+	entries = (cbTotal - 4) / 6;
+	wire = (unsigned char *)malloc(cbTotal);
+	cps = (int32_t *)malloc((entries + 1) * sizeof(*cps));
+	if (entries != 0)
+		{
+		pns = (uint16_t *)malloc(entries * sizeof(*pns));
+		nativeRecords = (struct BTE *)calloc(entries, sizeof(*nativeRecords));
+		}
+	if (wire == NULL || cps == NULL ||
+		(entries != 0 && (pns == NULL || nativeRecords == NULL)))
+		goto Done;
+	SetFnPos(fn, fc);
+	ReadRgchFromFn(fn, wire, cbTotal);
+	if (!OpusDecodeWin16Plcbte(wire, cbTotal, cps, entries + 1,
+			pns, entries, &decodedEntries) || decodedEntries != entries)
+		goto Done;
+	for (i = 0; i < entries; ++i)
+		nativeRecords[i].pn = pns[i];
+	hplc = HplcFromWin16Decoded(cps, entries, nativeRecords, cbBTE);
+Done:
+	free(nativeRecords);
+	free(pns);
+	free(cps);
+	free(wire);
+	return hplc;
+}
+
+static struct PLC **HplcReadWin16Plcfsed(fn, fc, cbTotal)
+int fn;
+FC fc;
+uns cbTotal;
+{
+	unsigned char *wire = NULL;
+	int32_t *cps = NULL;
+	struct OpusWin16Sed *decoded = NULL;
+	struct SED *nativeRecords = NULL;
+	struct PLC **hplc = hNil;
+	size_t entries, decodedEntries, i;
+
+	if (fc < 0 || cbTotal < 4 || (cbTotal - 4) % 10 != 0 ||
+		fc > PfcbFn(fn)->cbMac || cbTotal > PfcbFn(fn)->cbMac - fc)
+		return hNil;
+	entries = (cbTotal - 4) / 10;
+	wire = (unsigned char *)malloc(cbTotal);
+	cps = (int32_t *)malloc((entries + 1) * sizeof(*cps));
+	if (entries != 0)
+		{
+		decoded = (struct OpusWin16Sed *)malloc(entries * sizeof(*decoded));
+		nativeRecords = (struct SED *)calloc(entries, sizeof(*nativeRecords));
+		}
+	if (wire == NULL || cps == NULL ||
+		(entries != 0 && (decoded == NULL || nativeRecords == NULL)))
+		goto Done;
+	SetFnPos(fn, fc);
+	ReadRgchFromFn(fn, wire, cbTotal);
+	if (!OpusDecodeWin16Plcfsed(wire, cbTotal, cps, entries + 1,
+			decoded, entries, &decodedEntries) || decodedEntries != entries)
+		goto Done;
+	for (i = 0; i < entries; ++i)
+		{
+		nativeRecords[i].fSpare = decoded[i].f_spare;
+		nativeRecords[i].fUnk = decoded[i].f_unk;
+		nativeRecords[i].fn = decoded[i].fn;
+		nativeRecords[i].fcSepx = decoded[i].fc_sepx;
+		}
+	hplc = HplcFromWin16Decoded(cps, entries, nativeRecords, cbSED);
+Done:
+	free(nativeRecords);
+	free(decoded);
+	free(cps);
+	free(wire);
+	return hplc;
+}
+
+static struct PLC **HplcReadWin16Plcfpgd(fn, fc, cbTotal)
+int fn;
+FC fc;
+uns cbTotal;
+{
+	unsigned char *wire = NULL;
+	int32_t *cps = NULL;
+	struct OpusWin16Pgd *decoded = NULL;
+	struct PGD *nativeRecords = NULL;
+	struct PLC **hplc = hNil;
+	size_t entries, decodedEntries, i;
+
+	if (fc < 0 || cbTotal < 4 || (cbTotal - 4) % 14 != 0 ||
+		fc > PfcbFn(fn)->cbMac || cbTotal > PfcbFn(fn)->cbMac - fc)
+		return hNil;
+	entries = (cbTotal - 4) / 14;
+	wire = (unsigned char *)malloc(cbTotal);
+	cps = (int32_t *)malloc((entries + 1) * sizeof(*cps));
+	if (entries != 0)
+		{
+		decoded = (struct OpusWin16Pgd *)malloc(entries * sizeof(*decoded));
+		nativeRecords = (struct PGD *)calloc(entries, sizeof(*nativeRecords));
+		}
+	if (wire == NULL || cps == NULL ||
+		(entries != 0 && (decoded == NULL || nativeRecords == NULL)))
+		goto Done;
+	SetFnPos(fn, fc);
+	ReadRgchFromFn(fn, wire, cbTotal);
+	if (!OpusDecodeWin16Plcfpgd(wire, cbTotal, cps, entries + 1,
+			decoded, entries, &decodedEntries) || decodedEntries != entries)
+		goto Done;
+	for (i = 0; i < entries; ++i)
+		{
+		nativeRecords[i].fContinue = decoded[i].f_continue;
+		nativeRecords[i].fUnk = decoded[i].f_unk;
+		nativeRecords[i].fRight = decoded[i].f_right;
+		nativeRecords[i].fPgnRestart = decoded[i].f_pgn_restart;
+		nativeRecords[i].fEmptyPage = decoded[i].f_empty_page;
+		nativeRecords[i].fAllFtn = decoded[i].f_all_ftn;
+		nativeRecords[i].fGhost = decoded[i].f_ghost;
+		nativeRecords[i].bkc = decoded[i].bkc;
+		nativeRecords[i].lnn = decoded[i].lnn;
+		nativeRecords[i].cl = decoded[i].cl;
+		nativeRecords[i].pgn = decoded[i].pgn;
+		nativeRecords[i].dcpDepend = decoded[i].dcp_depend;
+		}
+	hplc = HplcFromWin16Decoded(cps, entries, nativeRecords, cbPGD);
+Done:
+	free(nativeRecords);
+	free(decoded);
+	free(cps);
+	free(wire);
+	return hplc;
+}
+
+static struct PLC **HplcReadWin16Plcffld(fn, fc, cbTotal)
+int fn;
+FC fc;
+uns cbTotal;
+{
+	unsigned char *wire = NULL;
+	int32_t *cps = NULL;
+	struct OpusWin16Fld *decoded = NULL;
+	struct FLD *nativeRecords = NULL;
+	struct PLC **hplc = hNil;
+	size_t entries, decodedEntries, i;
+
+	if (fc < 0 || cbTotal < 4 || (cbTotal - 4) % 6 != 0 ||
+		fc > PfcbFn(fn)->cbMac || cbTotal > PfcbFn(fn)->cbMac - fc)
+		return hNil;
+	entries = (cbTotal - 4) / 6;
+	wire = (unsigned char *)malloc(cbTotal);
+	cps = (int32_t *)malloc((entries + 1) * sizeof(*cps));
+	if (entries != 0)
+		{
+		decoded = (struct OpusWin16Fld *)malloc(entries * sizeof(*decoded));
+		nativeRecords = (struct FLD *)calloc(entries, sizeof(*nativeRecords));
+		}
+	if (wire == NULL || cps == NULL ||
+		(entries != 0 && (decoded == NULL || nativeRecords == NULL)))
+		goto Done;
+	SetFnPos(fn, fc);
+	ReadRgchFromFn(fn, wire, cbTotal);
+	if (!OpusDecodeWin16Plcffld(wire, cbTotal, cps, entries + 1,
+			decoded, entries, &decodedEntries) || decodedEntries != entries)
+		goto Done;
+	for (i = 0; i < entries; ++i)
+		{
+		nativeRecords[i].ch = decoded[i].ch;
+		nativeRecords[i].fDirty = decoded[i].f_dirty;
+		nativeRecords[i].bData = decoded[i].data;
+		}
+	hplc = HplcFromWin16Decoded(cps, entries, nativeRecords, cbFLD);
+Done:
+	free(nativeRecords);
+	free(decoded);
+	free(cps);
+	free(wire);
+	return hplc;
+}
+
+static struct PLC **HplcReadWin16Plcfbkf(fn, fc, cbTotal)
+int fn;
+FC fc;
+uns cbTotal;
+{
+	unsigned char *wire = NULL;
+	int32_t *cps = NULL;
+	struct OpusWin16Bkf *decoded = NULL;
+	struct BKF *nativeRecords = NULL;
+	struct PLC **hplc = hNil;
+	size_t entries, decodedEntries, i;
+
+	if (fc < 0 || cbTotal < 4 || (cbTotal - 4) % 6 != 0 ||
+		fc > PfcbFn(fn)->cbMac || cbTotal > PfcbFn(fn)->cbMac - fc)
+		return hNil;
+	entries = (cbTotal - 4) / 6;
+	wire = (unsigned char *)malloc(cbTotal);
+	cps = (int32_t *)malloc((entries + 1) * sizeof(*cps));
+	if (entries != 0)
+		{
+		decoded = (struct OpusWin16Bkf *)malloc(entries * sizeof(*decoded));
+		nativeRecords = (struct BKF *)calloc(entries, sizeof(*nativeRecords));
+		}
+	if (wire == NULL || cps == NULL ||
+		(entries != 0 && (decoded == NULL || nativeRecords == NULL)))
+		goto Done;
+	SetFnPos(fn, fc);
+	ReadRgchFromFn(fn, wire, cbTotal);
+	if (!OpusDecodeWin16Plcfbkf(wire, cbTotal, cps, entries + 1,
+			decoded, entries, &decodedEntries) || decodedEntries != entries)
+		goto Done;
+	for (i = 0; i < entries; ++i)
+		nativeRecords[i].ibkl = decoded[i].ibkl;
+	hplc = HplcFromWin16Decoded(cps, entries, nativeRecords, cbBKF);
+Done:
+	free(nativeRecords);
+	free(decoded);
+	free(cps);
+	free(wire);
+	return hplc;
+}
+
+static struct PLC **HplcReadWin16CpOnly(fn, fc, cbTotal)
+int fn;
+FC fc;
+uns cbTotal;
+{
+	unsigned char *wire = NULL;
+	int32_t *cps = NULL;
+	const unsigned char *records;
+	struct PLC **hplc = hNil;
+	size_t entries, decodedEntries;
+
+	if (fc < 0 || cbTotal < 4 || cbTotal % 4 != 0 ||
+		fc > PfcbFn(fn)->cbMac || cbTotal > PfcbFn(fn)->cbMac - fc)
+		return hNil;
+	entries = cbTotal / 4 - 1;
+	wire = (unsigned char *)malloc(cbTotal);
+	cps = (int32_t *)malloc((entries + 1) * sizeof(*cps));
+	if (wire == NULL || cps == NULL)
+		goto Done;
+	SetFnPos(fn, fc);
+	ReadRgchFromFn(fn, wire, cbTotal);
+	if (!OpusDecodeWin16PlcHeader(wire, cbTotal, 0, cps, entries + 1,
+			&records, &decodedEntries) || decodedEntries != entries)
+		goto Done;
+	hplc = HplcFromWin16Decoded(cps, entries, NULL, 0);
+Done:
+	free(cps);
+	free(wire);
+	return hplc;
+}
+#endif
 
 
 /* D O C  C R E A T E  F N */
@@ -310,6 +849,15 @@ struct SELS *psels;
 		{
 		struct SED sed;
 		int ised;
+		#ifdef OPUS_X64
+		if (PfcbFn(fn)->fWin16Wire)
+			{
+			if (FNoHeap(dod.hplcsed = HplcReadWin16Plcfsed(fn,
+					fib.fcPlcfsed, fib.cbPlcfsed)))
+				goto ErrRet1;
+			}
+		else
+		#endif
 		if (FNoHeap ( dod.hplcsed =
 				HplcReadPlcf(fn, fib.fcPlcfsed, fib.cbPlcfsed, cbSED)))
 			goto ErrRet1;
@@ -343,6 +891,15 @@ struct SELS *psels;
 	/*  page table */
 	if (fib.cbPlcfpgd)
 		{
+		#ifdef OPUS_X64
+		if (PfcbFn(fn)->fWin16Wire)
+			{
+			if (FNoHeap(dod.hplcpgd = HplcReadWin16Plcfpgd(fn,
+					fib.fcPlcfpgd, fib.cbPlcfpgd)))
+				goto ErrRet1;
+			}
+		else
+		#endif
 		if (FNoHeap ( dod.hplcpgd =
 				HplcReadPlcf(fn, fib.fcPlcfpgd, fib.cbPlcfpgd, cbPGD)))
 			goto ErrRet1;
@@ -360,6 +917,15 @@ struct SELS *psels;
 	/*  fields */
 	if (fib.cbPlcffldMom)
 		{
+		#ifdef OPUS_X64
+		if (PfcbFn(fn)->fWin16Wire)
+			{
+			if (FNoHeap(dod.hplcfld = HplcReadWin16Plcffld(fn,
+					fib.fcPlcffldMom, fib.cbPlcffldMom)))
+				goto ErrRet1;
+			}
+		else
+		#endif
 		if (FNoHeap( dod.hplcfld =
 				HplcReadPlcf(fn, fib.fcPlcffldMom, fib.cbPlcffldMom, cbFLD)))
 			goto ErrRet1;
@@ -373,12 +939,26 @@ struct SELS *psels;
 		if (FNoHeap ( dod.hsttbBkmk =
 				HsttbReadSttbfFromFile(fn,fib.fcSttbfbkmk,fTrue,fFalse,0)))
 			goto ErrRet1;
-		if (FNoHeap ( dod.hplcbkf =
-				HplcReadPlcf(fn, fib.fcPlcfbkf, fib.cbPlcfbkf, cbBKF)))
+		#ifdef OPUS_X64
+		if (PfcbFn(fn)->fWin16Wire)
+			dod.hplcbkf = HplcReadWin16Plcfbkf(fn,
+				fib.fcPlcfbkf, fib.cbPlcfbkf);
+		else
+		#endif
+			dod.hplcbkf = HplcReadPlcf(fn, fib.fcPlcfbkf,
+				fib.cbPlcfbkf, cbBKF);
+		if (FNoHeap(dod.hplcbkf))
 			goto ErrRet1;
 		Win((*dod.hplcbkf)->fMult = fTrue);
-		if (FNoHeap ( dod.hplcbkl =
-				HplcReadPlcf(fn, fib.fcPlcfbkl, fib.cbPlcfbkl, cbBKL)))
+		#ifdef OPUS_X64
+		if (PfcbFn(fn)->fWin16Wire)
+			dod.hplcbkl = HplcReadWin16CpOnly(fn,
+				fib.fcPlcfbkl, fib.cbPlcfbkl);
+		else
+		#endif
+			dod.hplcbkl = HplcReadPlcf(fn, fib.fcPlcfbkl,
+				fib.cbPlcfbkl, cbBKL);
+		if (FNoHeap(dod.hplcbkl))
 			goto ErrRet1;
 		Win((*dod.hplcbkl)->fMult = fTrue);
 		}
@@ -390,9 +970,19 @@ struct SELS *psels;
 		if (FNoHeap ( dod.hsttbGlsy =
 				HsttbReadSttbfFromFile(fn,fib.fcSttbfglsy,fTrue,fFalse,0)))
 			goto ErrRet1;
+		#ifdef OPUS_X64
+		if (PfcbFn(fn)->fWin16Wire)
+			dod.hplcglsy = HplcReadWin16CpOnly(fn,
+				fib.fcPlcfglsy, fib.cbPlcfglsy);
+		else
+		#endif
 		if (FNoHeap ( dod.hplcglsy =
 				HplcReadPlcf(fn,fib.fcPlcfglsy,fib.cbPlcfglsy, 0)))
 			goto ErrRet1;
+		#ifdef OPUS_X64
+		if (PfcbFn(fn)->fWin16Wire && FNoHeap(dod.hplcglsy))
+			goto ErrRet1;
+		#endif
 		}
 
 	/* If the document has a font table, load it, add its fonts
@@ -416,6 +1006,15 @@ struct SELS *psels;
 		}
 
 	/*  style sheet */
+	#ifdef OPUS_X64
+	if (PfcbFn(fn)->fWin16Wire)
+		{
+		if (!FReadWin16Stsh(fn, &fib, &dod.stsh))
+			goto ErrRet1;
+		}
+	else
+		{
+	#endif
 	SetFnPos(fn, fib.fcStshf);
 	ReadRgchFromFn(fn, &dod.stsh.cstcStd, sizeof(int));
 
@@ -434,6 +1033,9 @@ struct SELS *psels;
 	if (FNoHeap ( dod.stsh.hplestcp =
 			HplReadPlf(fn, fcNil, cbESTCP)))
 		goto ErrRet1;
+	#ifdef OPUS_X64
+		}
+	#endif
 
 	/* cleanup the hsttbPapx, so that papx.paph.fStyleDirty = fFalse. It may
 		be fTrue because style changes that happened in the previous editing
@@ -462,8 +1064,20 @@ struct SELS *psels;
 		dod.fEnvDirty = FEnvDirty(fn, fib.fcPrEnv, fib.cbPrEnv);
 
 	/*  Read document properties */
+	#ifdef OPUS_X64
+	if (PfcbFn(fn)->fWin16Wire)
+		{
+		if (!FReadWin16Dop(fn, &fib, &dod.dop))
+			goto ErrRet1;
+		}
+	else
+		{
+	#endif
 	SetFnPos(fn, fib.fcDop);
 	ReadRgchFromFn(fn, &dod.dop, min (fib.cbDop, cbDOP));
+	#ifdef OPUS_X64
+		}
+	#endif
 
 	/*  associated strings table */
 	if (fib.cbSttbfAssoc != 0)
@@ -503,23 +1117,47 @@ struct SELS *psels;
 
 		/*  Read in the subdoc's plc */
 		/*  must follow Truncate since plc does not include extra eop */
-		if (FNoHeap( hplcfnd = PdodDoc(docFtn)->hplcfnd =
-				HplcReadPlcf(fn, fib.fcPlcffndTxt, fib.cbPlcffndTxt, 0)))
+		#ifdef OPUS_X64
+		if (PfcbFn(fn)->fWin16Wire)
+			hplcfnd = HplcReadWin16CpOnly(fn,
+				fib.fcPlcffndTxt, fib.cbPlcffndTxt);
+		else
+		#endif
+			hplcfnd = HplcReadPlcf(fn, fib.fcPlcffndTxt,
+				fib.cbPlcffndTxt, 0);
+		if (FNoHeap(PdodDoc(docFtn)->hplcfnd = hplcfnd))
 			goto ErrRet2;
 		Win((*hplcfnd)->fMult = fTrue);
 
 		if (fib.cbPlcffldFtn)
 			{
-			if (FNoHeap( hplcfld = PdodDoc(docFtn)->hplcfld =
-					HplcReadPlcf(fn, fib.fcPlcffldFtn, fib.cbPlcffldFtn, cbFLD)))
+			#ifdef OPUS_X64
+			if (PfcbFn(fn)->fWin16Wire)
+				hplcfld = HplcReadWin16Plcffld(fn,
+					fib.fcPlcffldFtn, fib.cbPlcffldFtn);
+			else
+			#endif
+				hplcfld = HplcReadPlcf(fn, fib.fcPlcffldFtn,
+					fib.cbPlcffldFtn, cbFLD);
+			if (FNoHeap(PdodDoc(docFtn)->hplcfld = hplcfld))
 				goto ErrRet2;
 			else
 				ResetFieldsHplcfld (hplcfld);
 			}
 
-		if (fib.cbPlcfpgdFtn && FNoHeap( hplcpgd = PdodDoc(docFtn)->hplcpgd =
-				HplcReadPlcf(fn, fib.fcPlcfpgdFtn, fib.cbPlcfpgdFtn, cbPGD)))
-			goto ErrRet2;
+		if (fib.cbPlcfpgdFtn)
+			{
+			#ifdef OPUS_X64
+			if (PfcbFn(fn)->fWin16Wire)
+				hplcpgd = HplcReadWin16Plcfpgd(fn,
+					fib.fcPlcfpgdFtn, fib.cbPlcfpgdFtn);
+			else
+			#endif
+				hplcpgd = HplcReadPlcf(fn, fib.fcPlcfpgdFtn,
+					fib.cbPlcfpgdFtn, cbPGD);
+			if (FNoHeap(PdodDoc(docFtn)->hplcpgd = hplcpgd))
+				goto ErrRet2;
+			}
 		CorrectDodPlcs (docFtn, CpMac2Doc (docFtn));
 	/* now get rid of extra chEop from DocCreateSub */
 		if (!FDelete(PcaSetDcp(&caDest, docFtn, CpMacDocEdit(docFtn), ccpEop)))
@@ -542,13 +1180,27 @@ struct SELS *psels;
 
 		/*  Now read in the subdoc's plc */
 		/*  must follow Truncate since plc does not include extra eop */
-		if (FNoHeap( PdodDoc(docHdr)->hplchdd =
-				HplcReadPlcf(fn, fib.fcPlcfhdd, fib.cbPlcfhdd, cbHDD)))
+		#ifdef OPUS_X64
+		if (PfcbFn(fn)->fWin16Wire)
+			PdodDoc(docHdr)->hplchdd = HplcReadWin16CpOnly(fn,
+				fib.fcPlcfhdd, fib.cbPlcfhdd);
+		else
+		#endif
+			PdodDoc(docHdr)->hplchdd = HplcReadPlcf(fn,
+				fib.fcPlcfhdd, fib.cbPlcfhdd, cbHDD);
+		if (FNoHeap(PdodDoc(docHdr)->hplchdd))
 			goto ErrRet2;
 		if (fib.cbPlcffldHdr)
 			{
-			if (FNoHeap( PdodDoc(docHdr)->hplcfld = hplcfld =
-					HplcReadPlcf(fn, fib.fcPlcffldHdr, fib.cbPlcffldHdr, cbFLD)))
+			#ifdef OPUS_X64
+			if (PfcbFn(fn)->fWin16Wire)
+				hplcfld = HplcReadWin16Plcffld(fn,
+					fib.fcPlcffldHdr, fib.cbPlcffldHdr);
+			else
+			#endif
+				hplcfld = HplcReadPlcf(fn, fib.fcPlcffldHdr,
+					fib.cbPlcffldHdr, cbFLD);
+			if (FNoHeap(PdodDoc(docHdr)->hplcfld = hplcfld))
 				goto ErrRet2;
 			else
 				ResetFieldsHplcfld (hplcfld);
@@ -628,8 +1280,15 @@ struct SELS *psels;
 
 		if (fib.cbPlcffldMcr)
 			{
-			if (FNoHeap( PdodDoc(docMcr)->hplcfld = hplcfld =
-					HplcReadPlcf(fn, fib.fcPlcffldMcr, fib.cbPlcffldMcr, cbFLD)))
+			#ifdef OPUS_X64
+			if (PfcbFn(fn)->fWin16Wire)
+				hplcfld = HplcReadWin16Plcffld(fn,
+					fib.fcPlcffldMcr, fib.cbPlcffldMcr);
+			else
+			#endif
+				hplcfld = HplcReadPlcf(fn, fib.fcPlcffldMcr,
+					fib.cbPlcffldMcr, cbFLD);
+			if (FNoHeap(PdodDoc(docMcr)->hplcfld = hplcfld))
 				goto ErrRet2;
 			else
 				ResetFieldsHplcfld (hplcfld);
@@ -659,15 +1318,29 @@ struct SELS *psels;
 
 		/*  Read in the subdoc's plc */
 		/*  must follow Truncate since plc does not include extra eop */
-		if (FNoHeap( hplcfnd = PdodDoc(docAtn)->hplcfnd =
-				HplcReadPlcf(fn, fib.fcPlcfandTxt, fib.cbPlcfandTxt, 0)))
+		#ifdef OPUS_X64
+		if (PfcbFn(fn)->fWin16Wire)
+			hplcfnd = HplcReadWin16CpOnly(fn,
+				fib.fcPlcfandTxt, fib.cbPlcfandTxt);
+		else
+		#endif
+			hplcfnd = HplcReadPlcf(fn, fib.fcPlcfandTxt,
+				fib.cbPlcfandTxt, 0);
+		if (FNoHeap(PdodDoc(docAtn)->hplcfnd = hplcfnd))
 			goto ErrRet2;
 		Win((*hplcfnd)->fMult = fTrue);
 
 		if (fib.cbPlcffldAtn)
 			{
-			if (FNoHeap( hplcfld = PdodDoc(docAtn)->hplcfld =
-					HplcReadPlcf(fn, fib.fcPlcffldAtn, fib.cbPlcffldAtn, cbFLD)))
+			#ifdef OPUS_X64
+			if (PfcbFn(fn)->fWin16Wire)
+				hplcfld = HplcReadWin16Plcffld(fn,
+					fib.fcPlcffldAtn, fib.cbPlcffldAtn);
+			else
+			#endif
+				hplcfld = HplcReadPlcf(fn, fib.fcPlcffldAtn,
+					fib.cbPlcffldAtn, cbFLD);
+			if (FNoHeap(PdodDoc(docAtn)->hplcfld = hplcfld))
 				goto ErrRet2;
 			else
 				ResetFieldsHplcfld (hplcfld);
@@ -685,7 +1358,7 @@ struct SELS *psels;
 		/* a DOT must have menu and keymap */
 		if (fib.cbCmds > 0)
 			{
-			if (!FReadCmds(fn, fib.fcCmds, hdod))
+			if (!FReadCmds(fn, fib.fcCmds, fib.cbCmds, hdod))
 				goto ErrRet2;
 			}
 		else
@@ -713,8 +1386,32 @@ struct SELS *psels;
 		struct WSS wss;
 		SetWords(&wss, 0, cwWSS);
 		SetFnPos(fn, fib.fcWss);
-		ReadRgchFromFn(fn, &wss, min(fib.cbWss, cbWSS));
-		wss.sels.doc = doc;
+		#ifdef OPUS_X64
+		if (PfcbFn(fn)->fWin16Wire)
+			{
+			unsigned char wire[OPUS_WIN16_WSS_SIZE];
+			struct OpusWin16Wss decoded;
+			if (fib.cbWss != OPUS_WIN16_WSS_SIZE)
+				goto ErrRet2;
+			ReadRgchFromFn(fn, wire, sizeof(wire));
+			if (!OpusDecodeWin16Wss(wire, sizeof(wire), &decoded))
+				goto ErrRet2;
+			wss.sels.sk = (decoded.selection_flags >> 10) & 0x3f;
+			wss.sels.fForward = decoded.f_forward;
+			wss.sels.fInsEnd = decoded.f_ins_end;
+			wss.sels.cpFirst = decoded.cp_first;
+			wss.sels.cpLim = decoded.cp_limit;
+			wss.sels.xpFirst = decoded.xp_first;
+			wss.sels.xpLim = decoded.xp_limit;
+			wss.sels.cpAnchor = decoded.cp_anchor;
+			wss.sels.sty = decoded.sty;
+			wss.sels.itcOppositeAnchor = decoded.itc_opposite_anchor;
+			wss.sels.cpAnchorShrink = decoded.cp_anchor_shrink;
+			}
+		else
+		#endif
+			ReadRgchFromFn(fn, &wss, min(fib.cbWss, cbWSS));
+		wss.sels.doc = doc; /* never trust the serialized runtime doc index */
 		*psels = wss.sels;
 		}
 
@@ -1495,9 +2192,15 @@ int *pfose;     /* explaination of error return (undefined if successful) */
 
 			if (!(grpfOst & fOstQuickRead))
 				{
-				if (FNoHeap ( hplcbteChp =
-						HplcReadPlcf(fn, fib.fcPlcfbteChpx,
-						fib.cbPlcfbteChpx, cbBTE)))
+				#ifdef OPUS_X64
+				if (pfcb->fWin16Wire)
+					hplcbteChp = HplcReadWin16Plcbte(fn,
+						fib.fcPlcfbteChpx, fib.cbPlcfbteChpx);
+				else
+				#endif
+					hplcbteChp = HplcReadPlcf(fn, fib.fcPlcfbteChpx,
+						fib.cbPlcfbteChpx, cbBTE);
+				if (FNoHeap(hplcbteChp))
 					goto ErrRet1;
 
 				if (fib.nFib >= 22 && !fib.fComplex && 
@@ -1505,9 +2208,15 @@ int *pfose;     /* explaination of error return (undefined if successful) */
 					if (!FFillMissingBtePns(fn, hplcbteChp, &fib, 0, fTrue /* CHP */))
 						goto ErrRet1;
 
-				if (FNoHeap ( hplcbtePap =
-						HplcReadPlcf(fn, fib.fcPlcfbtePapx,
-						fib.cbPlcfbtePapx, cbBTE)))
+				#ifdef OPUS_X64
+				if (pfcb->fWin16Wire)
+					hplcbtePap = HplcReadWin16Plcbte(fn,
+						fib.fcPlcfbtePapx, fib.cbPlcfbtePapx);
+				else
+				#endif
+					hplcbtePap = HplcReadPlcf(fn, fib.fcPlcfbtePapx,
+						fib.cbPlcfbtePapx, cbBTE);
+				if (FNoHeap(hplcbtePap))
 					{
 					FreeHplc (hplcbteChp);
 					goto ErrRet1;
@@ -1525,6 +2234,17 @@ int *pfose;     /* explaination of error return (undefined if successful) */
 				MeltHp();
 				}
 			}
+		#ifdef OPUS_MACOS
+		/* A recognizable packed FIB that failed FNativeFormat is an
+		   unsupported native document, not plain text.  This distinction is
+		   load-bearing while downstream Win16 PLC/FKP codecs are incomplete. */
+		else if (OpusLooksLikeWin16Fib(HpchGetPn(fn, 0),
+				OPUS_WIN16_FIB_SIZE))
+			{
+			if (pfose) *pfose = foseBadFile;
+			goto ErrRet1;
+			}
+		#endif
 		else  if (grpfOst & fOstNativeOnly)
 			{
 			if (pfose) *pfose = foseBadFile;
@@ -1566,11 +2286,27 @@ ErrRet:
 */
 BOOL FNativeFormat(hpfib, fErrors)
 struct FIB HUGE *hpfib;
-BOOL fErrors;
+	BOOL fErrors;
 
-{
-	int nFib = hpfib->nFib;
+	{
+	int nFib;
+	#ifdef OPUS_X64
+	struct FIB fibDisk;
+	BOOL fWireFib = fFalse;
+	/* Callers that are probing the page cache pass wire bytes directly.
+	   Already-decoded callers retain the native host representation. */
+	if (hpfib->wIdent != wMagic && hpfib->wIdent != wMagicPmWord &&
+		OpusDecodeWin16Fib(hpfib, OPUS_WIN16_FIB_SIZE, &fibDisk))
+		{
+		hpfib = &fibDisk;
+		fWireFib = fTrue;
+		}
+	#endif
+	nFib = hpfib->nFib;
 	int eid = eidNil;
+	#ifdef OPUS_MACOS
+	BOOL fVerifiedWin16Profile = fFalse;
+	#endif
 
 	if (hpfib->wIdent == wMagicPmWord)
 		{
@@ -1581,6 +2317,27 @@ BOOL fErrors;
 	if (hpfib->wIdent == wMagic)
 		{
 LNative:
+			#ifdef OPUS_MACOS
+			/* Default admission is deliberately narrower than "any Win16 FIB".
+			   README.DOC verifies this Word 1.1a, non-complex document profile
+			   through text/style/paragraph rendering, navigation, strict ASan,
+			   and Save As/reopen. Templates, compound/complex files, footnotes,
+			   annotations, macros, and command tables remain fail-closed. */
+			fVerifiedWin16Profile = fWireFib &&
+				hpfib->fcMin == OPUS_WIN16_FILE_HEADER_SIZE &&
+				hpfib->nFib == nFibCurrent &&
+				hpfib->nFibBack == nFibBackCurrent &&
+				hpfib->nProduct == 0x20b0 && hpfib->nLocale == 2 &&
+				hpfib->pnNext == pn0 && !hpfib->fDot && !hpfib->fComplex &&
+				hpfib->ccpFtn == 0 && hpfib->ccpMcr == 0 &&
+				hpfib->ccpAtn == 0 && hpfib->cbCmds == 0 &&
+				hpfib->cbClx == 0;
+			if (fWireFib && hpfib->fcMin < cbFileHeader &&
+				!fVerifiedWin16Profile &&
+				getenv("WORD_EXPERIMENTAL_WIN16_OPEN") == NULL)
+				eid = eidMacNativeFilePending;
+		else
+		#endif
 		if (nFib < nFibMinDoc)
 			eid = eidOldFib;
 
@@ -1714,6 +2471,67 @@ int     cb;
 
 /*  %%Function:HsttbReadSttbFromFile %%Owner:peterj  */
 /* H S T T B  R E A D  S T T B F  F R O M  F I L E */
+#ifdef OPUS_X64
+static struct STTB **HsttbReadWin16SttbfFromFile(fn, fc, fExternal)
+int fn;
+FC fc;
+BOOL fExternal;
+{
+	unsigned char header[2];
+	unsigned char *wire = NULL;
+	struct OpusWin16SttbfEntry *entries = NULL;
+	struct STTB **hsttb = hNil;
+	size_t byteCount, entryCount, i;
+	char st[256];
+
+	if (fc != fcNil)
+		SetFnPos(fn, fc);
+	ReadRgchFromFn(fn, header, sizeof(header));
+	byteCount = (size_t)header[0] | ((size_t)header[1] << 8);
+	if (byteCount < 2 || byteCount >= (size_t)PfcbFn(fn)->cbMac)
+		return hNil;
+	wire = (unsigned char *)malloc(byteCount);
+	if (wire == NULL)
+		return hNil;
+	wire[0] = header[0];
+	wire[1] = header[1];
+	ReadRgchFromFn(fn, wire + 2, (int)byteCount - 2);
+	if (!OpusDecodeWin16Sttbf(wire, byteCount, NULL, 0, &entryCount))
+		goto Done;
+	if (entryCount != 0)
+		{
+		entries = (struct OpusWin16SttbfEntry *)malloc(
+			entryCount * sizeof(*entries));
+		if (entries == NULL || !OpusDecodeWin16Sttbf(wire, byteCount,
+				entries, entryCount, &entryCount))
+			goto Done;
+		}
+	hsttb = HsttbInit1(CwFromCch((int)byteCount - 2), 128, 0,
+		fExternal, fFalse);
+	if (hsttb == hNil)
+		goto Done;
+	(*hsttb)->fNoShrink = fTrue;
+	for (i = 0; i < entryCount; ++i)
+		{
+		st[0] = (char)entries[i].byte_count;
+		if (entries[i].byte_count != 0)
+			bltbyte(wire + entries[i].offset, st + 1,
+				entries[i].byte_count);
+		if (!FInsStInSttb1(hsttb, (int)i, st, NULL))
+			{
+			FreeHsttb(hsttb);
+			hsttb = hNil;
+			goto Done;
+			}
+		}
+	CloseUpSttb(hsttb);
+Done:
+	free(entries);
+	free(wire);
+	return hsttb;
+}
+#endif
+
 struct STTB **HsttbReadSttbfFromFile(fn, fc, fExternal, fStyleRules, cbExtra)
 int     fn;
 FC      fc;
@@ -1727,6 +2545,14 @@ int	cbExtra;
 	int     cch;
 	char    st[256];
 	char	rgchExtra[64];
+
+	#ifdef OPUS_X64
+	/* Historical fixed-width STTBFs have a uint16 extent. Keep the native
+	   host-layout reader for files emitted by this port. Style-rule STTBFs are
+	   compound STSH members and remain gated pending their separate widening. */
+	if (PfcbFn(fn)->fWin16Wire && !fStyleRules && cbExtra == 0)
+		return HsttbReadWin16SttbfFromFile(fn, fc, fExternal);
+	#endif
 
 	Assert(cbExtra <= 64);
 	if (fc != fcNil)
@@ -1866,14 +2692,3 @@ int doc;
 		}
 	return fTrue;
 }
-
-
-
-
-
-
-
-
-
-
-

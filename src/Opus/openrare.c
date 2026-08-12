@@ -2,6 +2,7 @@
 /* rarely used code for opening documents */
 
 
+#include <stdlib.h>
 #include "word.h"
 DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "version.h"
@@ -35,6 +36,9 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "error.h"
 #include "prompt.h"
 #include "border.h"
+#ifdef OPUS_X64
+#include "opus_doc_codec.h"
+#endif
 
 #ifdef DEBUG
 #ifdef PCJ
@@ -83,6 +87,101 @@ extern struct DBS       vdbs;
 extern int vfConversion;
 extern MUD ** vhmudUser;
 extern KMP ** hkmpCur;
+
+#ifdef OPUS_X64
+static MUD **HmudReadWin16Table(fn, fcLim)
+int fn;
+FC fcLim;
+{
+	unsigned char header[2], *wire = NULL;
+	struct OpusWin16Mtm *decoded = NULL;
+	MUD **hmud = hNil;
+	size_t count, byteCount, decodedCount, i;
+
+	if (PfcbFn(fn)->fcPos < 0 || fcLim < PfcbFn(fn)->fcPos ||
+		fcLim - PfcbFn(fn)->fcPos < 2)
+		return hNil;
+	ReadRgchFromFn(fn, header, sizeof(header));
+	count = (size_t)header[0] | ((size_t)header[1] << 8);
+	if (count > 0x7fff || count > (SIZE_MAX - 2) / 4)
+		return hNil;
+	byteCount = 2 + count * 4;
+	if (byteCount - 2 > (size_t)(fcLim - PfcbFn(fn)->fcPos))
+		return hNil;
+	wire = (unsigned char *)malloc(byteCount);
+	if (count != 0)
+		decoded = (struct OpusWin16Mtm *)malloc(count * sizeof(*decoded));
+	if (wire == NULL || (count != 0 && decoded == NULL))
+		goto Done;
+	wire[0] = header[0]; wire[1] = header[1];
+	ReadRgchFromFn(fn, wire + 2, (int)byteCount - 2);
+	if (!OpusDecodeWin16MtmTable(wire, byteCount, decoded, count,
+			&decodedCount) || decodedCount != count ||
+			(hmud = HmudInit((int)count)) == hNil)
+		goto Done;
+	for (i = 0; i < count; ++i)
+		{
+		MTM *pmtm = &(*hmud)->rgmtm[i];
+		SetBytes(pmtm, 0, sizeof(*pmtm));
+		pmtm->imnu = decoded[i].imnu;
+		pmtm->ibst = decoded[i].ibst;
+		pmtm->fSpare = decoded[i].f_spare;
+		pmtm->fUndo = decoded[i].f_undo;
+		pmtm->fRemove = decoded[i].f_remove;
+		pmtm->bsy = decoded[i].reference;
+		}
+	(*hmud)->imtmMac = (int)count;
+Done:
+	free(decoded);
+	free(wire);
+	return hmud;
+}
+
+static KMP **HkmpReadWin16Table(fn, fcLim)
+int fn;
+FC fcLim;
+{
+	unsigned char header[2], *wire = NULL;
+	struct OpusWin16Kme *decoded = NULL;
+	KMP **hkmp = hNil;
+	size_t count, byteCount, decodedCount, i;
+
+	if (PfcbFn(fn)->fcPos < 0 || fcLim < PfcbFn(fn)->fcPos ||
+		fcLim - PfcbFn(fn)->fcPos < 2)
+		return hNil;
+	ReadRgchFromFn(fn, header, sizeof(header));
+	count = (size_t)header[0] | ((size_t)header[1] << 8);
+	if (count > 0x7fff || count > (SIZE_MAX - 2) / 4)
+		return hNil;
+	byteCount = 2 + count * 4;
+	if (byteCount - 2 > (size_t)(fcLim - PfcbFn(fn)->fcPos))
+		return hNil;
+	wire = (unsigned char *)malloc(byteCount);
+	if (count != 0)
+		decoded = (struct OpusWin16Kme *)malloc(count * sizeof(*decoded));
+	if (wire == NULL || (count != 0 && decoded == NULL))
+		goto Done;
+	wire[0] = header[0]; wire[1] = header[1];
+	ReadRgchFromFn(fn, wire + 2, (int)byteCount - 2);
+	if (!OpusDecodeWin16KmeTable(wire, byteCount, decoded, count,
+			&decodedCount) || decodedCount != count ||
+			(hkmp = HkmpCreate((int)count, kmfPlain)) == hNil)
+		goto Done;
+	for (i = 0; i < count; ++i)
+		{
+		KME *pkme = &(*hkmp)->rgkme[i];
+		SetBytes(pkme, 0, sizeof(*pkme));
+		pkme->kc = decoded[i].kc;
+		pkme->kt = decoded[i].kt;
+		pkme->ibst = decoded[i].reference;
+		}
+	(*hkmp)->ikmeMac = (int)count;
+Done:
+	free(decoded);
+	free(wire);
+	return hkmp;
+}
+#endif
 extern KMP ** vhkmpUser;
 #ifdef OPUS_X64
 extern int OpusWin95OpenAliasIsDocx();
@@ -858,9 +957,10 @@ int docFor;
 
 /* F  R E A D  C M D S */
 /* %%Function:FReadCmds %%Owner:chic */
-FReadCmds(fn, fc, hdod)
+FReadCmds(fn, fc, cbCmds, hdod)
 int fn;
 FC fc;
+uns cbCmds;
 struct DOD ** hdod;
 {
 	struct STTB ** hsttb;
@@ -871,11 +971,27 @@ struct DOD ** hdod;
 	struct DOD * pdod;
 	int i, iMac, ibst;
 	CHAR stT[cchMaxSt];
+	FC fcLim;
+
+	if (fc < 0 || fc > PfcbFn(fn)->cbMac ||
+		cbCmds > PfcbFn(fn)->cbMac - fc)
+		return fFalse;
+	fcLim = fc + cbCmds;
 
 	if (FNoHeap(hsttb = HsttbReadSttbfFromFile(fn, fc, fTrue, fFalse,0)))
 		return fFalse;
 
 	/* Read menu delta */
+	#ifdef OPUS_X64
+	if (PfcbFn(fn)->fWin16Wire)
+		{
+		if (FNoHeap(hmud = HmudReadWin16Table(fn, fcLim)))
+			goto LErr;
+		iMac = (*hmud)->imtmMac;
+		}
+	else
+		{
+	#endif
 	ReadRgchFromFn(fn, &iMac, sizeof(int));
 	if (FNoHeap(hmud = HmudInit(iMac)))
 		{
@@ -886,6 +1002,9 @@ LErr:
 
 	ReadRgchFromFn(fn, &(*hmud)->rgmtm[0], iMac * cbMTM);
 	(*hmud)->imtmMac = iMac;
+	#ifdef OPUS_X64
+		}
+	#endif
 
 	for (i = 0; i < iMac; ++i)
 		{
@@ -918,6 +1037,19 @@ LErr:
 
 
 	/* Read keymap */
+	#ifdef OPUS_X64
+	if (PfcbFn(fn)->fWin16Wire)
+		{
+		if (FNoHeap(hkmp = HkmpReadWin16Table(fn, fcLim)))
+			{
+			FreeHmud(hmud);
+			goto LErr;
+			}
+		iMac = (*hkmp)->ikmeMac;
+		}
+	else
+		{
+	#endif
 	ReadRgchFromFn(fn, &iMac, sizeof(int));
 	if (FNoHeap(hkmp = HkmpCreate(iMac, kmfPlain)))
 		{
@@ -929,6 +1061,9 @@ LErr:
 
 	ReadRgchFromFn(fn, &(*hkmp)->rgkme[0], iMac * cwKME * 2);
 	(*hkmp)->ikmeMac = iMac;
+	#ifdef OPUS_X64
+		}
+	#endif
 
 	FreezeHp();
 	for (pkme = &(*hkmp)->rgkme[i = 0]; i < iMac; ++i, ++pkme)
@@ -943,6 +1078,14 @@ LErr:
 			pkme->kt = ktBeep;
 		}
 	MeltHp();
+	#ifdef OPUS_X64
+	if (PfcbFn(fn)->fWin16Wire && PfcbFn(fn)->fcPos != fcLim)
+		{
+		FreeH(hkmp);
+		FreeHmud(hmud);
+		goto LErr;
+		}
+	#endif
 
 	FreeHsttb(hsttb);
 
@@ -1017,5 +1160,3 @@ int fnSrc;
 	else
 		return fnDest;
 }
-
-

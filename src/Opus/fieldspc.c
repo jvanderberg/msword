@@ -348,7 +348,7 @@ struct FFB *pffb;
 	CP cpMother;
 	BOOL fT;
 	BOOL fLastSwitch = fFalse;
-	CHAR chSw;
+	int chSw;
 	struct STSH stsh;
 	CHAR rgch [cchMaxStyle + 1];
 	CHAR rgchResult [cchMaxSz];
@@ -532,7 +532,7 @@ CP cpInst, cpResult;
 struct FFB *pffb;
 
 {
-	CHAR chSw;
+	int chSw;
 	int docMother;
 	CP cpMother, cpT;
 	int w, cch, iBkmk;
@@ -1030,7 +1030,7 @@ struct FFB *pffb;
 {
 	int docSrc, fn;
 	int istErr;
-	CHAR chSw;
+	int chSw;
 	int fNewDocSrc = fTrue;
 	struct CA ca, caT;
 	CHAR stFile [ichMaxFile+1];
@@ -1157,7 +1157,7 @@ struct FFB *pffb;
 {
 	int cch;
 	struct CA ca;
-	CHAR chSw;
+	int chSw;
 	BOOL fGetDefault = fTrue;
 	CHAR szPrompt [cchMaxSz];
 	CHAR szInput [cchMaxSz];
@@ -1894,5 +1894,4 @@ struct FFB *pffb;
 		return fcrError;
 		}
 }
-
 

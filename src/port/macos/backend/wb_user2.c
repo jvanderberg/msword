@@ -20,6 +20,7 @@
  */
 
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -107,11 +108,13 @@ BOOL GetScrollRange(HWND hwnd, int bar, LPINT min, LPINT max) {
 
 /* ---- pixel scrolling ---------------------------------------------------- */
 
-/* Shift the pixels of `s` inside device rect [x0,y0)x[x1,y1) by (dx,dy),
- * using memmove per row (rows are copied in an order safe for overlap). */
+/* Move the source pixels in device rect [x0,y0)x[x1,y1) by (dx,dy).
+ * The destination is allowed to lie outside the source rectangle: ScrollDC
+ * commonly moves a line-sized source band from the bottom to the top of a
+ * window. Rows are copied in an order safe for overlap. */
 static void WBSurfaceScroll(SDL_Surface *s, int x0, int y0, int x1, int y1,
                             int dx, int dy) {
-    int w, h, src_x, src_y, dst_x, dst_y, cw, ch, y;
+    int w, h, dst_x, dst_y, y;
     if (s == NULL) {
         return;
     }
@@ -124,48 +127,59 @@ static void WBSurfaceScroll(SDL_Surface *s, int x0, int y0, int x1, int y1,
     if (w <= 0 || h <= 0 || (dx == 0 && dy == 0)) {
         return;
     }
-    /* Copy region: source rows that remain visible after the shift. */
-    cw = w - (dx < 0 ? -dx : dx);
-    ch = h - (dy < 0 ? -dy : dy);
-    if (cw <= 0 || ch <= 0) {
-        return;
-    }
-    src_x = dx >= 0 ? x0 : x0 - dx;
-    dst_x = dx >= 0 ? x0 + dx : x0;
-    src_y = dy >= 0 ? y0 : y0 - dy;
-    dst_y = dy >= 0 ? y0 + dy : y0;
+    dst_x = x0 + dx;
+    dst_y = y0 + dy;
     if (dy > 0 || (dy == 0 && dx > 0)) {
         /* moving down (or right in-place rows): iterate bottom-up */
-        for (y = ch - 1; y >= 0; --y) {
+        for (y = h - 1; y >= 0; --y) {
             memmove((Uint8 *)s->pixels + (size_t)(dst_y + y) * s->pitch +
                         (size_t)dst_x * 4,
-                    (Uint8 *)s->pixels + (size_t)(src_y + y) * s->pitch +
-                        (size_t)src_x * 4,
-                    (size_t)cw * 4);
+                    (Uint8 *)s->pixels + (size_t)(y0 + y) * s->pitch +
+                        (size_t)x0 * 4,
+                    (size_t)w * 4);
         }
     } else {
-        for (y = 0; y < ch; ++y) {
+        for (y = 0; y < h; ++y) {
             memmove((Uint8 *)s->pixels + (size_t)(dst_y + y) * s->pitch +
                         (size_t)dst_x * 4,
-                    (Uint8 *)s->pixels + (size_t)(src_y + y) * s->pitch +
-                        (size_t)src_x * 4,
-                    (size_t)cw * 4);
+                    (Uint8 *)s->pixels + (size_t)(y0 + y) * s->pitch +
+                        (size_t)x0 * 4,
+                    (size_t)w * 4);
         }
     }
+}
+
+/* Clip a translated destination to limit while keeping the corresponding
+ * source pixels paired with it. */
+static int WBClipScrollSource(RECT *source, const RECT *limit, int dx, int dy) {
+    RECT destination = {
+        source->left + dx, source->top + dy,
+        source->right + dx, source->bottom + dy
+    };
+    if (destination.left < limit->left)
+        source->left += limit->left - destination.left;
+    if (destination.top < limit->top)
+        source->top += limit->top - destination.top;
+    if (destination.right > limit->right)
+        source->right -= destination.right - limit->right;
+    if (destination.bottom > limit->bottom)
+        source->bottom -= destination.bottom - limit->bottom;
+    return source->left < source->right && source->top < source->bottom;
 }
 
 BOOL ScrollDC(HDC hdc, int dx, int dy, const RECT *scroll, const RECT *clip,
               HRGN update_rgn, RECT *update_rect) {
     WBDC *dc = WBDCFromHandle(hdc);
-    RECT area, tmp;
+    RECT area, limit, tmp;
     (void)update_rgn; /* regions are not modeled */
     if (dc == NULL || dc->target == NULL) {
         return FALSE;
     }
-    area.left = dc->s.clip.x;
-    area.top = dc->s.clip.y;
-    area.right = dc->s.clip.x + dc->s.clip.w;
-    area.bottom = dc->s.clip.y + dc->s.clip.h;
+    limit.left = dc->s.clip.x;
+    limit.top = dc->s.clip.y;
+    limit.right = dc->s.clip.x + dc->s.clip.w;
+    limit.bottom = dc->s.clip.y + dc->s.clip.h;
+    area = limit;
     if (scroll != NULL) {
         tmp.left = scroll->left + dc->s.org_x;
         tmp.top = scroll->top + dc->s.org_y;
@@ -180,9 +194,13 @@ BOOL ScrollDC(HDC hdc, int dx, int dy, const RECT *scroll, const RECT *clip,
         tmp.top = clip->top + dc->s.org_y;
         tmp.right = clip->right + dc->s.org_x;
         tmp.bottom = clip->bottom + dc->s.org_y;
-        if (!WBRectIntersect(&area, &area, &tmp)) {
+        if (!WBRectIntersect(&limit, &limit, &tmp) ||
+            !WBRectIntersect(&area, &area, &limit)) {
             return TRUE;
         }
+    }
+    if (!WBClipScrollSource(&area, &limit, dx, dy)) {
+        return TRUE;
     }
     WBSurfaceScroll(dc->target, (int)area.left, (int)area.top,
                     (int)area.right, (int)area.bottom, dx, dy);
@@ -214,12 +232,19 @@ BOOL ScrollDC(HDC hdc, int dx, int dy, const RECT *scroll, const RECT *clip,
 BOOL ScrollWindow(HWND hwnd, int dx, int dy, const RECT *scroll,
                   const RECT *clip) {
     WBWindow *w = WBWindowFromHandle(hwnd);
-    RECT area, tmp, expose;
+    RECT area, limit, screen, tmp, expose;
     if (w == NULL) {
         return FALSE;
     }
     WBEnsureInit();
-    area = w->rect; /* screen coords; client == window */
+    screen.left = screen.top = 0;
+    screen.right = g_wb.screen_w;
+    screen.bottom = g_wb.screen_h;
+    if (!WBRectIntersect(&limit, &w->rect, &screen)) {
+        return TRUE;
+    }
+    /* screen coords; client == window */
+    area = limit;
     if (scroll != NULL) {
         tmp.left = scroll->left + w->rect.left;
         tmp.top = scroll->top + w->rect.top;
@@ -234,9 +259,13 @@ BOOL ScrollWindow(HWND hwnd, int dx, int dy, const RECT *scroll,
         tmp.top = clip->top + w->rect.top;
         tmp.right = clip->right + w->rect.left;
         tmp.bottom = clip->bottom + w->rect.top;
-        if (!WBRectIntersect(&area, &area, &tmp)) {
+        if (!WBRectIntersect(&limit, &limit, &tmp) ||
+            !WBRectIntersect(&area, &area, &limit)) {
             return TRUE;
         }
+    }
+    if (!WBClipScrollSource(&area, &limit, dx, dy)) {
+        return TRUE;
     }
     WBSurfaceScroll(WBScreen(), (int)area.left, (int)area.top,
                     (int)area.right, (int)area.bottom, dx, dy);
@@ -369,9 +398,20 @@ BOOL CloseClipboard(void) {
         HANDLE h = GetClipboardData(CF_TEXT);
         const char *p = (h != NULL) ? (const char *)GlobalLock((HGLOBAL)h) : NULL;
         if (p != NULL) {
-            SDL_SetClipboardText(p);
-            free(g_clip_sdl_pushed);
-            g_clip_sdl_pushed = strdup(p);
+            size_t capacity = GlobalSize((HGLOBAL)h);
+            size_t length = strnlen(p, capacity);
+            if (length < capacity) {
+                char *copy = malloc(length + 1);
+                if (copy != NULL) {
+                    memcpy(copy, p, length + 1);
+                    if (SDL_SetClipboardText(copy) == 0) {
+                        free(g_clip_sdl_pushed);
+                        g_clip_sdl_pushed = copy;
+                    } else {
+                        free(copy);
+                    }
+                }
+            }
             GlobalUnlock((HGLOBAL)h);
         }
     }
@@ -578,19 +618,37 @@ BOOL ValidateRect(HWND hwnd, const RECT *rect) {
 
 BOOL GetUpdateRect(HWND hwnd, RECT *rect, BOOL erase) {
     WBWindow *w = WBWindowFromHandle(hwnd);
-    (void)erase;
+    RECT dirty_client;
     if (w == NULL || !w->dirty) {
         if (rect != NULL) {
             rect->left = rect->top = rect->right = rect->bottom = 0;
         }
         return FALSE;
     }
+    dirty_client.left = w->dirty_rect.left - w->rect.left;
+    dirty_client.top = w->dirty_rect.top - w->rect.top;
+    dirty_client.right = w->dirty_rect.right - w->rect.left;
+    dirty_client.bottom = w->dirty_rect.bottom - w->rect.top;
     if (rect != NULL) {
         /* dirty_rect is screen coords; report client coords. */
-        rect->left = w->dirty_rect.left - w->rect.left;
-        rect->top = w->dirty_rect.top - w->rect.top;
-        rect->right = w->dirty_rect.right - w->rect.left;
-        rect->bottom = w->dirty_rect.bottom - w->rect.top;
+        *rect = dirty_client;
+    }
+    if (erase && w->erase_pending) {
+        HDC hdc = GetDC(hwnd);
+        HBRUSH background =
+            w->cls != NULL && w->cls->background != NULL
+                ? w->cls->background
+                : (HBRUSH)GetStockObject(WHITE_BRUSH);
+        /* Win16 GetUpdateRect(..., TRUE) performs the pending background
+         * erase before returning. Word depends on that side effect, then
+         * validates the update region itself after updating its EDL cache.
+         * Deferring the erase to BeginPaint loses it at that ValidateRect and
+         * leaves old glyphs behind after a large scroll. */
+        if (hdc != NULL) {
+            FillRect(hdc, &dirty_client, background);
+            ReleaseDC(hwnd, hdc);
+        }
+        w->erase_pending = 0;
     }
     return TRUE;
 }
@@ -612,6 +670,28 @@ BOOL GetKeyboardState(BYTE *state) {
 }
 
 BOOL GetInputState(void) {
+    int idx;
+
+    /* Word uses this as the cheap gate before peeking its Win32 queue.
+     * Keeping it permanently false delays real keyboard/mouse input until
+     * a periodic forced peek, which is visible as uneven typing/navigation.
+     * Pump SDL without removing anything, then inspect both queue layers. */
+    SDL_PumpEvents();
+    if (SDL_HasEvents(SDL_KEYDOWN, SDL_TEXTINPUT) ||
+        SDL_HasEvent(SDL_MOUSEMOTION) ||
+        SDL_HasEvent(SDL_MOUSEBUTTONDOWN) ||
+        SDL_HasEvent(SDL_MOUSEBUTTONUP) ||
+        SDL_HasEvent(SDL_MOUSEWHEEL)) {
+        return TRUE;
+    }
+    for (idx = g_wb.q_head; idx != g_wb.q_tail;
+         idx = (idx + 1) % WB_QUEUE_MAX) {
+        UINT msg = g_wb.queue[idx].message;
+        if ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) ||
+            (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST)) {
+            return TRUE;
+        }
+    }
     return FALSE;
 }
 
@@ -674,14 +754,16 @@ LONG SetBitmapBits(HBITMAP bitmap, LONG count, const void *bits) {
 HBITMAP CreateDIBitmap(HDC hdc, const void *hdr, DWORD init, const void *bits,
                        const void *bmi, UINT usage) {
     const BITMAPINFOHEADER *bih = (const BITMAPINFOHEADER *)hdr;
+    const RGBTRIPLE *core_pal = NULL;
     HBITMAP hbm;
     WBGdiObj *o;
     int w, h, bpp, top_down = 0, y, x;
+    int planes = 1;
+    DWORD compression = BI_RGB;
     size_t stride;
     const RGBQUAD *pal = NULL;
     int pal_count = 0;
-    (void)usage; /* DIB_RGB_COLORS assumed; DIB_PAL_COLORS not modeled */
-    if (bih == NULL) {
+    if (bih == NULL || usage != DIB_RGB_COLORS) {
         return NULL;
     }
     if (bih->biSize == sizeof(BITMAPCOREHEADER)) {
@@ -689,14 +771,34 @@ HBITMAP CreateDIBitmap(HDC hdc, const void *hdr, DWORD init, const void *bits,
         w = bch->bcWidth;
         h = bch->bcHeight;
         bpp = bch->bcBitCount;
-    } else {
+        planes = bch->bcPlanes;
+        if (bmi != NULL && bpp <= 8) {
+            core_pal = (const RGBTRIPLE *)((const Uint8 *)bmi +
+                                            sizeof(BITMAPCOREHEADER));
+        }
+    } else if (bih->biSize >= sizeof(BITMAPINFOHEADER)) {
         w = (int)bih->biWidth;
         h = (int)bih->biHeight;
         bpp = bih->biBitCount;
+        planes = bih->biPlanes;
+        compression = bih->biCompression;
+    } else {
+        return NULL;
     }
     if (h < 0) {
+        if (h == INT_MIN) {
+            return NULL;
+        }
         h = -h;
         top_down = 1;
+    }
+    if (w <= 0 || h <= 0 || planes != 1 || compression != BI_RGB ||
+        (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 24 && bpp != 32) ||
+        w > (INT_MAX - 31) / bpp) {
+        return NULL;
+    }
+    if (core_pal != NULL) {
+        pal_count = 1 << bpp;
     }
     hbm = CreateBitmap(w, h, 1, 32, NULL);
     o = WBObjFromHandle((HGDIOBJ)hbm);
@@ -754,7 +856,11 @@ HBITMAP CreateDIBitmap(HDC hdc, const void *hdr, DWORD init, const void *bits,
                 break;
             }
             if (idx >= 0) {
-                if (pal != NULL && idx < pal_count) {
+                if (core_pal != NULL && idx < pal_count) {
+                    b = core_pal[idx].rgbtBlue;
+                    g = core_pal[idx].rgbtGreen;
+                    r = core_pal[idx].rgbtRed;
+                } else if (pal != NULL && idx < pal_count) {
                     b = pal[idx].rgbBlue;
                     g = pal[idx].rgbGreen;
                     r = pal[idx].rgbRed;

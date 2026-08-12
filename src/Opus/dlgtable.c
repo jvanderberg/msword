@@ -1446,8 +1446,8 @@ void **hcab;
 	if (pcab->jc != uNinchRadio && tapSave.jc != pcab->jc)
 		{
 		grpprl[cch++] = sprmTJc;
-		bltb(&pcab->jc, &grpprl[cch], sizeof(int));
-		cch += sizeof(int);
+		grpprl[cch++] = (char)(pcab->jc & 0xff);
+		grpprl[cch++] = (char)((pcab->jc >> 8) & 0xff);
 		}
 
 	if (pcab->dxaLeft != wNinch && (tapSave.rgdxaCenter[0] == tmvalNinch ||
@@ -1455,8 +1455,8 @@ void **hcab;
 			!FEqDza(tapSave.rgdxaCenter[0] + tapSave.dxaGapHalf, pcab->dxaLeft)))
 		{
 		grpprl[cch++] = sprmTDxaLeft;
-		bltb(&pcab->dxaLeft, &grpprl[cch], sizeof(int));
-		cch += sizeof(int);
+		grpprl[cch++] = (char)(pcab->dxaLeft & 0xff);
+		grpprl[cch++] = (char)((pcab->dxaLeft >> 8) & 0xff);
 		}
 
 	if (pcab->dxaWidth != uNinch && (itcFirst != itcLim - 1 ||
@@ -1490,8 +1490,8 @@ void **hcab;
 		{
 		grpprl[cch++] = sprmTDxaGapHalf;
 		dxaGapHalf = pcab->dxaGap / 2;
-		bltb(&dxaGapHalf, &grpprl[cch], sizeof(int));
-		cch += sizeof(int);
+		grpprl[cch++] = (char)(dxaGapHalf & 0xff);
+		grpprl[cch++] = (char)((dxaGapHalf >> 8) & 0xff);
 		if (!fSetColWidth || vitcFirst != 0)
 			{
 			FixUpFirstColumn(&caApply); /* HM */
@@ -1507,8 +1507,8 @@ void **hcab;
 			!FEqDza(tapSave.dyaRowHeight, dyaRowHeight)))
 		{
 		grpprl[cch++] = sprmTDyaRowHeight;
-		bltb(&dyaRowHeight, &grpprl[cch], sizeof(int));
-		cch += sizeof(int);
+		grpprl[cch++] = (char)(dyaRowHeight & 0xff);
+		grpprl[cch++] = (char)((dyaRowHeight >> 8) & 0xff);
 		}
 
 
@@ -1956,7 +1956,6 @@ struct SEL *psel;
 	rgbrc[ibrcRight] = brcRight;
 	rgbrc[ibrcInside] = brcInside;
 }
-
 
 
 

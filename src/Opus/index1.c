@@ -443,7 +443,7 @@ struct FFB *pffb;
 {
 	CHAR stzRange[cchBkmkMax+1];       /* bookmark range of index */
 	CHAR stzPartial[cchMaxPartial+1];  /* partial index range */
-	char chSwitch;
+	int chSwitch;
 	CP cpFirst = cpNil, cpLim = cpNil;
 	CHAR *st;
 	int istError;

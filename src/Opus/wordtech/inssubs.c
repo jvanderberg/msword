@@ -1048,6 +1048,50 @@ int fWord3;
 	struct SPX *mpiwspx;
 	struct SPX *mpiwspxEquiv;
 
+#ifdef OPUS_X64
+	/* mpiwspxPap is indexed by Win16 two-byte words.  Native PAP keeps its
+	   arithmetic fields as four-byte ints, so walking PAP as int[] shifts the
+	   table at dxaRight and silently omits/mislabels paragraph properties in a
+	   full save.  Generate the same field set through ValFromPropSprm, whose
+	   accessors understand the native PAP layout. */
+	{
+	static const unsigned char rgsprmPapNative[] =
+		{
+		sprmPJc, sprmPFSideBySide, sprmPFKeep, sprmPFKeepFollow,
+		sprmPFPageBreakBefore, sprmPBrcp, sprmPPc, sprmPBrcl,
+		sprmPNfcSeqNumb, sprmPNoSeqNumb, sprmPFNoLineNumb,
+		sprmPDxaRight, sprmPDxaLeft, sprmPDxaLeft1, sprmPDyaLine,
+		sprmPDyaBefore, sprmPDyaAfter, sprmPFInTable, sprmPFTtp,
+		sprmPDxaAbs, sprmPDyaAbs, sprmPDxaWidth, sprmPBrcTop,
+		sprmPBrcLeft, sprmPBrcBottom, sprmPBrcRight,
+		sprmPBrcBetween, sprmPBrcBar, sprmPFromText
+		};
+	struct SEBL sebl;
+	char rgb[3];
+	int isprm;
+
+	sebl.cbEarlier = sebl.cbLater = sebl.cbMerge = 0;
+	sebl.cbMergeMax = cchPapxMax;
+	sebl.pgrpprlLater = rgb;
+	sebl.pgrpprlMerge = pgrpprl;
+	for (isprm = 0; isprm < sizeof(rgsprmPapNative); ++isprm)
+		{
+		int sprm = rgsprmPapNative[isprm];
+		if (cbPrl = CbGenPrl(ppap, ppapBase, sprm, rgb))
+			{
+			if (fNorm)
+				AddPrlSorted(&sebl, rgb, sebl.cbLater = cbPrl);
+			else
+				{
+				sebl.pgrpprlMerge = bltbyte(rgb,
+						sebl.pgrpprlMerge, cbPrl);
+				sebl.cbMerge += cbPrl;
+				}
+			}
+		}
+	cb = sebl.cbMerge;
+	}
+#else
 #ifdef WIN
 	cb = CbGrpprlProp(fNorm, pgrpprl, cchPapxMax, ppap, ppapBase,
 			cwPAPBaseScan, mpiwspxPap, 0);
@@ -1067,6 +1111,7 @@ int fWord3;
 	cb = CbGrpprlProp(fNorm, pgrpprl, cchPapxMax, ppap, ppapBase,
 			cw, mpiwspx, mpiwspxEquiv);
 #endif
+#endif /* OPUS_X64 */
 
 	if ((itbdMac = ppap->itbdMac) == ppapBase->itbdMac)
 		{
@@ -1403,8 +1448,16 @@ int cbMax;
 			FNeRgch(&ptap->rgtc, &ptapBase->rgtc,
 			sizeof(struct TC) * itcMac)))
 		{
+#ifdef OPUS_X64
+		int itcWire, ibrcWire;
+		/* TDefTable is a Win16 wire structure: a two-byte length, two-byte
+		   center positions, and ten bytes per TC (flags plus four borders).
+		   Native TAP/TC fields remain four-byte ints in memory. */
+		cbDxa = 2 * (itcMac + 1);
+		cbTc = 10 * itcMac;
+#else
 /* we only have to store the prefix of ptap->rgtc that is different from
-	ptapBase->rgtc */
+ptapBase->rgtc */
 		pchT = (char *)ptap->rgtc;
 		for (pchTc = ((char *)&ptap->rgtc[itcMac]) - 1,
 				pchTcBase = ((char *)&ptapBase->rgtc[itcMac]) - 1;
@@ -1412,18 +1465,44 @@ int cbMax;
 				pchTc--, pchTcBase--)
 			;
 		cbTc = pchTc - pchT + 1;
+#endif
 /* we will generate sprmTDefTable if there is room to store all of the sprm */
 		if (cbTap + (cbDefTable = 4 + cbDxa + cbTc)
 				<= cbMax)
 			{
 			*pch++ = sprmTDefTable;
 /* note: this is the only sprm with a two-byte length field. */
+#ifdef OPUS_X64
+			cbSprm = cbDefTable - 2;
+			*pch++ = (char)(cbSprm & 0xff);
+			*pch++ = (char)((cbSprm >> 8) & 0xff);
+			*pch++ = itcMac;
+			for (itcWire = 0; itcWire <= itcMac; ++itcWire)
+				{
+				int dxaWire = ptap->rgdxaCenter[itcWire];
+				*pch++ = (char)(dxaWire & 0xff);
+				*pch++ = (char)((dxaWire >> 8) & 0xff);
+				}
+			for (itcWire = 0; itcWire < itcMac; ++itcWire)
+				{
+				int valueWire = ptap->rgtc[itcWire].grpf;
+				*pch++ = (char)(valueWire & 0xff);
+				*pch++ = (char)((valueWire >> 8) & 0xff);
+				for (ibrcWire = 0; ibrcWire < 4; ++ibrcWire)
+					{
+					valueWire = ptap->rgtc[itcWire].rgbrc[ibrcWire];
+					*pch++ = (char)(valueWire & 0xff);
+					*pch++ = (char)((valueWire >> 8) & 0xff);
+					}
+				}
+#else
 			cbSprm = cbDefTable - sizeof(int);
 			pch = bltbyte(&cbSprm, pch, sizeof(int));
 			*pch++ = itcMac;
 			pch = bltbyte(&ptap->rgdxaCenter, pch, cbDxa);
 			if (cbTc > 0)
 				bltb(ptap->rgtc, pch, cbTc);
+#endif
 			cbTap += cbDefTable;
 			}
 		}
@@ -1471,9 +1550,17 @@ WFromVfcStm()
 	CHAR rgb[2];
 
 	SetFnPos(stmGlobal.fn, stmGlobal.fc);
+#ifdef OPUS_X64
+	/* Historical int was 16-bit. Reading sizeof(host int) overflowed rgb,
+	   skipped every other word, and made format probes reject valid BMPs. */
+	ReadRgchFromFn(stmGlobal.fn, rgb, 2);
+	stmGlobal.fc += 2;
+	return ((unsigned char)rgb[0] | ((unsigned char)rgb[1] << 8));
+#else
 	ReadRgchFromFn(stmGlobal.fn, rgb, sizeof(int));
 	stmGlobal.fc += sizeof(int);
 	return (*(int *)rgb);
+#endif
 }
 
 

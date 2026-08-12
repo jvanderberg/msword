@@ -588,11 +588,11 @@ int ibstFont;
 	rgpprl[ibndPcHorz - ibndPapFirst] = rgb2;
 
 	rgb3[0] = sprmPDxaAbs;
-	bltb(&pap.dxaAbs, &rgb3[1], sizeof(int));
+	MovePwToPch(&pap.dxaAbs, &rgb3[1]);
 	rgpprl[ibndDxaAbs - ibndPapFirst] = rgb3;
 
 	rgb4[0] = sprmPDyaAbs;
-	bltb(&pap.dyaAbs, &rgb4[1], sizeof(int));
+	MovePwToPch(&pap.dyaAbs, &rgb4[1]);
 	rgpprl[ibndDyaAbs - ibndPapFirst] = rgb4;
 
 	while (cch > 0)
@@ -764,7 +764,12 @@ LSetDelim:
 					if (cch == 2)
 						val = *(pprl + 1);
 					else  if (cch == 3)
-						bltb(pprl + 1, &val, sizeof(int));
+						{
+						unsigned valueWire = (unsigned char)pprl[1] |
+								((unsigned)(unsigned char)pprl[2] << 8);
+						val = (valueWire & 0x8000U) ?
+								(int)valueWire - 0x10000 : (int)valueWire;
+						}
 					else
 						val = (uns) pprl;
 					}
@@ -1049,8 +1054,8 @@ struct TAD *ptad;
 	int dxa;
 	int idxaAdd;
 	int idxaDel;
-	int *pdxaAdd;
-	int *pdxaDel;
+	char *pdxaAdd;
+	char *pdxaDel;
 	char *ptbdAdd;
 	struct TBD tbd;
 	int jc;
@@ -1062,9 +1067,12 @@ struct TAD *ptad;
 	idxaAdd = *(pprlCur += idxaDel * 2);
 	pdxaAdd = ++pprlCur;
 	ptbdAdd = (pprlCur += idxaAdd * 2);
-	for (idxa = 0; idxa < idxaAdd; idxa++, pdxaAdd++, ptbdAdd++)
+	for (idxa = 0; idxa < idxaAdd; idxa++, pdxaAdd += 2, ptbdAdd++)
 		{
-		bltb(pdxaAdd, &dxa, sizeof(int));
+		unsigned valueWire = (unsigned char)pdxaAdd[0] |
+				((unsigned)(unsigned char)pdxaAdd[1] << 8);
+		dxa = (valueWire & 0x8000U) ?
+				(int)valueWire - 0x10000 : (int)valueWire;
 		WriteZaToBanter(dxa, sprm, iszLabel, ptad);
 
 		bltb(ptbdAdd, &tbd, 1);
@@ -1079,11 +1087,16 @@ struct TAD *ptad;
 			AppendLabelToText(iszSemicolon,ptad);
 		}
 
-	for (idxa = 0; idxa < idxaDel; idxa++, pdxaDel++)
+	for (idxa = 0; idxa < idxaDel; idxa++, pdxaDel += 2)
 		{
 		if (idxa == 0)
 			AppendLabelToText(iszNotAt, ptad);
-		bltb(pdxaDel, &dxa, sizeof(int));
+		{
+		unsigned valueWire = (unsigned char)pdxaDel[0] |
+				((unsigned)(unsigned char)pdxaDel[1] << 8);
+		dxa = (valueWire & 0x8000U) ?
+				(int)valueWire - 0x10000 : (int)valueWire;
+		}
 		WriteZaToBanter(dxa, sprm, iszLabel, ptad);
 		if (idxa + 1 < idxaDel)
 			{
@@ -1211,7 +1224,7 @@ struct TAD *ptad;
 		break;
 #endif
 		}
-	bltb(&val, &brc, sizeof(int));
+	brc.brc = val & 0xffff;
 /* if there is a following brc that has the same brc value as this one
 	we return */
 	for (; ibnd <= ibndBrcBar; ibnd++)
@@ -1219,7 +1232,8 @@ struct TAD *ptad;
 		if (rgbnd[ibnd].fExcp)
 			{
 			pprl = (*vprgpprl)[ibnd - ibndPapFirst];
-			bltb(pprl + 1, &brcLater, sizeof(int));
+			brcLater.brc = (unsigned char)pprl[1] |
+					((unsigned)(unsigned char)pprl[2] << 8);
 			if (brc.brc == brcLater.brc)
 				return;
 			break;

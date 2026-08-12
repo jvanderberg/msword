@@ -157,8 +157,7 @@ LPSTR lpsz;
 			FreePh( &vpri.hszPrinter );
 			FreePh( &vpri.hszPrDriver );
 			FreePh( &vpri.hszPrPort );
-			FGetPrinterFromProfile();
-			vmerr.fPrintEmerg = fFalse;
+			vmerr.fPrintEmerg = !FGetPrinterFromProfile();
 
 			goto LGetNewPrinter;
 			}
@@ -858,8 +857,8 @@ else  if (!(fty & RASTER_FONTTYPE) /* && (tc & TC_VA_ABLE) */ )  /* i.e. it is a
 #endif
 LNoLimits:
 	Assert( offset( PAF,rghps) + ihpsCannedMax <= cbPafLast );
-	bltbx( (LPCH)rghpsCanned, (LPCH)ppaf->rghps, 
-			ppaf->cbPafM1 = offset( PAF,rghps) + ihpsCannedMax - 1 );
+	ppaf->cbPafM1 = offset( PAF,rghps) + ihpsCannedMax - 1;
+	bltbx( (LPCH)rghpsCanned, (LPCH)ppaf->rghps, ihpsCannedMax );
 }
 else  if (tc & TC_RA_ABLE)
 {

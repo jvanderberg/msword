@@ -15,6 +15,11 @@
  *   {"cmd":"key","key":"a","mods":"ctrl+shift","action":"press"}
  *   {"cmd":"text","text":"Hello, world"}
  *   {"cmd":"mouse","x":100,"y":200,"action":"click","button":"left"}
+ *   {"cmd":"state"}   (cpFirst/cpLim/fIns/fOn/fHidden/xpFirst/xpLim,
+ *                       insertion xw/yw/dyp, docCpMac, and focusClass)
+ *   {"cmd":"props","cp":42} (character/paragraph properties at CP)
+ *   {"cmd":"char","cp":42} (raw document character at CP)
+ *   {"cmd":"exec","bcm":1355} (allowlisted engine formatting command)
  *   {"cmd":"wait_idle"}
  *   {"cmd":"quit"}
  *
@@ -35,6 +40,10 @@ typedef enum WordDriverCmd {
     WORD_DRIVER_KEY,
     WORD_DRIVER_TEXT,
     WORD_DRIVER_MOUSE,
+    WORD_DRIVER_STATE,
+    WORD_DRIVER_PROPS,
+    WORD_DRIVER_CHAR,
+    WORD_DRIVER_EXEC,
     WORD_DRIVER_WAIT_IDLE,
     WORD_DRIVER_QUIT,
     WORD_DRIVER_UNKNOWN
@@ -44,6 +53,8 @@ typedef struct WordDriverEvent {
     WordDriverCmd cmd;
     int x;
     int y;
+    int cp;             /* document position for semantic property queries */
+    int bcm;            /* allowlisted engine command for semantic scenarios */
     char key[64];      /* key name: "a", "return", "left", "f1", ... */
     char mods[64];     /* "+"-separated: "ctrl+shift" */
     char action[16];   /* key: press|down|up; mouse: click|down|up|move|dblclick */

@@ -173,7 +173,17 @@ static int g_next_dummy_handle;
     }
 
 STUBH(CreateMetaFile)
-STUBH(LoadImage)
+
+WEAK HANDLE LoadImage(HINSTANCE instance, LPCSTR name, UINT type, int cx,
+                      int cy, UINT flags) {
+    (void)instance; (void)name; (void)type; (void)cx; (void)cy; (void)flags;
+    LOG_ONCE();
+    return (HANDLE)&g_dummy_handles[g_next_dummy_handle++ & 255];
+}
+WEAK HANDLE LoadImageA(HINSTANCE instance, LPCSTR name, UINT type, int cx,
+                       int cy, UINT flags) {
+    return LoadImage(instance, name, type, cx, cy, flags);
+}
 
 #define DUMMY_HANDLE() ((void *)&g_dummy_handles[g_next_dummy_handle++ & 255])
 
@@ -263,13 +273,18 @@ WEAK HDC CreateIC(LPCSTR driver, LPCSTR device, LPCSTR port, const void *init) {
 
 STUB0(AddFontResource)
 STUB0(AnyPopup)
-STUB0(BringWindowToTop)
 STUB0(CloseClipboard)
 STUB0(CloseMetaFile)
 STUB0(CombineRgn)
 STUB0(DeleteMetaFile)
-STUB0(DestroyIcon)
-STUB0(DrawIconEx)
+WEAK BOOL DestroyIcon(HICON icon) {
+    (void)icon; LOG_ONCE(); return FALSE;
+}
+WEAK BOOL DrawIconEx(HDC hdc, int x, int y, HICON icon, int cx, int cy,
+                     UINT step, HBRUSH brush, UINT flags) {
+    (void)hdc; (void)x; (void)y; (void)icon; (void)cx; (void)cy;
+    (void)step; (void)brush; (void)flags; LOG_ONCE(); return FALSE;
+}
 STUB0(EmptyClipboard)
 STUB0(EnableMenuItem)
 STUB0(EndMenu)
@@ -299,7 +314,7 @@ STUB0(GrayString)
 STUB0(InSendMessage)
 STUB0(InvertRgn)
 STUB0(IsClipboardFormatAvailable)
-STUB0(IsIconic)
+WEAK BOOL IsIconic(HWND hwnd) { (void)hwnd; LOG_ONCE(); return FALSE; }
 STUB0(OpenClipboard)
 STUB0(OpenIcon)
 /* Wide-char window text: STRONG so they override the zero stubs in
@@ -339,17 +354,25 @@ STUB0(ScrollDC)
 STUB0(ScrollWindow)
 STUB0(SetBitmapBits)
 STUB0(SetClipboardData)
-STUB0(SetCursorPos)
+WEAK BOOL SetCursorPos(int x, int y) {
+    (void)x;
+    (void)y;
+    LOG_ONCE();
+    return FALSE;
+}
 STUB0(SetMapMode)
-STUB0(SetMapperFlags)
 STUB0(SetMenu)
 STUB0(SetRectRgn)
 STUB0(SetScrollPos)
 STUB0(SetScrollRange)
 STUB0(SetSwapAreaSize)
-STUB0(UnhookWindowsHook)
+WEAK BOOL UnhookWindowsHook(int type, FARPROC proc) {
+    (void)type;
+    (void)proc;
+    LOG_ONCE();
+    return FALSE;
+}
 STUB0(ValidateRect)
-STUB0(WaitMessage)
 
 /* Silent no-ops: cursor show-count and window-rect adjustment (client ==
  * window rect in this backend, so AdjustWindowRect is the identity). */

@@ -32,4 +32,10 @@ def run(scenario):
 
     d.key("b", mods="ctrl")
     d.type_text(" BOLD")
+    # Leave the inserted run bold, then explicitly end bold insertion mode.
+    # That forces a final deterministic ribbon repaint; otherwise the golden
+    # races the toggle button's three visual phases (initial, lit, restored)
+    # even though the document text is identically bold in every run.
+    d.key("b", mods="ctrl")
+    d.wait_idle()
     scenario.check_screen("bold")

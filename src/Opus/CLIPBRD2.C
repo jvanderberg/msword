@@ -72,6 +72,14 @@ extern int              vwWinVersion;
 extern int				wwCur;
 
 extern LPCH LpchIncr();
+/* These clipboard renderers return Win32 handles.  Their original K&R
+ * implicit-int declarations truncate pointers on LP64 before SetClipboardData
+ * sees them, which only becomes visible when the host requests delayed text. */
+extern HANDLE HWriteRTF();
+extern HANDLE HRenderClipLink();
+HANDLE HDataWriteDocCps();
+HANDLE HWriteText();
+HANDLE HWritePict();
 
 VOID BuildMFRecordForDIB(struct MFHDRDIBMF *, struct WINMRTAG *, unsigned long, int, int);
 int CbDIBHeader(LPBITMAPINFOHEADER);
@@ -267,7 +275,7 @@ int cf;
 /*  %%Function:  HDataWriteDocCps   %%Owner:  bobz       */
 
 
-HDataWriteDocCps (cf, doc, cpFirst, cpLim, cbInitial, pfBlankPic)
+HANDLE HDataWriteDocCps (cf, doc, cpFirst, cpLim, cbInitial, pfBlankPic)
 int cf, doc;
 CP cpFirst, cpLim;
 int cbInitial;
@@ -316,7 +324,7 @@ int *pfBlankPic;  /* set true if an empty picture; else ignored */
 /*  %%Function:  HWriteText   %%Owner:  bobz       */
 
 
-HWriteText (doc, cpFirst, cpLim, cbInitial)
+HANDLE HWriteText (doc, cpFirst, cpLim, cbInitial)
 int doc;
 CP cpFirst, cpLim;
 int cbInitial;
@@ -455,7 +463,7 @@ Failed:
 /*  %%Function:  HWritePict   %%Owner:  bobz       */
 
 
-HWritePict (doc, cpFirst, cpLim, cbInitial, pfBlankPic, cf)
+HANDLE HWritePict (doc, cpFirst, cpLim, cbInitial, pfBlankPic, cf)
 int doc;
 CP cpFirst, cpLim;
 int cbInitial;
@@ -1231,8 +1239,16 @@ LKeepGoing:
 		int bmWidth;
 		int bmHeight;
 		int bmBitsPixel;
+#ifdef OPUS_X64
+		unsigned long cbDIBData = (unsigned long)GlobalSize(hData);
+		unsigned long long cbRow, cbBitsNeeded, cbTotalNeeded;
+		if (cbDIBData < sizeof(BITMAPCOREHEADER))
+			goto ReadDone;
+#endif
 
 		lpch = GlobalLock(hData);
+		if (lpch == NULL)
+			goto ReadDone;
 		picInfo.mfp.mm = MM_ANISOTROPIC; // convert a DIB to be embedded in a metafile 
 
 #define lpbc ((LPBITMAPCOREHEADER) lpch)
@@ -1240,6 +1256,18 @@ LKeepGoing:
 
 #ifdef DEBUG
 		lpchSave = lpch;
+#endif
+#ifdef OPUS_X64
+		/* CbDIBHeader historically assumes a complete header.  Establish
+		   that precondition explicitly for untrusted host files. */
+		if ((lpbi->biSize == (DWORD)sizeof(BITMAPINFOHEADER) &&
+			 cbDIBData < sizeof(BITMAPINFOHEADER)) ||
+			(lpbi->biSize != (DWORD)sizeof(BITMAPINFOHEADER) &&
+			 lpbc->bcSize != (DWORD)sizeof(BITMAPCOREHEADER)))
+			{
+			GlobalUnlock(hData);
+			goto ReadDone;
+			}
 #endif
 		if ((cbDIBHdr = CbDIBHeader(lpbi)) == 0)
 			{
@@ -1259,7 +1287,19 @@ LKeepGoing:
 				}
 
 			bmWidth     = (WORD) lpbi->biWidth;
+#ifdef OPUS_X64
+			if (lpbi->biWidth <= 0 || lpbi->biWidth > 65535 ||
+				lpbi->biHeight == 0 || lpbi->biHeight == (LONG)0x80000000 ||
+				lpbi->biHeight > 65535 || lpbi->biHeight < -65535)
+				{
+				GlobalUnlock(hData);
+				goto ReadDone;
+				}
+			bmHeight = lpbi->biHeight < 0 ? -(int)lpbi->biHeight :
+				(int)lpbi->biHeight;
+#else
 			bmHeight    = (WORD) lpbi->biHeight;
+#endif
 			bmBitsPixel = (WORD) lpbi->biBitCount;
 			}
 		else if (lpbc->bcSize == (DWORD)sizeof(BITMAPCOREHEADER)) /* Old PM 1.1, 1.2 format */
@@ -1281,8 +1321,26 @@ LKeepGoing:
 			goto ReadDone;
 			}
 
+#ifdef OPUS_X64
+		if ((unsigned long)cbDIBHdr > cbDIBData)
+			{
+			GlobalUnlock(hData);
+			goto ReadDone;
+			}
+		cbRow = ((((unsigned long long)bmWidth * bmBitsPixel) + 31) / 32) * 4;
+		cbBitsNeeded = cbRow * (unsigned long long)bmHeight;
+		cbTotalNeeded = (unsigned long long)cbDIBHdr + cbBitsNeeded;
+		if (cbBitsNeeded == 0 || cbTotalNeeded > cbDIBData ||
+			cbTotalNeeded > 0xffffffffULL)
+			{
+			GlobalUnlock(hData);
+			goto ReadDone;
+			}
+		lcbDIB = (unsigned long)cbBitsNeeded;
+#else
 		lcbDIB = (long) WIDTHBYTES((DWORD)bmWidth * bmBitsPixel) *
 			(long)bmHeight;
+#endif
 
 		/* this will set size based on current screen resolution */
 		mfp.mm = MM_BITMAP;
@@ -2302,4 +2360,3 @@ BOOL FDIBInMetafile()
 
 	return fFalse;
 }
-

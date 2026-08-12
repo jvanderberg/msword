@@ -151,6 +151,17 @@ static void ParseLine(const char *line, WordDriverEvent *event) {
         if (event->button[0] == '\0') {
             snprintf(event->button, sizeof(event->button), "left");
         }
+    } else if (strcmp(cmd, "state") == 0) {
+        event->cmd = WORD_DRIVER_STATE;
+    } else if (strcmp(cmd, "props") == 0) {
+        event->cmd = WORD_DRIVER_PROPS;
+        event->cp = JsonInt(line, "cp", -1);
+    } else if (strcmp(cmd, "char") == 0) {
+        event->cmd = WORD_DRIVER_CHAR;
+        event->cp = JsonInt(line, "cp", -1);
+    } else if (strcmp(cmd, "exec") == 0) {
+        event->cmd = WORD_DRIVER_EXEC;
+        event->bcm = JsonInt(line, "bcm", -1);
     } else if (strcmp(cmd, "wait_idle") == 0) {
         event->cmd = WORD_DRIVER_WAIT_IDLE;
     } else if (strcmp(cmd, "quit") == 0) {

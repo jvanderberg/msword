@@ -1,2 +1,7 @@
 #pragma once
-static DLG_CONST DLT dltInsPic = { 0 };
+/* Regenerated from Opus/dlg/inspic.des. */
+extern BOOL FDlgInsPic(DLM, TMC, WORD, WORD, WORD);
+static DLG_CONST DLT dltInsPic = {
+    { 30, 40, 207, 101 }, IDDInsPic, tmcInsPic, FDlgInsPic,
+    10, bdrSysMenu, { 0 }
+};

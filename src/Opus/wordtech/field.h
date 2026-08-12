@@ -585,7 +585,7 @@ CP DcpApplySysSwitches ();
 CP DcpApplyPictureSw ();
 CP DcpApplyFormatSw ();
 CP DcpReplaceWithError ();
-CHAR ChFetchSwitch ();
+int ChFetchSwitch ();
 struct EFLT EfltFromFlt ();
 struct FLD * PfldDocIfldCh ();
 #ifdef NOASM

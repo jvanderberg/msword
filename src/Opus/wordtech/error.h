@@ -242,6 +242,9 @@
 #define eidPmWordFile			242
 #define eidPicWrongWin			243
 #define eidBadPicFormat			244
+#ifdef OPUS_MACOS
+#define eidMacNativeFilePending         245
+#endif
 
 
 /* eid's are arbitrary, just grab the next available one */
@@ -264,4 +267,3 @@
 #define ErrorEidW(eid,w,szF)     ErrorEidWProc(eid,w)
 #define ErrorEidSz(eid,sz,szF)   ErrorEidSzProc(eid,sz)
 #endif /* DEBUG */
-

@@ -48,6 +48,8 @@ def main() -> int:
                         help="list available scenarios and exit")
     parser.add_argument("--headed", action="store_true",
                         help="show the app window while running")
+    parser.add_argument("--log-dir", type=Path,
+                        help="write each scenario's combined app output here")
     args = parser.parse_args()
 
     if args.list:
@@ -64,14 +66,20 @@ def main() -> int:
 
     failures = 0
     for name, module in scenarios:
-        with WordDriver(args.binary, headless=not args.headed) as driver:
-            scenario = Scenario(name=name, driver=driver, bless=args.bless)
-            try:
+        output_path = args.log_dir / f"{name}.log" if args.log_dir else None
+        scenario = None
+        try:
+            with WordDriver(args.binary, headless=not args.headed,
+                            env=getattr(module, "DRIVER_ENV", None),
+                            output_path=output_path) as driver:
+                scenario = Scenario(
+                    name=name, driver=driver, bless=args.bless)
                 module.run(scenario)
-            except Exception as exc:  # noqa: BLE001 - report and continue
-                print(f"FAIL {name}: exception: {exc}")
-                failures += 1
-                continue
+        except Exception as exc:  # noqa: BLE001 - report and continue
+            print(f"FAIL {name}: exception: {exc}")
+            failures += 1
+            continue
+        assert scenario is not None
         for outcome in scenario.outcomes:
             if outcome.blessed:
                 print(f"BLESS {name}/{outcome.name}")

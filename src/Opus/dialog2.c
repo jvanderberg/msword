@@ -502,7 +502,7 @@ int * pfChp;
 			break;
 		case 3:
 			/* word quantity */
-			bltb(&val, &prl[1], sizeof(int));
+			MovePwToPch(&val, &prl[1]);
 			break;
 			}
 		/* now we have: prl == prl to be merged */
@@ -526,8 +526,8 @@ int ciag;      /* iags to copy */
 {
 	/* copy entries from cab into prb.  Assumes in sync. Assert in caller */
 
-	blt ( ((WORD *) (*hcab)) + cwCabMin + iagStart, (prb + 1 + iagStart),	
-			ciag );
+	bltb ( ((WORD *) (*hcab)) + cwCabMin + iagStart, (prb + 1 + iagStart),
+			ciag * sizeof(WORD) );
 }
 
 
@@ -1481,5 +1481,3 @@ BOOL fBreak;
 		}
 	return(pch);
 }}
-
-

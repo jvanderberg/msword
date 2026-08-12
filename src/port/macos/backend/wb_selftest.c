@@ -15,6 +15,7 @@ static void STCrash(int sig) {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #include <windows.h>
 
@@ -24,8 +25,61 @@ static void STCrash(int sig) {
 BOOL PatBlt(HDC hdc, int x, int y, int w, int h, DWORD rop);
 BOOL TextOutA(HDC hdc, int x, int y, LPCSTR text, int count);
 BOOL GetTextMetricsA(HDC hdc, TEXTMETRICA *tm);
+BOOL GetInputState(void);
+BOOL GetUpdateRect(HWND hwnd, RECT *rect, BOOL erase);
+BOOL ValidateRect(HWND hwnd, const RECT *rect);
+BOOL ScrollDC(HDC hdc, int dx, int dy, const RECT *scroll, const RECT *clip,
+              HRGN update_rgn, RECT *update_rect);
+int GetObject(HGDIOBJ object, int size, LPVOID out);
 
 static int g_paint_count;
+static int g_focus_gain_count;
+static int g_focus_loss_count;
+static int g_activate_gain_count;
+static int g_activate_loss_count;
+static int g_shift_down_count;
+static int g_shift_up_count;
+static int g_right_saw_shift;
+static WPARAM g_last_mouse_state;
+static HWND g_enum_expected[3];
+static int g_enum_seen[3];
+static int g_enum_count;
+static int g_hook_one_count;
+static int g_hook_two_count;
+static FARPROC g_hook_two_next;
+static int g_edit_change_count;
+static int g_move_count;
+static int g_size_count;
+static int g_show_count;
+
+static LRESULT CALLBACK HookOne(int code, WPARAM wp, LPARAM lp) {
+    (void)code;
+    (void)wp;
+    (void)lp;
+    g_hook_one_count++;
+    return 11;
+}
+
+static LRESULT CALLBACK HookTwo(int code, WPARAM wp, LPARAM lp) {
+    g_hook_two_count++;
+    return DefHookProc(code, wp, lp, &g_hook_two_next) + 1;
+}
+
+static BOOL CALLBACK CountChild(HWND hwnd, LPARAM lp) {
+    int i;
+    (void)lp;
+    g_enum_count++;
+    for (i = 0; i < 3; ++i) {
+        if (hwnd == g_enum_expected[i]) g_enum_seen[i]++;
+    }
+    return TRUE;
+}
+
+static BOOL CALLBACK StopAfterOneChild(HWND hwnd, LPARAM lp) {
+    (void)hwnd;
+    (*(int *)lp)++;
+    return FALSE;
+}
 
 static LRESULT SelftestWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_PAINT) {
@@ -37,7 +91,87 @@ static LRESULT SelftestWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_paint_count++;
         return 0;
     }
+    if (msg == WM_SETFOCUS) {
+        g_focus_gain_count++;
+    } else if (msg == WM_KILLFOCUS) {
+        g_focus_loss_count++;
+    } else if (msg == WM_ACTIVATEAPP) {
+        if (wp) {
+            g_activate_gain_count++;
+        } else {
+            g_activate_loss_count++;
+        }
+    } else if (msg == WM_ACTIVATE && wp) {
+        /* Word restores its document-pane focus while handling activation. */
+        SetFocus(hwnd);
+    } else if (msg == WM_KEYDOWN && wp == VK_SHIFT) {
+        g_shift_down_count++;
+    } else if (msg == WM_KEYUP && wp == VK_SHIFT) {
+        g_shift_up_count++;
+    } else if (msg == WM_KEYDOWN && wp == VK_RIGHT) {
+        g_right_saw_shift = GetKeyState(VK_SHIFT) < 0;
+    } else if (msg == WM_LBUTTONDOWN || msg == WM_MOUSEMOVE) {
+        g_last_mouse_state = wp;
+    } else if (msg == WM_COMMAND && HIWORD(wp) == EN_CHANGE) {
+        g_edit_change_count++;
+    } else if (msg == WM_MOVE) {
+        g_move_count++;
+    } else if (msg == WM_SIZE) {
+        g_size_count++;
+    } else if (msg == WM_SHOWWINDOW) {
+        g_show_count++;
+    }
     return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void DrainMessages(void) {
+    MSG msg;
+    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+        DispatchMessageA(&msg);
+    }
+}
+
+static void QueueSDLKey(Uint32 type, SDL_Keycode sym, SDL_Keymod mods) {
+    SDL_Event event;
+    memset(&event, 0, sizeof(event));
+    event.type = type;
+    event.key.type = type;
+    event.key.keysym.sym = sym;
+    event.key.keysym.mod = mods;
+    WBHandleSDLEvent(&event);
+}
+
+static void SendSDLKey(Uint32 type, SDL_Keycode sym, SDL_Keymod mods) {
+    QueueSDLKey(type, sym, mods);
+    DrainMessages();
+}
+
+static void SendSDLFocus(Uint8 kind) {
+    SDL_Event event;
+    memset(&event, 0, sizeof(event));
+    event.type = SDL_WINDOWEVENT;
+    event.window.type = SDL_WINDOWEVENT;
+    event.window.event = kind;
+    WBHandleSDLEvent(&event);
+    DrainMessages();
+}
+
+static void SendSDLMouse(Uint32 type, int x, int y, Uint8 button) {
+    SDL_Event event;
+    memset(&event, 0, sizeof(event));
+    event.type = type;
+    if (type == SDL_MOUSEMOTION) {
+        event.motion.type = type;
+        event.motion.x = x;
+        event.motion.y = y;
+    } else {
+        event.button.type = type;
+        event.button.button = button;
+        event.button.x = x;
+        event.button.y = y;
+    }
+    WBHandleSDLEvent(&event);
+    DrainMessages();
 }
 
 static int Fail(const char *what) {
@@ -49,6 +183,7 @@ int main(void) {
     signal(SIGSEGV, STCrash); signal(SIGBUS, STCrash); signal(SIGTRAP, STCrash);
     WNDCLASSEXA wc;
     HWND hwnd;
+    HWND child1, child2, grandchild, owned;
     HDC hdc, mem;
     HBITMAP bmp;
     HPEN pen;
@@ -58,6 +193,58 @@ int main(void) {
     TEXTMETRICA tm;
 
     setenv("WORD_HEADLESS", "1", 1);
+
+    /* GetTempFileName must advance even if the caller removes the file it
+     * just created.  The Word 95 staging layer does exactly that before
+     * replacing .TMP with .DOC; repeating a name turns a stale .DOC into an
+     * unrecoverable retry loop. */
+    {
+        char first[MAX_PATH] = {0};
+        char second[MAX_PATH] = {0};
+        if (GetTempFileNameA("/tmp", "WBT", 0, first) == 0 ||
+            unlink(first) != 0 ||
+            GetTempFileNameA("/tmp", "WBT", 0, second) == 0 ||
+            strcmp(first, second) == 0 || unlink(second) != 0) {
+            return Fail("GetTempFileNameA advances after deletion");
+        }
+    }
+    {
+        char temp_path[MAX_PATH] = {0};
+        char temp_file[MAX_PATH] = {0};
+        DWORD length = GetTempPathA(sizeof(temp_path), temp_path);
+        if (length == 0 || length >= 120)
+            return Fail("Win16-safe DOS temporary path length");
+        if (strncmp(temp_path, "C:\\", 3) != 0)
+            return Fail("Win16-safe DOS temporary path flavor");
+        if (GetTempFileNameA(temp_path, "WBT", 0, temp_file) == 0)
+            return Fail("Win16-safe DOS temporary file creation");
+        if (strncmp(temp_file, temp_path, length) != 0)
+            return Fail("Win16-safe DOS temporary file prefix");
+        if (!DeleteFileA(temp_file))
+            return Fail("Win16-safe DOS temporary file cleanup");
+    }
+    {
+        RECT framed = {10, 20, 110, 70};
+        RECT dialog = {0, 0, 100, 40};
+        RECT bordered = {0, 0, 10, 10};
+        if (!AdjustWindowRect(&framed, WS_OVERLAPPEDWINDOW, TRUE) ||
+            framed.left != 10 || framed.top != 20 ||
+            framed.right != 110 || framed.bottom != 70) {
+            return Fail("AdjustWindowRect backend identity geometry");
+        }
+        if (!AdjustWindowRectEx(&dialog, WS_POPUP | WS_CAPTION, FALSE,
+                                WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE) ||
+            dialog.left != 0 || dialog.top != 0 ||
+            dialog.right != 100 || dialog.bottom != 40) {
+            return Fail("AdjustWindowRectEx backend identity geometry");
+        }
+        if (!AdjustWindowRect(&bordered, WS_BORDER, FALSE) ||
+            bordered.left != 0 || bordered.top != 0 ||
+            bordered.right != 10 || bordered.bottom != 10 ||
+            AdjustWindowRectEx(NULL, 0, FALSE, 0)) {
+            return Fail("AdjustWindowRect border/null semantics");
+        }
+    }
 
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = SelftestWndProc;
@@ -74,15 +261,391 @@ int main(void) {
         return Fail("CreateWindowExA");
     }
 
+    if (SetWindowsHook(WH_MSGFILTER, (FARPROC)HookOne) != NULL) {
+        return Fail("first SetWindowsHook did not return null predecessor");
+    }
+    g_hook_two_next = SetWindowsHook(WH_MSGFILTER, (FARPROC)HookTwo);
+    if (g_hook_two_next != (FARPROC)HookOne ||
+        WBDispatchHook(WH_MSGFILTER, MSGF_MENU, 7, 9) != 12 ||
+        g_hook_one_count != 1 || g_hook_two_count != 1) {
+        return Fail("legacy hook chain dispatch/DefHookProc");
+    }
+    if (CallNextHookEx((HANDLE)(FARPROC)HookTwo, MSGF_MENU, 0, 0) != 11 ||
+        g_hook_one_count != 2) {
+        return Fail("CallNextHookEx predecessor dispatch");
+    }
+    if (!UnhookWindowsHook(WH_MSGFILTER, (FARPROC)HookTwo) ||
+        WBDispatchHook(WH_MSGFILTER, MSGF_MENU, 0, 0) != 11 ||
+        !UnhookWindowsHook(WH_MSGFILTER, (FARPROC)HookOne) ||
+        UnhookWindowsHook(WH_MSGFILTER, (FARPROC)HookOne)) {
+        return Fail("UnhookWindowsHook chain removal");
+    }
+
+    child1 = CreateWindowExA(0, "OpusApp", "child1",
+                             WS_CHILD | WS_VISIBLE, 10, 10, 100, 40,
+                             hwnd, (HMENU)(INT_PTR)101, NULL, NULL);
+    child2 = CreateWindowExA(0, "OpusApp", "child2",
+                             WS_CHILD | WS_VISIBLE, 10, 60, 100, 40,
+                             hwnd, (HMENU)(INT_PTR)102, NULL, NULL);
+    grandchild = CreateWindowExA(0, "OpusApp", "grandchild",
+                                 WS_CHILD | WS_VISIBLE, 2, 2, 30, 20,
+                                 child1, (HMENU)(INT_PTR)103, NULL, NULL);
+    owned = CreateWindowExA(0, "OpusApp", "owned", WS_POPUP | WS_VISIBLE,
+                            200, 20, 80, 30, hwnd, NULL, NULL, NULL);
+    if (child1 == NULL || child2 == NULL || grandchild == NULL ||
+        owned == NULL) {
+        return Fail("window traversal fixtures");
+    }
+    {
+        RECT update;
+        int moves = g_move_count;
+        int sizes = g_size_count;
+        int shows = g_show_count;
+        ValidateRect(child2, NULL);
+        if (!MoveWindow(child2, 10, 60, 100, 40, FALSE) ||
+            g_move_count != moves || g_size_count != sizes ||
+            !MoveWindow(child2, 10, 60, 100, 40, TRUE) ||
+            g_move_count != moves || g_size_count != sizes ||
+            !GetUpdateRect(child2, &update, FALSE) ||
+            ShowWindow(child2, SW_SHOW) != TRUE ||
+            ShowWindow(child2, SW_SHOW) != TRUE || g_show_count != shows) {
+            return Fail("unchanged move/show emitted geometry notifications");
+        }
+        ValidateRect(child2, NULL);
+        if (!MoveWindow(child2, 11, 60, 100, 40, FALSE) ||
+            g_move_count != moves + 1 || g_size_count != sizes + 1 ||
+            !MoveWindow(child2, 10, 60, 100, 40, FALSE) ||
+            g_move_count != moves + 2 || g_size_count != sizes + 2 ||
+            ShowWindow(child2, SW_HIDE) != TRUE ||
+            ShowWindow(child2, SW_HIDE) != FALSE ||
+            ShowWindow(child2, SW_SHOW) != FALSE ||
+            g_show_count != shows + 2) {
+            return Fail("changed move/show lost geometry notifications");
+        }
+    }
+    {
+        RECT update;
+        ValidateRect(child1, NULL);
+        ValidateRect(grandchild, NULL);
+        if (!SetWindowTextA(child1, "child1") ||
+            GetUpdateRect(child1, &update, FALSE) ||
+            GetUpdateRect(grandchild, &update, FALSE)) {
+            return Fail("unchanged child title invalidated window family");
+        }
+        if (!SetWindowTextA(child1, "renamed") ||
+            !GetUpdateRect(child1, &update, FALSE) ||
+            !GetUpdateRect(grandchild, &update, FALSE) ||
+            !SetWindowTextA(child1, "child1")) {
+            return Fail("changed child title did not invalidate window family");
+        }
+    }
+    {
+        HWND edit = CreateWindowExA(0, "EDIT", "abc", WS_CHILD | WS_VISIBLE,
+                                    120, 10, 120, 20, hwnd,
+                                    (HMENU)(INT_PTR)104, NULL, NULL);
+        char text[32] = {0};
+        DWORD start = 0, end = 0;
+        if (edit == NULL) return Fail("EDIT creation");
+        SendMessageA(edit, EM_SETSEL, 0, (LPARAM)-1);
+        SendMessageA(edit, WM_CHAR, 'Z', 0);
+        SendMessageA(edit, WM_CHAR, 'q', 0);
+        SendMessageA(edit, EM_GETSEL, (WPARAM)&start, (LPARAM)&end);
+        SendMessageA(edit, WM_CHAR, '\b', 0);
+        SendMessageA(edit, EM_LIMITTEXT, 3, 0);
+        SendMessageA(edit, WM_CHAR, 'x', 0);
+        SendMessageA(edit, WM_CHAR, 'y', 0);
+        GetWindowTextA(edit, text, sizeof(text));
+        if (strcmp(text, "Zxy") != 0 || start != 2 || end != 2 ||
+            g_edit_change_count != 5) {
+            return Fail("EDIT selection/text/limit/change semantics");
+        }
+        DestroyWindow(edit);
+    }
+    if (GetWindow(hwnd, GW_CHILD) != child2 ||
+        GetWindow(child2, GW_HWNDNEXT) != child1 ||
+        GetWindow(child1, GW_HWNDPREV) != child2 ||
+        GetWindow(child1, GW_CHILD) != grandchild ||
+        GetWindow(owned, GW_OWNER) != hwnd ||
+        GetWindow(child1, GW_OWNER) != NULL) {
+        return Fail("GetWindow child/sibling/owner semantics");
+    }
+    if (GetWindow(child1, GW_HWNDFIRST) != child2 ||
+        GetWindow(child2, GW_HWNDLAST) != child1) {
+        return Fail("GetWindow first/last sibling semantics");
+    }
+    if (GetTopWindow(hwnd) != child2 ||
+        GetTopWindow(child1) != grandchild ||
+        GetTopWindow(grandchild) != NULL || GetTopWindow(NULL) != owned) {
+        return Fail("GetTopWindow child/top-level z-order semantics");
+    }
+    if (!BringWindowToTop(child1) ||
+        GetWindow(child1, GW_HWNDNEXT) != child2 ||
+        GetWindow(child2, GW_HWNDPREV) != child1 ||
+        GetWindow(child1, GW_CHILD) != grandchild ||
+        GetTopWindow(hwnd) != child1 ||
+        WBHitTest(13, 13) != WBWindowFromHandle(grandchild) ||
+        BringWindowToTop((HWND)(uintptr_t)0x1234)) {
+        return Fail("BringWindowToTop z-order/window-family semantics");
+    }
+    if (!MessageBeep(MB_OK) || !MessageBeep(MB_ICONEXCLAMATION)) {
+        return Fail("MessageBeep nonblocking notification semantics");
+    }
+    {
+        wchar_t class_name[16];
+        if (GetClassNameW(child1, class_name, 16) != 7 ||
+            wcscmp(class_name, L"OpusApp") != 0 ||
+            FindWindowA("opusapp", "word selftest") != hwnd ||
+            FindWindowA(NULL, "owned") != owned ||
+            FindWindowA("missing", NULL) != NULL) {
+            return Fail("GetClassNameW/FindWindowA semantics");
+        }
+        if (FindWindowExW(hwnd, NULL, L"OpusApp", NULL) != child2 ||
+            FindWindowExW(hwnd, child2, L"opusapp", NULL) != child1 ||
+            FindWindowExW(hwnd, child1, NULL, NULL) != NULL ||
+            FindWindowExW(NULL, hwnd, L"OpusApp", L"owned") != owned) {
+            return Fail("FindWindowExW child/after/top-level semantics");
+        }
+    }
+    g_enum_expected[0] = child1;
+    g_enum_expected[1] = child2;
+    g_enum_expected[2] = grandchild;
+    if (!EnumChildWindows(hwnd, CountChild, 0) || g_enum_count != 3 ||
+        g_enum_seen[0] != 1 || g_enum_seen[1] != 1 ||
+        g_enum_seen[2] != 1) {
+        return Fail("EnumChildWindows recursive traversal");
+    }
+    {
+        int stopped = 0;
+        if (EnumChildWindows(hwnd, StopAfterOneChild, (LPARAM)&stopped) ||
+            stopped != 1) {
+            return Fail("EnumChildWindows callback cancellation");
+        }
+    }
+
+    /* A fully covered sibling retains its update region without painting
+     * through the top window. Raising it exposes and paints that same region;
+     * hit testing follows the identical z-order transition. */
+    {
+        HWND lower = CreateWindowExA(0, "OpusApp", "lower-covered",
+                                     WS_CHILD | WS_VISIBLE,
+                                     500, 400, 80, 40, hwnd,
+                                     (HMENU)(INT_PTR)110, NULL, NULL);
+        HWND upper = CreateWindowExA(0, "OpusApp", "upper-cover",
+                                     WS_CHILD | WS_VISIBLE,
+                                     500, 400, 80, 40, hwnd,
+                                     (HMENU)(INT_PTR)111, NULL, NULL);
+        RECT client = {0, 0, 80, 40};
+        RECT pending;
+        HDC upper_dc;
+        SDL_Surface *screen = WBScreen();
+        Uint32 white = SDL_MapRGB(screen->format, 255, 255, 255);
+        Uint32 gray = SDL_MapRGB(screen->format, 128, 128, 128);
+        ValidateRect(lower, NULL);
+        ValidateRect(upper, NULL);
+        upper_dc = GetDC(upper);
+        FillRect(upper_dc, &client, (HBRUSH)GetStockObject(WHITE_BRUSH));
+        ReleaseDC(upper, upper_dc);
+        if (!InvalidateRect(lower, NULL, TRUE) ||
+            !WBWindowFullyOccluded(WBWindowFromHandle(lower)) ||
+            !UpdateWindow(lower) ||
+            !GetUpdateRect(lower, &pending, FALSE) ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 415 * screen->pitch)) +
+              515) != white ||
+            WBHitTest(515, 415) != WBWindowFromHandle(upper)) {
+            return Fail("covered sibling painted through top window");
+        }
+        if (!BringWindowToTop(lower) ||
+            WBWindowFullyOccluded(WBWindowFromHandle(lower)) ||
+            !UpdateWindow(lower) ||
+            GetUpdateRect(lower, &pending, FALSE) ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 415 * screen->pitch)) +
+              515) != gray ||
+            WBHitTest(515, 415) != WBWindowFromHandle(lower)) {
+            return Fail("covered sibling exposure paint/z-order");
+        }
+        {
+            HWND cover = CreateWindowExA(0, "OpusApp", "destroy-cover",
+                                         WS_CHILD | WS_VISIBLE,
+                                         500, 400, 80, 40, hwnd,
+                                         (HMENU)(INT_PTR)114, NULL, NULL);
+            HDC cover_dc;
+            if (cover == NULL) return Fail("destroy exposure fixture");
+            cover_dc = GetDC(cover);
+            FillRect(cover_dc, &client,
+                     (HBRUSH)GetStockObject(WHITE_BRUSH));
+            ReleaseDC(cover, cover_dc);
+            if (!DestroyWindow(cover) || !UpdateWindow(lower) ||
+                *(((Uint32 *)((Uint8 *)screen->pixels +
+                              415 * screen->pitch)) + 515) != gray ||
+                WBHitTest(515, 415) != WBWindowFromHandle(lower)) {
+                return Fail("destroyed sibling exposure repaint");
+            }
+        }
+        DestroyWindow(lower);
+        DestroyWindow(upper);
+    }
+    {
+        HWND lower = CreateWindowExA(0, "OpusApp", "lower-partial",
+                                     WS_CHILD | WS_VISIBLE,
+                                     600, 400, 80, 40, hwnd,
+                                     (HMENU)(INT_PTR)112, NULL, NULL);
+        HWND upper = CreateWindowExA(0, "OpusApp", "upper-partial",
+                                     WS_CHILD | WS_VISIBLE,
+                                     640, 400, 80, 40, hwnd,
+                                     (HMENU)(INT_PTR)113, NULL, NULL);
+        RECT pending;
+        ValidateRect(lower, NULL);
+        ValidateRect(upper, NULL);
+        if (!InvalidateRect(lower, NULL, TRUE) ||
+            WBWindowFullyOccluded(WBWindowFromHandle(lower)) ||
+            !UpdateWindow(lower) ||
+            GetUpdateRect(lower, &pending, FALSE)) {
+            return Fail("partial sibling overlap suppressed visible paint");
+        }
+        DestroyWindow(lower);
+        DestroyWindow(upper);
+    }
+
+    g_paint_count = 0;
     InvalidateRect(hwnd, NULL, TRUE);
     UpdateWindow(hwnd); /* synchronously delivers WM_PAINT */
     if (g_paint_count != 1) {
         return Fail("UpdateWindow did not deliver WM_PAINT");
     }
+    /* Word queries its update rectangle with erase=TRUE, redraws through its
+     * own display cache, then validates without BeginPaint. The background
+     * erase must therefore happen during GetUpdateRect, before ValidateRect
+     * clears the pending update. */
+    {
+        RECT dirty = {400, 10, 450, 30};
+        RECT update;
+        HDC erase_dc = GetDC(hwnd);
+        SDL_Surface *screen = WBScreen();
+        Uint32 white = SDL_MapRGB(screen->format, 255, 255, 255);
+        if (erase_dc == NULL) {
+            return Fail("GetUpdateRect erase setup DC");
+        }
+        FillRect(erase_dc, &dirty, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        ReleaseDC(hwnd, erase_dc);
+        if (!InvalidateRect(hwnd, &dirty, TRUE) ||
+            !GetUpdateRect(hwnd, &update, TRUE) ||
+            update.left != dirty.left || update.top != dirty.top ||
+            update.right != dirty.right || update.bottom != dirty.bottom ||
+            *(((Uint32 *)((Uint8 *)screen->pixels +
+                          (size_t)dirty.top * screen->pitch)) + dirty.left) !=
+                white ||
+            !ValidateRect(hwnd, NULL) || GetUpdateRect(hwnd, &update, FALSE)) {
+            return Fail("GetUpdateRect erase-before-validate semantics");
+        }
+    }
+    {
+        MSG pending;
+        const UINT wake_message = WM_USER + 91;
+        if (!PostMessageA(hwnd, wake_message, 17, 23) || !WaitMessage() ||
+            !PeekMessageA(&pending, hwnd, wake_message, wake_message,
+                          PM_NOREMOVE) ||
+            pending.wParam != 17 || pending.lParam != 23 ||
+            !PeekMessageA(&pending, hwnd, wake_message, wake_message,
+                          PM_REMOVE)) {
+            return Fail("WaitMessage wake/preserve semantics");
+        }
+    }
+    SendSDLFocus(SDL_WINDOWEVENT_MINIMIZED);
+    if (!IsIconic(hwnd)) {
+        return Fail("IsIconic missed SDL minimized state");
+    }
+    SendSDLFocus(SDL_WINDOWEVENT_RESTORED);
+    if (IsIconic(hwnd)) {
+        return Fail("IsIconic remained set after SDL restore");
+    }
+
+    /* Physical-key path: modifiers are queue-synchronous, survive a focus
+     * round trip when SDL reports them held on regain, and precede the arrow
+     * that consumes GetKeyState.  Repeated same-state keys must not enqueue
+     * redundant Shift transitions (important for responsiveness). */
+    SetFocus(hwnd);
+    SendSDLKey(SDL_KEYDOWN, SDLK_LSHIFT, KMOD_LSHIFT);
+    if (GetKeyState(VK_SHIFT) >= 0 || g_shift_down_count != 1) {
+        return Fail("SDL Shift down did not update queued key state");
+    }
+    SendSDLFocus(SDL_WINDOWEVENT_FOCUS_LOST);
+    if (GetFocus() != NULL || GetKeyState(VK_SHIFT) < 0 ||
+        g_focus_loss_count != 1 || g_activate_loss_count != 1) {
+        return Fail("SDL focus loss did not clear focus/modifier state");
+    }
+    SDL_SetModState(KMOD_LSHIFT);
+    SendSDLFocus(SDL_WINDOWEVENT_FOCUS_GAINED);
+    if (GetFocus() != hwnd || GetKeyState(VK_SHIFT) >= 0 ||
+        g_focus_gain_count < 2 || g_activate_gain_count != 1) {
+        return Fail("SDL focus gain did not restore focus/modifier state");
+    }
+    QueueSDLKey(SDL_KEYDOWN, SDLK_RIGHT, KMOD_LSHIFT);
+    if (!GetInputState()) {
+        return Fail("GetInputState missed queued physical key input");
+    }
+    DrainMessages();
+    SendSDLKey(SDL_KEYUP, SDLK_RIGHT, KMOD_LSHIFT);
+    if (!g_right_saw_shift || g_shift_down_count != 2) {
+        return Fail("Shift+Right ordering or modifier de-duplication");
+    }
+    SendSDLKey(SDL_KEYUP, SDLK_LSHIFT, KMOD_NONE);
+    SDL_SetModState(KMOD_NONE);
+    if (GetKeyState(VK_SHIFT) < 0 || g_shift_up_count != 2) {
+        return Fail("SDL Shift up did not clear queued key state");
+    }
+    SendSDLMouse(SDL_MOUSEBUTTONDOWN, 100, 100, SDL_BUTTON_LEFT);
+    if ((g_last_mouse_state & MK_SHIFT) != 0 ||
+        (g_last_mouse_state & MK_LBUTTON) == 0) {
+        return Fail("released Shift leaked into unshifted mouse down");
+    }
+    SendSDLMouse(SDL_MOUSEMOTION, 120, 100, 0);
+    if ((g_last_mouse_state & MK_SHIFT) != 0 ||
+        (g_last_mouse_state & MK_LBUTTON) == 0) {
+        return Fail("released Shift leaked into unshifted mouse drag");
+    }
+    {
+        POINT cursor;
+        if (!GetCursorPos(&cursor) || cursor.x != 120 || cursor.y != 100) {
+            return Fail("GetCursorPos missed physical/synthetic mouse move");
+        }
+        if (WindowFromPoint(cursor) != hwnd) {
+            return Fail("WindowFromPoint missed visible window under cursor");
+        }
+        if (!SetCursorPos(140, 110) || !GetCursorPos(&cursor) ||
+            cursor.x != 140 || cursor.y != 110) {
+            return Fail("SetCursorPos/GetCursorPos round trip");
+        }
+    }
+    SendSDLMouse(SDL_MOUSEBUTTONUP, 120, 100, SDL_BUTTON_LEFT);
 
     hdc = GetDC(hwnd);
     if (hdc == NULL) {
         return Fail("GetDC");
+    }
+    if (SetMapperFlags(hdc, ASPECT_FILTERING) != 0 ||
+        SetMapperFlags(hdc, 0) != ASPECT_FILTERING ||
+        SetMapperFlags(NULL, ASPECT_FILTERING) != (DWORD)~0u) {
+        return Fail("SetMapperFlags DC state/previous value");
+    }
+
+    /* ScrollDC's scroll rectangle bounds the source, not the destination.
+     * Word's PageDown moves a short line-sized band from the bottom of its
+     * larger clip rectangle to the top, so the displacement legitimately
+     * exceeds the source height. */
+    {
+        RECT source = {550, 420, 570, 430};
+        RECT destination = {550, 340, 570, 350};
+        RECT clip = {540, 330, 580, 440};
+        SDL_Surface *screen = WBScreen();
+        Uint32 black = SDL_MapRGB(screen->format, 0, 0, 0);
+        FillRect(hdc, &destination, (HBRUSH)GetStockObject(WHITE_BRUSH));
+        FillRect(hdc, &source, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        if (!ScrollDC(hdc, 0, -80, &source, &clip, NULL, NULL) ||
+            *(((Uint32 *)((Uint8 *)screen->pixels +
+                          (size_t)destination.top * screen->pitch)) +
+              destination.left) != black) {
+            return Fail("ScrollDC far source-to-destination displacement");
+        }
     }
 
     /* Rects, PatBlt, lines, text. */
@@ -94,6 +657,45 @@ int main(void) {
     FillRect(hdc, &r, brush);
     PatBlt(hdc, 320, 100, 100, 80, BLACKNESS);
     PatBlt(hdc, 430, 100, 100, 80, DSTINVERT);
+    {
+        SDL_Surface *screen = WBScreen();
+        Uint32 pixel = *((Uint32 *)((Uint8 *)screen->pixels +
+                                    (size_t)100 * screen->pitch) + 430);
+        if ((pixel & screen->format->Amask) != screen->format->Amask) {
+            return Fail("DSTINVERT made headed framebuffer transparent");
+        }
+    }
+
+    /* CreatePatternBrush owns a bitmap snapshot. Word deletes its temporary
+     * dither bitmap immediately, then uses the brush while painting ribbon
+     * toggles. Verify both the source lifetime and the copied pixels. */
+    {
+        const BYTE pattern_bits[4] = {0x80, 0, 0x40, 0};
+        HBITMAP pattern_bitmap = CreateBitmap(2, 2, 1, 1, pattern_bits);
+        HBRUSH pattern_brush = CreatePatternBrush(pattern_bitmap);
+        HGDIOBJ old_brush;
+        SDL_Surface *screen = WBScreen();
+        Uint32 white = SDL_MapRGB(screen->format, 255, 255, 255);
+        Uint32 black = SDL_MapRGB(screen->format, 0, 0, 0);
+        if (pattern_bitmap == NULL || pattern_brush == NULL ||
+            !DeleteObject(pattern_bitmap)) {
+            return Fail("CreatePatternBrush source lifetime setup");
+        }
+        old_brush = SelectObject(hdc, pattern_brush);
+        if (!PatBlt(hdc, 600, 100, 2, 2, PATCOPY) ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 100 * screen->pitch)) +
+              600) != white ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 100 * screen->pitch)) +
+              601) != black ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 101 * screen->pitch)) +
+              600) != black ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 101 * screen->pitch)) +
+              601) != white) {
+            return Fail("CreatePatternBrush copied pattern pixels");
+        }
+        SelectObject(hdc, old_brush);
+        DeleteObject(pattern_brush);
+    }
 
     pen = CreatePen(PS_SOLID, 1, RGB(200, 0, 0));
     SelectObject(hdc, pen);
@@ -101,6 +703,119 @@ int main(void) {
     LineTo(hdc, 620, 220);
     LineTo(hdc, 620, 300);
     Rectangle(hdc, 20, 240, 200, 320);
+
+    /* Resource icons are backend-owned, safely destroyable handles with
+     * transparent drawing. LoadIcon is shared; LoadImage(IMAGE_ICON) is not. */
+    {
+        HICON shared1 = LoadIcon(NULL, IDI_APPLICATION);
+        HICON shared2 = LoadIconA(NULL, IDI_APPLICATION);
+        HICON owned = (HICON)LoadImage(NULL, MAKEINTRESOURCE(302), IMAGE_ICON,
+                                      16, 16, LR_DEFAULTCOLOR);
+        SDL_Surface *screen = WBScreen();
+        RECT icon_bg = {540, 230, 580, 270};
+        HBRUSH blue = CreateSolidBrush(RGB(0, 0, 128));
+        Uint32 blue_pixel = SDL_MapRGB(screen->format, 0, 0, 128);
+        Uint32 black_pixel = SDL_MapRGB(screen->format, 0, 0, 0);
+        FillRect(hdc, &icon_bg, blue);
+        DeleteObject(blue);
+        if (shared1 == NULL || shared1 != shared2 || owned == NULL ||
+            !DestroyIcon(shared1) ||
+            !DrawIconEx(hdc, 550, 240, shared2, 16, 16, 0, NULL,
+                        DI_NORMAL) ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 240 * screen->pitch)) +
+              550) != blue_pixel ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 242 * screen->pitch)) +
+              553) != black_pixel ||
+            !DestroyIcon(owned) || DestroyIcon(owned)) {
+            return Fail("icon handle ownership/transparency/drawing");
+        }
+        {
+            HBITMAP toolbar = (HBITMAP)LoadImage(
+                NULL, MAKEINTRESOURCE(201), IMAGE_BITMAP, 0, 0,
+                LR_CREATEDIBSECTION);
+            BITMAP dimensions;
+            if (toolbar == NULL ||
+                GetObject(toolbar, sizeof(dimensions), &dimensions) !=
+                    sizeof(dimensions) ||
+                dimensions.bmWidth != 340 || dimensions.bmHeight != 20 ||
+                LoadImage(NULL, MAKEINTRESOURCE(999), IMAGE_BITMAP, 0, 0,
+                          LR_CREATEDIBSECTION) != NULL) {
+                return Fail("embedded toolbar bitmap resource");
+            }
+            DeleteObject(toolbar);
+        }
+    }
+
+    /* The engine's compiled ribbon/ruler resources use Win3's 12-byte
+     * BITMAPCOREINFO form. Verify its RGBTRIPLE palette, packed 4-bpp
+     * pixels, DWORD row padding, and bottom-up scanline orientation. */
+    {
+        struct {
+            BITMAPCOREHEADER header;
+            RGBTRIPLE palette[2];
+        } info = {
+            {sizeof(BITMAPCOREHEADER), 2, 2, 1, 4},
+            {{0, 0, 0}, {0, 0, 255}}
+        };
+        const BYTE bits[8] = {
+            0x01, 0, 0, 0, /* bottom: black, red */
+            0x10, 0, 0, 0  /* top: red, black */
+        };
+        HBITMAP bitmap = CreateDIBitmap(
+            hdc, &info.header, CBM_INIT, bits, &info, DIB_RGB_COLORS);
+        WBGdiObj *object = WBObjFromHandle((HGDIOBJ)bitmap);
+        SDL_Surface *surface = object != NULL ? object->surface : NULL;
+        BITMAP dimensions;
+        Uint32 black;
+        Uint32 red;
+        if (surface == NULL) {
+            return Fail("CreateDIBitmap core resource handle");
+        }
+        black = SDL_MapRGB(surface->format, 0, 0, 0);
+        red = SDL_MapRGB(surface->format, 255, 0, 0);
+        if (GetObject(bitmap, sizeof(dimensions), &dimensions) !=
+                sizeof(dimensions) ||
+            dimensions.bmWidth != 2 || dimensions.bmHeight != 2 ||
+            *(((Uint32 *)surface->pixels) + 0) != red ||
+            *(((Uint32 *)surface->pixels) + 1) != black ||
+            *(((Uint32 *)((Uint8 *)surface->pixels + surface->pitch)) + 0) !=
+                black ||
+            *(((Uint32 *)((Uint8 *)surface->pixels + surface->pitch)) + 1) !=
+                red) {
+            return Fail("CreateDIBitmap core palette/orientation");
+        }
+        DeleteObject(bitmap);
+    }
+
+    /* DrawEdge must paint its two independent 3-D layers and respect a
+     * partial side mask; Word uses both forms for ruler/chrome separators. */
+    {
+        SDL_Surface *screen = WBScreen();
+        RECT edge_rect = {220, 240, 300, 300};
+        RECT separator = {310, 240, 390, 300};
+        Uint32 white = SDL_MapRGB(screen->format, 255, 255, 255);
+        Uint32 black = SDL_MapRGB(screen->format, 0, 0, 0);
+        Uint32 gray = SDL_MapRGB(screen->format, 128, 128, 128);
+        if (!DrawEdge(hdc, &edge_rect, EDGE_RAISED, BF_RECT) ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 240 * screen->pitch)) +
+              220) != white ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 299 * screen->pitch)) +
+              299) != black ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 298 * screen->pitch)) +
+              298) != gray) {
+            return Fail("DrawEdge raised border colors/layers");
+        }
+        FillRect(hdc, &separator, GetSysColorBrush(COLOR_BTNFACE));
+        if (!DrawEdge(hdc, &separator, EDGE_SUNKEN, BF_TOP | BF_BOTTOM) ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 240 * screen->pitch)) +
+              330) != black ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 299 * screen->pitch)) +
+              330) != white ||
+            *(((Uint32 *)((Uint8 *)screen->pixels + 270 * screen->pitch)) +
+              310) != SDL_MapRGB(screen->format, 192, 192, 192)) {
+            return Fail("DrawEdge partial side mask");
+        }
+    }
 
     SetTextColor(hdc, RGB(0, 0, 0));
     SetBkMode(hdc, TRANSPARENT);
@@ -112,8 +827,39 @@ int main(void) {
         return Fail("GetTextExtentPoint32A");
     }
     if (!GetTextMetricsA(hdc, &tm) || tm.tmHeight <= 0 ||
-        tm.tmAveCharWidth <= 0) {
+        tm.tmAveCharWidth <= 0 ||
+        tm.tmHeight != tm.tmAscent + tm.tmDescent) {
         return Fail("GetTextMetricsA");
+    }
+    {
+        LOGFONTA lf;
+        HFONT times, arial;
+        HGDIOBJ old_font;
+        SIZE times_size, arial_size;
+        TEXTMETRICA times_tm;
+        memset(&lf, 0, sizeof(lf));
+        lf.lfHeight = -10;
+        lf.lfWeight = FW_NORMAL;
+        lf.lfPitchAndFamily = VARIABLE_PITCH | FF_ROMAN;
+        strcpy(lf.lfFaceName, "Tms Rmn");
+        times = CreateFontIndirectA(&lf);
+        strcpy(lf.lfFaceName, "Arial");
+        arial = CreateFontIndirectA(&lf);
+        old_font = SelectObject(hdc, times);
+        if (!GetTextMetricsA(hdc, &times_tm) ||
+            times_tm.tmHeight != times_tm.tmAscent + times_tm.tmDescent ||
+            times_tm.tmHeight < 10 ||
+            !GetTextExtentPoint32A(hdc, "iiiWWW", 6, &times_size)) {
+            return Fail("Times font metrics");
+        }
+        SelectObject(hdc, arial);
+        if (!GetTextExtentPoint32A(hdc, "iiiWWW", 6, &arial_size) ||
+            times_size.cx == arial_size.cx) {
+            return Fail("logical font family mapping");
+        }
+        SelectObject(hdc, old_font);
+        DeleteObject(times);
+        DeleteObject(arial);
     }
 
     /* Memory DC round trip: draw into a bitmap, BitBlt to the screen. */

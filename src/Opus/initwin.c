@@ -526,7 +526,7 @@ BOOL *pfTutorial;
 
 	Debug( CkTlbx (fTrue) ); /* record checksums for toolbox */
 
-#ifdef DEBUG
+#if defined(DEBUG) && !defined(OPUS_X64)
 	if (vwWinVersion < 0x0300)
 		{
 		WORD FAR * lpw;
@@ -544,7 +544,7 @@ BOOL *pfTutorial;
 			InstallInt3Handler();
 			}
 		}
-#endif /* DEBUG */
+#endif /* DEBUG && !OPUS_X64 */
 
 		{
 		extern BOOL fFillBlock;
@@ -873,7 +873,11 @@ LBogus:
 /* Must init vpri handles before FInitGlobalDot */
 /* Read current printer, port, etc from WIN.INI */
 	SetBytes(&vpri, 0, cbPRI);
-	FGetPrinterFromProfile();
+	/* An absent default printer is a supported configuration, not a failed
+	   CreateDC.  Remember it now so the initial display-mode transition uses
+	   the screen formatter directly instead of attempting a printer
+	   connection and reporting a misleading allocation warning. */
+	vmerr.fPrintEmerg = !FGetPrinterFromProfile();
 
 /* Read the session preferences file (.ini) */
 	if (!FReadUserState())
@@ -1596,7 +1600,10 @@ FInitFn()
 {
 	struct PLCBTE **hplcbteChp, **hplcbtePap;
 	struct FCB *pfcb;
-	CHAR st [ichMaxFile];
+	/* Pascal strings need one byte for the length in addition to the maximum
+	   path payload.  FInitFn deliberately copies st[0] + 1 bytes into the
+	   growable scratch-file FCB. */
+	CHAR st [ichMaxFile + 1];
 
 	vmerr.fNovellNet = FFromProfile(fFalse, ipstNovellNet);
 	vfAs400 = FFromProfile(fFalse, ipstAs400);
@@ -1631,7 +1638,8 @@ FInitFn()
 	pfcb->fHasFib = fTrue;
 /* length avoids heap movement when scratch file gets actually created */
 	st [0] = ichMaxFile;
-	FChngSizeHCw( mpfnhfcb[fnScratch], cwFCB + CwFromCch(st[0] - 1), fTrue );
+	FChngSizeHCb(mpfnhfcb[fnScratch],
+			sizeof(struct FCB) + st[0] - 1, fTrue);
 	bltbyte( st, PfcbFn(fnScratch)->stFile, st[0] + 1);
 	Assert(!vmerr.fMemFail);/* See comment re init mem use above */
 

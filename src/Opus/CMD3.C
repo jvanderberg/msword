@@ -41,6 +41,20 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "ruler.h"
 #include "rareflag.h"
 
+/* Win16 used LOWORD to recover the offset portion of a far pointer returned
+   by AnsiNext/AnsiPrev.  OPUS_X64 uses flat pointers; applying LOWORD there
+   truncates native addresses and crashes before an unavailable external
+   command (such as WHELP.EXE) can fail normally. */
+#ifdef OPUS_X64
+#define PchAnsiNext(pch) ((CHAR *)AnsiNext((LPSTR)(pch)))
+#define PchAnsiPrev(pchFirst, pch) \
+	((CHAR *)AnsiPrev((LPSTR)(pchFirst), (LPSTR)(pch)))
+#else
+#define PchAnsiNext(pch) ((CHAR *)LOWORD((long)AnsiNext((LPSTR)(pch))))
+#define PchAnsiPrev(pchFirst, pch) \
+	((CHAR *)LOWORD((long)AnsiPrev((LPSTR)(pchFirst), (LPSTR)(pch))))
+#endif
+
 #include "apprun.hs"
 #include "apprun.sdm"
 
@@ -1013,7 +1027,7 @@ int  iEvent;
 		CchCopySz(szBuf, pch1);
 	/* '.' is not a valid Kanji 2nd byte but SKILLCHAR is, so...*/
 		while (*pch1 && *pch1 != chSkill)
-			pch1 = (CHAR *)LOWORD((long)AnsiNext((LPSTR)pch1));
+			pch1 = PchAnsiNext(pch1);
 		if (*pch1 == chSkill)
 			{
 			CchCopySz(szFile, pch1);
@@ -1023,7 +1037,7 @@ int  iEvent;
 				pch1--;
 			pch2 = szBuf + CchSzNotBogus(szBuf);
 			while (pch2 != szBuf && *pch2 != '.' && *pch2 != chSkill)
-				pch2 = (CHAR *)LOWORD((long)AnsiPrev((LPSTR)szBuf, (LPSTR)pch2));
+				pch2 = PchAnsiPrev(szBuf, pch2);
 			if (*pch2 == '.')
 				CchCopySz(++pch2, ++pch1);
 			}
@@ -1080,7 +1094,7 @@ Lwinhelp:
 	/* Go backward from filename until ':' or '\'. */
 /* FUTURE (pj): this loop seems totally useless since pch2 is never used... */
 	while (*pch2 != ':' && *pch2 != '\\' && pch2 != pchBuf)
-		pch2 = (CHAR *)LOWORD((long)AnsiPrev((LPSTR)pchBuf, (LPSTR)pch2));
+		pch2 = PchAnsiPrev(pchBuf, pch2);
 	if (*pch2 == '\\' || *pch2 == ':')
 		pch2++;
 
@@ -1114,7 +1128,7 @@ CHAR *pchSrc;
 
 	pch = pchSrc + CchSzNotBogus(pchSrc);
 	while (pch != pchSrc && *pch != '\\' && *pch != '.')
-		pch = (CHAR *)LOWORD((long)AnsiPrev((LPSTR)pchSrc, (LPSTR)pch));
+		pch = PchAnsiPrev(pchSrc, pch);
 
 	/* Check if file exists as given */
 	if (OpenFile ((LPSTR)pchSrc, (LPOFSTRUCT)&ofFile, OF_EXIST) != -1)
@@ -1197,7 +1211,7 @@ CHAR *pchName;
 	QszUpper(pch);
 	pch = pch + CchSzNotBogus(pch);
 	while (*pch != '\\' && *pch != '.' && pch > pchName)
-		pch = (CHAR *)LOWORD((long)AnsiPrev((LPSTR)pchName, (LPSTR)pch));
+		pch = PchAnsiPrev(pchName, pch);
 	if (*pch++ == '.')
 		{
 		cch = max(3,CchSzNotBogus(pch));

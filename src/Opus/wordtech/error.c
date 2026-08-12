@@ -1070,6 +1070,11 @@ csconst struct EMD rgemd [] =
 	{ eidBadPicFormat,        fFalse,  fFalse,  fFalse, iIconSevere,
 	St("Cannot display unrecognized picture format.") },
 
+#ifdef OPUS_MACOS
+	{ eidMacNativeFilePending, fTrue, fTrue, fFalse, iIconStop,
+	St("This native Word document uses legacy structures that are not yet supported by the macOS port.") },
+#endif
+
 /* this one must be last */
 	{ eidNull,          fFalse, fFalse, fFalse, iIconNote,
 	St("")                                                              }

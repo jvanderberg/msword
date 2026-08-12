@@ -323,7 +323,7 @@ int itcFirst, dtc, itcMac;
 					prlBorders[cch++] = (char) itcStart+dtc;
 					prlBorders[cch++] = 1<<ibrc;
 					MovePwToPch((prgbrc + ibrc), &prlBorders[cch]);
-					cch += sizeof(int);
+					cch += 2;
 					}
 			}
 
@@ -2437,7 +2437,6 @@ struct SEL *psel;
 
 
 #endif /* MAC */
-
 
 
 

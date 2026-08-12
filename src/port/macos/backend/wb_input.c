@@ -4,12 +4,27 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "wb_internal.h"
 
 #define WBH(p) ((HWND)WBHandleEncode((void *)(p)))
 #include "../driver/word_driver.h"
+
+/* Existing OPUS_X64 diagnostic message implemented by WwPaneWndProc. */
+#define WM_OPUS_X64_QUERY_SELECTION (WM_APP + 0x351)
+
+static int WBInputTraceEnabled(void) {
+    static int initialized;
+    static int enabled;
+    if (!initialized) {
+        const char *value = getenv("WORD_INPUT_TRACE");
+        enabled = value != NULL && value[0] != '\0' && value[0] != '0';
+        initialized = 1;
+    }
+    return enabled;
+}
 
 /* ---- key mapping -------------------------------------------------------- */
 
@@ -141,6 +156,8 @@ SHORT VkKeyScanA(CHAR ch) {
 SHORT VkKeyScan(CHAR ch) { return VkKeyScanA(ch); }
 
 static BYTE g_key_state[256];
+static unsigned g_sdl_mod_state;
+static WBWindow *g_sdl_saved_focus;
 
 /* GetKeyState: engine polls shift/ctrl state during input handling. */
 SHORT GetKeyState(int vk) {
@@ -166,31 +183,127 @@ BOOL SetKeyboardState(BYTE *state) {
     return TRUE;
 }
 
-/* GetNextWindow / GetWindow(GW_HWNDNEXT/PREV): siblings in creation
- * order over the backend's singly linked window list. */
+/* USER window traversal.  The backend stores child parents and top-level
+ * popup owners in the same field, so WS_CHILD distinguishes the two. */
+static WBWindow *WBTraversalParent(WBWindow *w) {
+    return w != NULL && (w->style & WS_CHILD) != 0 ? w->parent : NULL;
+}
+
 HWND GetNextWindow(HWND hwnd, UINT cmd) {
     WBWindow *w = WBWindowFromHandle(hwnd);
     WBWindow *it, *prev = NULL;
+    WBWindow *group;
     if (w == NULL) {
         return NULL;
     }
+    group = WBTraversalParent(w);
     if (cmd == GW_HWNDNEXT) {
-        for (it = w->next; it != NULL; it = it->next) {
-            if (!it->destroyed && it->parent == w->parent) {
-                return WBH(it);
-            }
-        }
-        return NULL;
-    }
-    if (cmd == GW_HWNDPREV) {
+        /* USER's NEXT walks downward in z-order.  The backend list is stored
+         * bottom-to-top, so return the preceding member of this sibling
+         * group rather than the following list node. */
         for (it = g_wb.windows; it != NULL && it != w; it = it->next) {
-            if (!it->destroyed && it->parent == w->parent) {
+            if (!it->destroyed && WBTraversalParent(it) == group) {
                 prev = it;
             }
         }
         return prev != NULL ? WBH(prev) : NULL;
     }
+    if (cmd == GW_HWNDPREV) {
+        for (it = w->next; it != NULL; it = it->next) {
+            if (!it->destroyed && WBTraversalParent(it) == group) {
+                return WBH(it);
+            }
+        }
+        return NULL;
+    }
     return NULL;
+}
+
+HWND GetWindow(HWND hwnd, UINT cmd) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    WBWindow *it, *found = NULL;
+    WBWindow *group;
+    if (w == NULL) {
+        return NULL;
+    }
+    if (cmd == GW_HWNDNEXT || cmd == GW_HWNDPREV) {
+        return GetNextWindow(hwnd, cmd);
+    }
+    if (cmd == GW_OWNER) {
+        return (w->style & WS_CHILD) == 0 && w->parent != NULL
+                   ? WBH(w->parent)
+                   : NULL;
+    }
+    if (cmd == GW_CHILD) {
+        for (it = g_wb.windows; it != NULL; it = it->next) {
+            if (!it->destroyed && (it->style & WS_CHILD) != 0 &&
+                it->parent == w) {
+                found = it;
+            }
+        }
+        return found != NULL ? WBH(found) : NULL;
+    }
+    group = WBTraversalParent(w);
+    for (it = g_wb.windows; it != NULL; it = it->next) {
+        if (!it->destroyed && WBTraversalParent(it) == group) {
+            found = it;
+            if (cmd == GW_HWNDLAST) {
+                break;
+            }
+        }
+    }
+    return (cmd == GW_HWNDFIRST || cmd == GW_HWNDLAST) && found != NULL
+               ? WBH(found)
+               : NULL;
+}
+
+/* Return the highest window in the requested Z-order group.  The backend's
+ * flat list is ordered bottom-to-top (BringWindowToTop moves a complete
+ * family to its tail), so the final matching entry is the top one.  A NULL
+ * parent asks for a top-level window; a real parent asks only for its direct
+ * WS_CHILD children, exactly like USER's GetTopWindow. */
+HWND GetTopWindow(HWND hwnd) {
+    WBWindow *parent = hwnd != NULL ? WBWindowFromHandle(hwnd) : NULL;
+    WBWindow *it, *top = NULL;
+    if (hwnd != NULL && parent == NULL) {
+        return NULL;
+    }
+    for (it = g_wb.windows; it != NULL; it = it->next) {
+        if (it->destroyed) {
+            continue;
+        }
+        if (parent != NULL) {
+            if ((it->style & WS_CHILD) != 0 && it->parent == parent) {
+                top = it;
+            }
+        } else if ((it->style & WS_CHILD) == 0) {
+            top = it;
+        }
+    }
+    return top != NULL ? WBH(top) : NULL;
+}
+
+static BOOL WBEnumDescendants(WBWindow *parent, WNDENUMPROC proc,
+                              LPARAM lParam) {
+    WBWindow *it;
+    for (it = g_wb.windows; it != NULL; it = it->next) {
+        if (it->destroyed || (it->style & WS_CHILD) == 0 ||
+            it->parent != parent) {
+            continue;
+        }
+        if (!proc(WBH(it), lParam) || !WBEnumDescendants(it, proc, lParam)) {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+BOOL EnumChildWindows(HWND parent, WNDENUMPROC proc, LPARAM lParam) {
+    WBWindow *p = WBWindowFromHandle(parent);
+    if (p == NULL || proc == NULL) {
+        return FALSE;
+    }
+    return WBEnumDescendants(p, proc, lParam);
 }
 
 /* Called by PeekMessageA when a key message is removed from the queue. */
@@ -207,6 +320,14 @@ void WBKeyStateDequeue(UINT message, WPARAM vk) {
         g_key_state[vk] = (BYTE)(0x80 | toggle);
     } else {
         g_key_state[vk] &= 1; /* keep toggle bit */
+    }
+    if (WBInputTraceEnabled()) {
+        fprintf(stderr, "[input] dequeue msg=0x%x vk=0x%lx down=%d "
+                        "shift=%d ctrl=%d focus=%p\n",
+                message, (unsigned long)vk, down,
+                !!(g_key_state[VK_SHIFT] & 0x80),
+                !!(g_key_state[VK_CONTROL] & 0x80),
+                (void *)WBHandleEncode(g_wb.focus));
     }
 }
 
@@ -227,13 +348,43 @@ static WBWindow *WBMouseTarget(int x, int y) {
     return WBHitTest(x, y);
 }
 
+BOOL GetCursorPos(POINT *out) {
+    WBEnsureInit();
+    if (out == NULL) {
+        return FALSE;
+    }
+    out->x = g_wb.cursor_x;
+    out->y = g_wb.cursor_y;
+    return TRUE;
+}
+
+BOOL SetCursorPos(int x, int y) {
+    WBEnsureInit();
+    g_wb.cursor_x = x;
+    g_wb.cursor_y = y;
+    if (!g_wb.headless && g_wb.window != NULL) {
+        SDL_WarpMouseInWindow(g_wb.window, x, y);
+    }
+    return TRUE;
+}
+
+HWND WindowFromPoint(POINT point) {
+    WBWindow *w;
+    WBEnsureInit();
+    w = WBHitTest((int)point.x, (int)point.y);
+    return w != NULL ? WBH(w) : NULL;
+}
+
 static WPARAM WBMouseWParam(void) {
     WPARAM wp = 0;
-    if (g_key_state[VK_SHIFT]) wp |= MK_SHIFT;
-    if (g_key_state[VK_CONTROL]) wp |= MK_CONTROL;
-    if (g_key_state[VK_LBUTTON]) wp |= MK_LBUTTON;
-    if (g_key_state[VK_RBUTTON]) wp |= MK_RBUTTON;
-    if (g_key_state[VK_MBUTTON]) wp |= MK_MBUTTON;
+    /* The low bit is meaningful only for toggle keys.  WBKeyStateDequeue
+     * preserves it on key-up, so testing the whole byte made Shift/Ctrl and
+     * mouse buttons appear permanently held after their first press. */
+    if (g_key_state[VK_SHIFT] & 0x80) wp |= MK_SHIFT;
+    if (g_key_state[VK_CONTROL] & 0x80) wp |= MK_CONTROL;
+    if (g_key_state[VK_LBUTTON] & 0x80) wp |= MK_LBUTTON;
+    if (g_key_state[VK_RBUTTON] & 0x80) wp |= MK_RBUTTON;
+    if (g_key_state[VK_MBUTTON] & 0x80) wp |= MK_MBUTTON;
     return wp;
 }
 
@@ -253,6 +404,8 @@ static WBWindow *WBMenuBarHit(int x, int y) {
 static void WBPostMouse(int x, int y, UINT msg, int vk_button, int down) {
     WBWindow *target;
     LPARAM lp;
+    g_wb.cursor_x = x;
+    g_wb.cursor_y = y;
     if (vk_button != 0) {
         g_key_state[vk_button] = down ? 0x80 : 0;
     }
@@ -271,9 +424,26 @@ static void WBPostMouse(int x, int y, UINT msg, int vk_button, int down) {
     }
     target = WBMouseTarget(x, y);
     if (target == NULL) {
+        if (WBInputTraceEnabled()) {
+            fprintf(stderr, "input mouse msg=%04x screen=%d,%d target=nil state=%04lx\n",
+                    msg, x, y, (unsigned long)WBMouseWParam());
+        }
         return;
     }
     lp = MAKELPARAM(x - (int)target->rect.left, y - (int)target->rect.top);
+    if (WBInputTraceEnabled()) {
+        fprintf(stderr,
+                "input mouse msg=%04x screen=%d,%d client=%d,%d class=%s "
+                "focus=%s capture=%s state=%04lx\n",
+                msg, x, y, x - (int)target->rect.left,
+                y - (int)target->rect.top,
+                target->cls != NULL ? target->cls->name : "?",
+                g_wb.focus != NULL && g_wb.focus->cls != NULL
+                    ? g_wb.focus->cls->name : "nil",
+                g_wb.capture != NULL && g_wb.capture->cls != NULL
+                    ? g_wb.capture->cls->name : "nil",
+                (unsigned long)WBMouseWParam());
+    }
     WBPostMessage(target, msg, WBMouseWParam(), lp);
 }
 
@@ -361,6 +531,79 @@ static void WBPostKey(int vk, int down) {
     WBPostMessage(target, down ? WM_KEYDOWN : WM_KEYUP, (WPARAM)vk, lp);
 }
 
+enum {
+    WB_SDL_MOD_SHIFT = 1,
+    WB_SDL_MOD_CTRL = 2,
+    WB_SDL_MOD_ALT = 4
+};
+
+static unsigned WBSDLModifiers(SDL_Keymod mods) {
+    unsigned state = 0;
+    if (mods & KMOD_SHIFT) state |= WB_SDL_MOD_SHIFT;
+    if (mods & KMOD_CTRL) state |= WB_SDL_MOD_CTRL;
+    if (mods & KMOD_ALT) state |= WB_SDL_MOD_ALT;
+    return state;
+}
+
+/* SDL normally emits modifier-key transitions before the modified key, but
+ * macOS can omit the transition when focus changes while a modifier is held.
+ * keysym.mod is the authoritative state attached to the actual key event.
+ * Reconcile it first so Word dequeues Shift/Ctrl before the arrow/key. */
+static void WBReconcileSDLModifiers(SDL_Keymod mods) {
+    unsigned next = WBSDLModifiers(mods);
+    static const struct { unsigned bit; int vk; } map[] = {
+        { WB_SDL_MOD_SHIFT, VK_SHIFT },
+        { WB_SDL_MOD_CTRL, VK_CONTROL },
+        { WB_SDL_MOD_ALT, VK_MENU }
+    };
+    size_t i;
+    for (i = 0; i < sizeof(map) / sizeof(map[0]); ++i) {
+        if (!!(next & map[i].bit) != !!(g_sdl_mod_state & map[i].bit)) {
+            WBPostKey(map[i].vk, !!(next & map[i].bit));
+        }
+    }
+    g_sdl_mod_state = next;
+}
+
+static void WBSDLFocusChanged(int gained) {
+    WBWindow *active = g_wb.active;
+    if (WBInputTraceEnabled()) {
+        fprintf(stderr, "[input] SDL focus %s active=%p focus=%p mods=0x%x\n",
+                gained ? "gained" : "lost", (void *)WBHandleEncode(active),
+                (void *)WBHandleEncode(g_wb.focus),
+                (unsigned)SDL_GetModState());
+    }
+    if (!gained) {
+        /* Losing focus must not turn a partially completed Alt tap into a
+         * menu activation when reconciliation posts the synthetic key-up. */
+        g_alt_pending = 0;
+        WBReconcileSDLModifiers(KMOD_NONE);
+        if (g_wb.focus != NULL && !g_wb.focus->destroyed) {
+            g_sdl_saved_focus = g_wb.focus;
+        }
+        SetFocus(NULL);
+        if (active != NULL) {
+            SendMessageA(WBH(active), WM_ACTIVATE, 0, 0);
+            SendMessageA(WBH(active), WM_ACTIVATEAPP, FALSE, 0);
+        }
+    } else {
+        WBReconcileSDLModifiers(SDL_GetModState());
+        if (active != NULL) {
+            SendMessageA(WBH(active), WM_ACTIVATEAPP, TRUE, 0);
+            SendMessageA(WBH(active), WM_ACTIVATE, 1, 0);
+        }
+        /* g_wb.active can legitimately be NULL after a modal dialog has
+         * closed.  Restore the child that actually owned focus so Word gets
+         * the WM_SETFOCUS paired with the WM_KILLFOCUS above and turns its
+         * selection/caret back on. */
+        if (g_wb.focus == NULL && g_sdl_saved_focus != NULL &&
+            !g_sdl_saved_focus->destroyed) {
+            SetFocus(WBH(g_sdl_saved_focus));
+        }
+        g_sdl_saved_focus = NULL;
+    }
+}
+
 static void WBPostChar(unsigned ch) {
     WBWindow *target = WBKeyTarget();
     if (target == NULL || ch == 0) {
@@ -382,11 +625,25 @@ void WBHandleSDLEvent(const SDL_Event *ev) {
         PostQuitMessage(0);
         break;
     case SDL_KEYDOWN:
-        WBPostKey(WBVkFromSDLKey(ev->key.keysym.sym), 1);
-        break;
     case SDL_KEYUP:
-        WBPostKey(WBVkFromSDLKey(ev->key.keysym.sym), 0);
+        {
+        int vk = WBVkFromSDLKey(ev->key.keysym.sym);
+        int down = ev->type == SDL_KEYDOWN;
+        if (WBInputTraceEnabled()) {
+            fprintf(stderr, "[input] SDL %s sym=%s vk=0x%x mod=0x%x "
+                            "repeat=%d window=%u\n",
+                    down ? "down" : "up",
+                    SDL_GetKeyName(ev->key.keysym.sym), vk,
+                    (unsigned)ev->key.keysym.mod, ev->key.repeat,
+                    ev->key.windowID);
+        }
+        WBReconcileSDLModifiers((SDL_Keymod)ev->key.keysym.mod);
+        /* Reconciliation already posted generic Shift/Ctrl/Alt. */
+        if (vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU) {
+            WBPostKey(vk, down);
+        }
         break;
+        }
     case SDL_TEXTINPUT: {
         const char *t = ev->text.text;
         size_t i;
@@ -405,11 +662,28 @@ void WBHandleSDLEvent(const SDL_Event *ev) {
         case SDL_WINDOWEVENT_EXPOSED:
             g_wb.present_dirty = 1;
             break;
+        case SDL_WINDOWEVENT_MINIMIZED:
+            g_wb.minimized = 1;
+            break;
+        case SDL_WINDOWEVENT_RESTORED:
+        case SDL_WINDOWEVENT_MAXIMIZED:
+            g_wb.minimized = 0;
+            break;
+        case SDL_WINDOWEVENT_FOCUS_GAINED:
+            WBSDLFocusChanged(1);
+            break;
+        case SDL_WINDOWEVENT_FOCUS_LOST:
+            WBSDLFocusChanged(0);
+            break;
         default:
             break;
         }
         break;
     case SDL_MOUSEMOTION:
+        if (WBInputTraceEnabled()) {
+            fprintf(stderr, "input SDL motion=%d,%d buttons=%08x\n",
+                    ev->motion.x, ev->motion.y, ev->motion.state);
+        }
         WBPostMouse(ev->motion.x, ev->motion.y, WM_MOUSEMOVE, 0, 0);
         break;
     case SDL_MOUSEWHEEL: {
@@ -432,6 +706,11 @@ void WBHandleSDLEvent(const SDL_Event *ev) {
         int down = ev->type == SDL_MOUSEBUTTONDOWN;
         UINT msg;
         int vk;
+        if (WBInputTraceEnabled()) {
+            fprintf(stderr, "input SDL button %s=%u at %d,%d clicks=%u\n",
+                    down ? "down" : "up", ev->button.button,
+                    ev->button.x, ev->button.y, ev->button.clicks);
+        }
         switch (ev->button.button) {
         case SDL_BUTTON_RIGHT:
             msg = down ? WM_RBUTTONDOWN : WM_RBUTTONUP;
@@ -553,6 +832,146 @@ static void WBDriverMouse(const WordDriverEvent *cmd) {
     }
 }
 
+static void WBDriverReplyState(void) {
+    WBWindow *pane = NULL;
+    WBWindow *it;
+    const char *focus_class = "nil";
+    char reply[576];
+
+    if (g_wb.focus != NULL && !g_wb.focus->destroyed &&
+        g_wb.focus->cls != NULL &&
+        strcmp(g_wb.focus->cls->name, "OpusWwd") == 0) {
+        pane = g_wb.focus;
+    } else {
+        for (it = g_wb.windows; it != NULL; it = it->next) {
+            if (!it->destroyed && it->cls != NULL &&
+                strcmp(it->cls->name, "OpusWwd") == 0) {
+                pane = it;
+                break;
+            }
+        }
+    }
+    if (g_wb.focus != NULL && !g_wb.focus->destroyed &&
+        g_wb.focus->cls != NULL) {
+        focus_class = g_wb.focus->cls->name;
+    }
+    if (pane == NULL) {
+        WordDriverReplyError("document pane not found");
+        return;
+    }
+    snprintf(reply, sizeof(reply),
+             "{\"ok\":true,\"cpFirst\":%ld,\"cpLim\":%ld,"
+             "\"fIns\":%ld,\"fOn\":%ld,\"fHidden\":%ld,"
+             "\"xpFirst\":%ld,\"xpLim\":%ld,\"xw\":%ld,"
+             "\"yw\":%ld,\"dyp\":%ld,\"docCpMac\":%ld,"
+             "\"focusClass\":\"%s\"}",
+             (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 0, 0),
+             (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 1, 0),
+             (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 2, 0),
+             (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 9, 0),
+             (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 10, 0),
+             (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 11, 0),
+             (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 12, 0),
+             (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 4, 0),
+             (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 7, 0),
+             (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 8, 0),
+             (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 41, 0),
+             focus_class);
+    WordDriverReply(reply);
+}
+
+static void WBDriverReplyProps(int cp) {
+    WBWindow *pane = NULL;
+    WBWindow *it;
+    char reply[384];
+    long packed, char_code, bold, italic, underline, font_size;
+    long alignment, left_indent;
+    if (g_wb.focus != NULL && !g_wb.focus->destroyed &&
+        g_wb.focus->cls != NULL &&
+        strcmp(g_wb.focus->cls->name, "OpusWwd") == 0) {
+        pane = g_wb.focus;
+    } else {
+        for (it = g_wb.windows; it != NULL; it = it->next) {
+            if (!it->destroyed && it->cls != NULL &&
+                strcmp(it->cls->name, "OpusWwd") == 0) {
+                pane = it;
+                break;
+            }
+        }
+    }
+    if (pane == NULL || cp < 0) {
+        WordDriverReplyError("invalid document property query");
+        return;
+    }
+    /* Fetch the raw character and its CHP atomically.  FetchCp is deliberately
+     * stateful; issuing one selector per field can advance its sequential
+     * cache between driver commands and pair a CP with the next run's CHP. */
+    packed = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 107, (LPARAM)cp);
+    if (packed < 0) {
+        WordDriverReplyError("document property query is out of range");
+        return;
+    }
+    char_code = packed & 0xff;
+    bold = (packed >> 8) & 1;
+    italic = (packed >> 9) & 1;
+    underline = (packed >> 10) & 0x0f;
+    font_size = (packed >> 16) & 0xff;
+    alignment = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 91, (LPARAM)cp);
+    left_indent = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 92, (LPARAM)cp);
+    char_code = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 69, (LPARAM)cp);
+    snprintf(reply, sizeof(reply),
+             "{\"ok\":true,\"cp\":%d,\"charCode\":%ld,\"bold\":%ld,\"italic\":%ld,"
+             "\"underline\":%ld,\"fontSizeHalfPoints\":%ld,"
+             "\"alignment\":%ld,\"leftIndentTwips\":%ld}",
+             cp, char_code, bold, italic, underline, font_size,
+             alignment, left_indent);
+    WordDriverReply(reply);
+}
+
+int WBDriverEngineSettled(void) {
+    WBWindow *pane = NULL;
+    WBWindow *it;
+    int hidden;
+    int ribbon;
+    static int last_hidden = -1;
+    static int last_ribbon = -1;
+
+    if (g_wb.focus != NULL && !g_wb.focus->destroyed &&
+        g_wb.focus->cls != NULL &&
+        strcmp(g_wb.focus->cls->name, "OpusWwd") == 0) {
+        pane = g_wb.focus;
+    } else {
+        for (it = g_wb.windows; it != NULL; it = it->next) {
+            if (!it->destroyed && it->cls != NULL &&
+                strcmp(it->cls->name, "OpusWwd") == 0) {
+                pane = it;
+                break;
+            }
+        }
+    }
+    /* No pane exists during startup/teardown. Once one does, fHidden marks
+     * an FIdle pass that still owes TurnOnSelCur, while fUpdateRibbon marks
+     * formatting controls that still owe UpdateRibbon. Both are semantic
+     * work; queue/paint cleanliness alone can briefly precede them. */
+    if (pane == NULL) {
+        return 1;
+    }
+    hidden = SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 10, 0) != 0;
+    ribbon = SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 105, 0) != 0;
+    if (getenv("WB_STALL_TRACE") != NULL &&
+        (hidden != last_hidden || ribbon != last_ribbon)) {
+        fprintf(stderr, "[stall] engine state hidden=%d ribbon=%d tick=%u\n",
+                hidden, ribbon, (unsigned)SDL_GetTicks());
+        last_hidden = hidden;
+        last_ribbon = ribbon;
+    }
+    return !hidden && !ribbon;
+}
+
 void WBHandleDriverEvent(void *driver_event) {
     const WordDriverEvent *cmd = (const WordDriverEvent *)driver_event;
     switch (cmd->cmd) {
@@ -588,6 +1007,45 @@ void WBHandleDriverEvent(void *driver_event) {
         WBDriverMouse(cmd);
         WordDriverReplyOk();
         break;
+    case WORD_DRIVER_STATE:
+        WBDriverReplyState();
+        break;
+    case WORD_DRIVER_PROPS:
+        WBDriverReplyProps(cmd->cp);
+        break;
+    case WORD_DRIVER_CHAR: {
+        WBWindow *pane = g_wb.focus;
+        char reply[96];
+        long ch;
+        if (pane == NULL || pane->destroyed || pane->cls == NULL ||
+            strcmp(pane->cls->name, "OpusWwd") != 0 || cmd->cp < 0) {
+            WordDriverReplyError("invalid document character query");
+            break;
+        }
+        ch = (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION,
+                                69, (LPARAM)cmd->cp);
+        if (ch < 0) {
+            WordDriverReplyError("document character query is out of range");
+            break;
+        }
+        snprintf(reply, sizeof(reply),
+                 "{\"ok\":true,\"cp\":%d,\"charCode\":%ld}",
+                 cmd->cp, ch);
+        WordDriverReply(reply);
+        break;
+    }
+    case WORD_DRIVER_EXEC: {
+        WBWindow *pane = g_wb.focus;
+        if (pane == NULL || pane->destroyed || pane->cls == NULL ||
+            strcmp(pane->cls->name, "OpusWwd") != 0 ||
+            SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION,
+                         106, (LPARAM)cmd->bcm) == 0) {
+            WordDriverReplyError("engine formatting command failed");
+        } else {
+            WordDriverReplyOk();
+        }
+        break;
+    }
     case WORD_DRIVER_WAIT_IDLE:
         /* Replied by WBPumpOnce once queue empty + all windows clean have
          * held for the settle window (see wb_message.c). */

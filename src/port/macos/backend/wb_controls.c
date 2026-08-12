@@ -35,6 +35,8 @@ typedef struct WBCtl {
     int thumb_drag;        /* LISTBOX: dragging the scrollbar thumb */
     Uint32 last_click_ms;  /* LISTBOX: double-click detection */
     int last_click_idx;
+    int edit_sel_start, edit_sel_end;
+    int edit_limit;
 } WBCtl;
 
 static WBCtl *g_ctl_list;
@@ -56,6 +58,7 @@ static WBCtl *CtlGet(WBWindow *w, int create) {
     c->win = w;
     c->sel = -1;
     c->last_click_idx = -1;
+    c->edit_limit = WB_WND_TEXT_MAX - 1;
     c->next = g_ctl_list;
     g_ctl_list = c;
     return c;
@@ -407,11 +410,12 @@ static LRESULT CALLBACK WBButtonProc(HWND hwnd, UINT msg, WPARAM wp,
 /* ---- EDIT ----------------------------------------------------------------- */
 
 static LRESULT CALLBACK WBEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    WBCtl *c = w != NULL ? CtlGet(w, 1) : NULL;
     switch (msg) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
-        WBWindow *w = WBWindowFromHandle(hwnd);
         RECT r;
         GetClientRect(hwnd, &r);
         CtlFill(hdc, &r, WB_CLR_HILITE);
@@ -427,13 +431,92 @@ static LRESULT CALLBACK WBEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 1;
     case WM_SETTEXT: {
         LRESULT rv = DefWindowProcA(hwnd, msg, wp, lp);
+        if (w != NULL && c != NULL) {
+            int length = (int)strlen(w->text);
+            if (length > c->edit_limit) {
+                w->text[c->edit_limit] = '\0';
+                length = c->edit_limit;
+            }
+            c->edit_sel_start = c->edit_sel_end = length;
+        }
         InvalidateRect(hwnd, NULL, TRUE);
         return rv;
     }
+    case WM_CHAR:
+        if (w != NULL && c != NULL) {
+            int length = (int)strlen(w->text);
+            int start = c->edit_sel_start;
+            int end = c->edit_sel_end;
+            unsigned ch = (unsigned)wp;
+            if (start < 0) start = 0;
+            if (end < start) end = start;
+            if (start > length) start = length;
+            if (end > length) end = length;
+            if (ch == '\b') {
+                if (start == end && start > 0) --start;
+                if (start != end) {
+                    memmove(w->text + start, w->text + end,
+                            (size_t)(length - end + 1));
+                    c->edit_sel_start = c->edit_sel_end = start;
+                } else {
+                    return 0;
+                }
+            } else if (ch >= 0x20 && ch < 0x7f) {
+                int retained = length - (end - start);
+                if (retained >= c->edit_limit) return 0;
+                memmove(w->text + start + 1, w->text + end,
+                        (size_t)(length - end + 1));
+                w->text[start] = (char)ch;
+                c->edit_sel_start = c->edit_sel_end = start + 1;
+            } else {
+                return 0;
+            }
+            InvalidateRect(hwnd, NULL, TRUE);
+            if (w->parent != NULL) {
+                SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
+                             MAKEWPARAM(w->id, EN_CHANGE),
+                             (LPARAM)(LONG_PTR)hwnd);
+            }
+        }
+        return 0;
+    case WM_KEYDOWN:
+        if (w != NULL && c != NULL &&
+            (wp == 'A' || wp == 'a') && GetKeyState(VK_CONTROL) < 0) {
+            c->edit_sel_start = 0;
+            c->edit_sel_end = (int)strlen(w->text);
+            return 0;
+        }
+        return DefWindowProcA(hwnd, msg, wp, lp);
     case EM_SETSEL:
-    case EM_LIMITTEXT:
+        if (w != NULL && c != NULL) {
+            int length = (int)strlen(w->text);
+            int start = (int)wp;
+            int end = (int)lp;
+            if (start < 0) start = length;
+            if (end < 0) end = length;
+            if (start > length) start = length;
+            if (end > length) end = length;
+            if (end < start) { int swap = start; start = end; end = swap; }
+            c->edit_sel_start = start;
+            c->edit_sel_end = end;
+        }
         return 0;
     case EM_GETSEL:
+        if (c != NULL) {
+            if ((DWORD *)wp != NULL) *(DWORD *)wp = (DWORD)c->edit_sel_start;
+            if ((DWORD *)lp != NULL) *(DWORD *)lp = (DWORD)c->edit_sel_end;
+            return MAKELONG(c->edit_sel_start, c->edit_sel_end);
+        }
+        return 0;
+    case EM_LIMITTEXT:
+        if (c != NULL) {
+            c->edit_limit = wp == 0 ? WB_WND_TEXT_MAX - 1 : (int)wp;
+            if (c->edit_limit > WB_WND_TEXT_MAX - 1)
+                c->edit_limit = WB_WND_TEXT_MAX - 1;
+        }
+        return 0;
+    case WM_DESTROY:
+        if (w != NULL) CtlDestroy(w);
         return 0;
     default:
         return DefWindowProcA(hwnd, msg, wp, lp);
