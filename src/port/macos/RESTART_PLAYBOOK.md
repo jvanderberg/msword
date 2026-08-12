@@ -67,18 +67,39 @@ before changing code.
    git diff --check
    ```
 
-The current consolidated baseline is backend selftest PASS, codec PASS, exact
-formatted Save/Open PASS, and the full Word harness PASS at 20 scenarios / 32
-screenshot checkpoints / 0 failures. Re-establish it after all active lanes
-settle because files are shared between agents.
+The durable pre-integration consolidated baseline is backend selftest PASS,
+codec PASS, exact formatted Save/Open PASS, and the full Word harness PASS at
+20 scenarios / 32 screenshot checkpoints / 0 failures. Re-establish it after
+all active lanes settle because files and screenshot artifacts are shared
+between agents.
 
 At the post-main-integration checkpoint, focused menu, picture, malformed
-picture, geometry, and typography runs pass, but two full serial runs each
-ended at 19/20 because `word_typography_metrics` failed nondeterministically
-in different ways (a one-line golden delta, then a missed italic toggle). The
-isolated rerun passed. Reproduce and stabilize that scenario before claiming
-the 20/20 baseline again; do not attribute it to the now-green picture/menu
-fixes without new evidence.
+picture, and geometry runs pass. The two 19/20 full runs diagnosed a real
+`word_typography_metrics` synchronization defect rather than an unexplained
+picture/menu regression: driver input replies acknowledged enqueueing, the
+old two-second `wait_idle` cap could report success while Word remained
+unsettled, and incremental font growth could leave stale pixels outside the
+narrow dirty rectangle. The scenario now waits after every formatting
+transition and requests a focused full repaint before its pixel oracle;
+backend `wait_idle` uses a ten-second diagnostic cap and returns an error
+instead of false success on timeout. The refreshed typography golden was
+deliberately reviewed, and 12/12 serial fresh-process focused runs pass.
+
+The next full run kept typography green but exposed a previously masked
+`word_file_roundtrip` deadlock at the readiness wait immediately after opening
+Save As. Its nested common-dialog loop had clean queues and paints, but could
+not clear `selCur.fUpdateRibbon` because Word's outer `FIdle` was suspended
+until the dialog returned. `WBDriverEngineSettled` now skips only the stale
+document flags while that common dialog is live; normal queue/paint settling
+continues, and the full semantic gate resumes when the dialog closes. Build,
+backend selftest, lifecycle tests, codec, 190/190 engine compile, and both
+width audits pass. Focused round-trip and full 20-scenario verification remain
+required; do not claim the current tree has restored 20/20 until they complete.
+At this handoff, the remaining blocker is the tool environment rather than a
+new code regression: local changes in this worktree are not committed, and the
+session could not run the required authentic-harness reruns, `git commit`,
+`git push`, or remote build steps after sandbox escalation began failing with
+an account usage-limit rejection.
 
 ## Current implementation checkpoint
 

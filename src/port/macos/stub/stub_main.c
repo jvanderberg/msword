@@ -217,6 +217,10 @@ int main(int argc, char **argv) {
                 DriverInjectMouse(&cmd);
                 WordDriverReplyOk();
                 break;
+            case WORD_DRIVER_REPAINT:
+                RenderScene(scene);
+                WordDriverReplyOk();
+                break;
             case WORD_DRIVER_WAIT_IDLE:
                 wait_idle_pending = 1;
                 break;

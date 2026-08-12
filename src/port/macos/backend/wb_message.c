@@ -259,7 +259,7 @@ static int WBAnyWindowDirty(void) {
  * reply (lets the engine's FIdle pass run UpdateRibbon etc.), with a hard
  * cap so periodic timers can never deadlock the driver protocol. */
 #define WB_WAIT_IDLE_SETTLE_MS 60
-#define WB_WAIT_IDLE_CAP_MS 2000
+#define WB_WAIT_IDLE_CAP_MS 10000
 
 static int WBStallTraceEnabled(void) {
     const char *value = getenv("WB_STALL_TRACE");
@@ -366,7 +366,9 @@ void WBPumpOnce(int block) {
      * installed and FIdle calls TurnOnSelCur, avoiding an Open-specific
      * sleep duration. Caret blink is composited in WBPresent only (never
      * marks windows dirty), so it cannot starve this. A hard cap guards
-     * against any other periodic re-dirtier (e.g. WM_TIMER). */
+     * against any other periodic re-dirtier (e.g. WM_TIMER). Reaching that
+     * cap while still dirty is an error: acknowledging it as idle lets tests
+     * observe partially processed input or an incomplete repaint. */
     if (g_wb.wait_idle_pending) {
         Uint32 now = SDL_GetTicks();
         int queue = !WBQueueEmpty();
@@ -394,9 +396,7 @@ void WBPumpOnce(int block) {
                 }
             }
             if ((Sint32)(now - g_wb.wait_idle_clean_since) >=
-                    WB_WAIT_IDLE_SETTLE_MS ||
-                (Sint32)(now - g_wb.wait_idle_since) >=
-                    WB_WAIT_IDLE_CAP_MS) {
+                    WB_WAIT_IDLE_SETTLE_MS) {
                 g_wb.wait_idle_pending = 0;
                 g_wb.wait_idle_clean_since = 0;
                 g_stall_last_queue = -1;
@@ -407,6 +407,15 @@ void WBPumpOnce(int block) {
                             (unsigned)(now - g_wb.wait_idle_since));
                 }
                 WordDriverReplyOk();
+            } else if ((Sint32)(now - g_wb.wait_idle_since) >=
+                       WB_WAIT_IDLE_CAP_MS) {
+                g_wb.wait_idle_pending = 0;
+                g_wb.wait_idle_clean_since = 0;
+                g_stall_last_queue = -1;
+                g_stall_last_dirty = -1;
+                g_stall_last_engine = -1;
+                WordDriverReplyError(
+                    "wait_idle timed out before the clean state settled");
             }
         } else {
             g_wb.wait_idle_clean_since = 0;
@@ -423,7 +432,8 @@ void WBPumpOnce(int block) {
                             !WBQueueEmpty(), WBAnyWindowDirty(),
                             WBMenuTrackActive(), WBDriverEngineSettled());
                 }
-                WordDriverReplyOk();
+                WordDriverReplyError(
+                    "wait_idle timed out before the application settled");
             }
         }
     }

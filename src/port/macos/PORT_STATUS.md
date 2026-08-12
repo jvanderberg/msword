@@ -20,11 +20,26 @@ spirit; all adaptation lives at the port boundary.
   selftests, 190/190 engine compilation, and both width audits pass. The
   authentic README remains SHA-256
   `7ad64da7b6dd365dcecf34941fd316cb4d239173c795a80dc133d0b39f2d649e`.
-  Two serial full-harness attempts each passed 19/20 scenarios but exposed an
-  existing nondeterministic `word_typography_metrics` failure (one golden
-  delta, then an intermittent italic-toggle miss); an immediate isolated
-  typography rerun passed. Treat that flake as the remaining verification
-  item rather than a picture/menu regression.
+  Two serial full-harness attempts each passed 19/20 scenarios and exposed a
+  `word_typography_metrics` synchronization defect (one golden delta, then a
+  missed italic toggle). Driver input acknowledgements confirmed enqueueing,
+  not completion, while the old two-second `wait_idle` cap incorrectly
+  replied success even when Word had not settled. The harness now places idle
+  barriers after formatting transitions, backend timeouts fail truthfully
+  with a ten-second diagnostic cap, and the typography pixel oracle requests
+  a focused full repaint after incremental layout. The corrected golden was
+  deliberately reviewed and refreshed; 12/12 serial fresh-process focused
+  typography runs pass. The subsequent full run kept typography green but
+  truthfully exposed a separate Save As modal-idle deadlock: the nested common
+  dialog cannot run Word's outer `FIdle` while it awaits a path. The backend
+  now bypasses only that unreachable document semantic gate while a common
+  dialog is active, retaining queue/paint settling. Build and fast checks pass;
+  a focused round-trip rerun and full 20-scenario rerun remain required before
+  restoring the current-tree 20/20 claim. The current blocker is operational,
+  not a known repo failure: this clone's local changes are still uncommitted,
+  and the present tool session cannot complete the required authentic-harness
+  reruns, `git commit`, `git push`, or remote-build follow-through because
+  sandbox escalation was denied after the account hit its approval/usage limit.
 
 - **Engine: 190/190 translation units compile** under clang on macOS, plus
   the 19-file `opus_x64_runtime` layer. `libopus_engine.a` builds.

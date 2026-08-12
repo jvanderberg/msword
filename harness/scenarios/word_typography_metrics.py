@@ -94,23 +94,29 @@ def run(scenario):
     d.wait_idle()
 
     d.key("b", mods="ctrl")
+    d.wait_idle()
     rows.append(_type_sample(d, "10pt-bold"))
     d.key("b", mods="ctrl")
+    d.wait_idle()
     d.key("return")
     d.wait_idle()
 
     d.key("i", mods="ctrl")
+    d.wait_idle()
     rows.append(_type_sample(d, "10pt-italic"))
     d.key("i", mods="ctrl")
+    d.wait_idle()
     d.key("return")
     d.wait_idle()
 
     d.exec_bcm(BCM_GROW_FONT)
+    d.wait_idle()
     rows.append(_type_sample(d, "12pt-plain"))
     d.key("return")
     d.wait_idle()
 
     d.exec_bcm(BCM_GROW_FONT)
+    d.wait_idle()
     rows.append(_type_sample(d, "14pt-plain"))
 
     expected_hps = [20, 20, 20, 24, 28]
@@ -128,8 +134,15 @@ def run(scenario):
 
     # Keep the caret out of every measured row and make the golden stable.
     d.key("return")
+    d.wait_idle()
     d.type_text("END")
+    d.wait_idle()
     d.key("left", mods="shift")
+    d.wait_idle()
+    # Font growth on adjacent lines exercises incremental layout. Repaint the
+    # complete tree before the pixel oracle so stale pre-growth glyphs cannot
+    # survive outside a narrow dirty rectangle.
+    d.repaint()
     d.wait_idle()
     scenario.check_screen("font-pairs-and-descenders")
 

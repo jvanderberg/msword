@@ -944,6 +944,14 @@ int WBDriverEngineSettled(void) {
     static int last_hidden = -1;
     static int last_ribbon = -1;
 
+    /* The common file dialog runs a nested message loop. The outer Word
+     * loop cannot perform FIdle work until it closes, so selection/ribbon
+     * flags on the document pane are intentionally stale while the dialog
+     * is awaiting input. Queue and paint cleanliness still gate readiness. */
+    if (WBCommonDialogActive()) {
+        return 1;
+    }
+
     if (g_wb.focus != NULL && !g_wb.focus->destroyed &&
         g_wb.focus->cls != NULL &&
         strcmp(g_wb.focus->cls->name, "OpusWwd") == 0) {
@@ -1050,6 +1058,17 @@ void WBHandleDriverEvent(void *driver_event) {
         } else {
             WordDriverReplyOk();
         }
+        break;
+    }
+    case WORD_DRIVER_REPAINT: {
+        WBWindow *focus = g_wb.focus;
+        if (focus == NULL || focus->destroyed || !focus->visible) {
+            WordDriverReplyError("focused view repaint failed");
+            break;
+        }
+        InvalidateRect(WBH(focus), NULL, TRUE);
+        UpdateWindow(WBH(focus));
+        WordDriverReplyOk();
         break;
     }
     case WORD_DRIVER_WAIT_IDLE:

@@ -162,6 +162,8 @@ static void ParseLine(const char *line, WordDriverEvent *event) {
     } else if (strcmp(cmd, "exec") == 0) {
         event->cmd = WORD_DRIVER_EXEC;
         event->bcm = JsonInt(line, "bcm", -1);
+    } else if (strcmp(cmd, "repaint") == 0) {
+        event->cmd = WORD_DRIVER_REPAINT;
     } else if (strcmp(cmd, "wait_idle") == 0) {
         event->cmd = WORD_DRIVER_WAIT_IDLE;
     } else if (strcmp(cmd, "quit") == 0) {

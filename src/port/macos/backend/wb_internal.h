@@ -230,6 +230,10 @@ void WBMenuTrackCancel(void);
 void WBMenuKeyboardActivate(struct WBWindow *w, int ch);
 int WBMenuTrackHandleKey(int vk);
 
+/* True while the backend common file dialog owns its nested modal message
+ * loop. Word's outer FIdle loop cannot run until that dialog closes. */
+int WBCommonDialogActive(void);
+
 /* Dump the framebuffer as a 24-bit BMP; returns 1 on success. */
 int WBScreenshot(const char *path);
 

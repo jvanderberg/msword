@@ -20,6 +20,7 @@
  *   {"cmd":"props","cp":42} (character/paragraph properties at CP)
  *   {"cmd":"char","cp":42} (raw document character at CP)
  *   {"cmd":"exec","bcm":1355} (allowlisted engine formatting command)
+ *   {"cmd":"repaint"} (invalidate and synchronously repaint the focused view)
  *   {"cmd":"wait_idle"}
  *   {"cmd":"quit"}
  *
@@ -44,6 +45,7 @@ typedef enum WordDriverCmd {
     WORD_DRIVER_PROPS,
     WORD_DRIVER_CHAR,
     WORD_DRIVER_EXEC,
+    WORD_DRIVER_REPAINT,
     WORD_DRIVER_WAIT_IDLE,
     WORD_DRIVER_QUIT,
     WORD_DRIVER_UNKNOWN

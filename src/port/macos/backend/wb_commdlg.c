@@ -511,6 +511,10 @@ static HWND fd_child(const char *cls, const char *text, DWORD style, int x,
 
 /* ---- the modal driver ---------------------------------------------------- */
 
+int WBCommonDialogActive(void) {
+    return g_fd.dlg != NULL;
+}
+
 static BOOL fd_run(OPENFILENAMEA *ofn, int saving) {
     HWND owner;
     HWND previous_focus;

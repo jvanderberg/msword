@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -44,12 +45,20 @@ class WordDriver:
         self._recv_buffer = b""
         self.returncode: int | None = None
         self.last_output = ""
+        self._socket_directory = tempfile.mkdtemp(prefix="word-driver-")
         self.socket_path = os.path.join(
-            tempfile.mkdtemp(prefix="word-driver-"), "driver.sock")
+            self._socket_directory, "driver.sock")
 
     # -- lifecycle -----------------------------------------------------
 
     def start(self) -> "WordDriver":
+        if not os.path.isdir(self._socket_directory):
+            self._socket_directory = tempfile.mkdtemp(prefix="word-driver-")
+            self.socket_path = os.path.join(
+                self._socket_directory, "driver.sock")
+        self._recv_buffer = b""
+        self.returncode = None
+        self.last_output = ""
         env = dict(os.environ)
         env["WORD_DRIVER_SOCKET"] = self.socket_path
         if self.headless:
@@ -58,10 +67,17 @@ class WordDriver:
         if self.output_path is not None:
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
             self._output_file = self.output_path.open("wb")
-        self.process = subprocess.Popen(
-            [self.binary], env=env,
-            stdout=self._output_file or subprocess.PIPE,
-            stderr=subprocess.STDOUT)
+        try:
+            self.process = subprocess.Popen(
+                [self.binary], env=env,
+                stdout=self._output_file or subprocess.PIPE,
+                stderr=subprocess.STDOUT)
+        except Exception:
+            if self._output_file is not None:
+                self._output_file.close()
+                self._output_file = None
+            self._cleanup_socket_directory()
+            raise
         deadline = time.time() + self.startup_timeout
         last_error: Exception | None = None
         while time.time() < deadline:
@@ -70,9 +86,11 @@ class WordDriver:
                 if self.process.stdout is not None:
                     out = (self.process.stdout.read() or b"").decode(
                         "utf-8", "replace")
-                raise DriverError(
+                error = DriverError(
                     f"app exited during startup (rc={self.process.returncode}):"
                     f"\n{out}")
+                self.stop(allow_already_exited=True, raise_on_failure=False)
+                raise error
             try:
                 self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 self.sock.connect(self.socket_path)
@@ -85,7 +103,14 @@ class WordDriver:
                     self.sock.close()
                     self.sock = None
                 time.sleep(0.1)
-        raise DriverError(f"could not connect to driver socket: {last_error}")
+        error = DriverError(
+            f"could not connect to driver socket: {last_error}")
+        self.stop(allow_already_exited=True, raise_on_failure=False)
+        raise error
+
+    def _cleanup_socket_directory(self) -> None:
+        """Remove only this driver's private temporary socket directory."""
+        shutil.rmtree(self._socket_directory, ignore_errors=True)
 
     def stop(self, allow_already_exited: bool = False,
              raise_on_failure: bool = True) -> None:
@@ -138,6 +163,7 @@ class WordDriver:
                        if item in self.last_output), None)
         if marker is not None:
             problems.append(f"app output contains fatal marker {marker!r}")
+        self._cleanup_socket_directory()
         if problems and raise_on_failure:
             raise DriverError("; ".join(problems))
 
@@ -214,6 +240,10 @@ class WordDriver:
     def exec_bcm(self, bcm: int) -> dict:
         """Execute an allowlisted engine formatting command."""
         return self.send({"cmd": "exec", "bcm": bcm})
+
+    def repaint(self) -> None:
+        """Force a complete repaint of the focused application view."""
+        self.send({"cmd": "repaint"})
 
     def wait_idle(self) -> None:
         self.send({"cmd": "wait_idle"})

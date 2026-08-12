@@ -29,6 +29,12 @@ def compare_images(actual_path: Path, golden_path: Path,
     """Compare actual against golden. A pixel differs when any channel
     deviates by more than per_channel_tolerance. Writes a red-highlight
     diff image when the comparison fails and diff_path is given."""
+    # A diff belongs only to the current comparison. Without clearing the
+    # previous artifact, a failing run followed by a passing rerun leaves a
+    # convincing but stale *.diff.png beside the successful capture.
+    if diff_path is not None:
+        diff_path.unlink(missing_ok=True)
+
     actual = Image.open(actual_path).convert("RGB")
     golden = Image.open(golden_path).convert("RGB")
 
