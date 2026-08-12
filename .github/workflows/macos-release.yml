@@ -1,0 +1,132 @@
+name: macOS release
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+  release:
+    types:
+      - published
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
+
+env:
+  BUILD_DIR: build/macos
+  PACKAGE_NAME: WORD1-macos-arm64
+
+jobs:
+  build:
+    name: Build release executable
+    runs-on: macos-15
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Install build and packaging dependencies
+        run: brew install sdl2-compat sdl2_ttf dylibbundler
+
+      - name: Generate Opus resources
+        run: zsh src/port/macos/genresources.sh "$GITHUB_WORKSPACE"
+
+      - name: Configure release build
+        run: >-
+          cmake
+          -S src/port/macos
+          -B "$BUILD_DIR"
+          -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build executable and tests
+        run: >-
+          cmake --build "$BUILD_DIR"
+          --config Release
+          --parallel 3
+          --target
+          WORD1
+          word_backend_selftest
+          opus_doc_codec_test
+          opus_modern_path_test
+
+      - name: Run non-interactive tests
+        run: |
+          "$BUILD_DIR/word_backend_selftest"
+          "$BUILD_DIR/opus_doc_codec_test"
+          "$BUILD_DIR/opus_modern_path_test"
+
+      - name: Bundle executable and dynamic libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          package_dir="dist/$PACKAGE_NAME"
+          mkdir -p "$package_dir/lib"
+          cp "$BUILD_DIR/WORD1" "$package_dir/WORD1"
+
+          dylibbundler \
+            -od \
+            -b \
+            -x "$package_dir/WORD1" \
+            -d "$package_dir/lib" \
+            -p '@executable_path/lib/'
+
+          while IFS= read -r library; do
+            codesign --force --sign - "$library"
+          done < <(find "$package_dir/lib" -type f -name '*.dylib' -print)
+          codesign --force --sign - "$package_dir/WORD1"
+
+          test -x "$package_dir/WORD1"
+          file "$package_dir/WORD1"
+          codesign --verify --deep --strict "$package_dir/WORD1"
+
+          for binary in "$package_dir/WORD1" "$package_dir"/lib/*.dylib; do
+            if otool -L "$binary" | grep -E '/(opt/homebrew|usr/local)/'; then
+              echo "Unbundled Homebrew dependency in $binary" >&2
+              exit 1
+            fi
+          done
+
+          tar -czf "dist/$PACKAGE_NAME.tar.gz" -C dist "$PACKAGE_NAME"
+          shasum -a 256 "dist/$PACKAGE_NAME.tar.gz" \
+            > "dist/$PACKAGE_NAME.tar.gz.sha256"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PACKAGE_NAME }}
+          path: |
+            dist/${{ env.PACKAGE_NAME }}.tar.gz
+            dist/${{ env.PACKAGE_NAME }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Attach artifact to GitHub release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download packaged executable
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ env.PACKAGE_NAME }}
+          path: dist
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: >-
+          gh release upload "$RELEASE_TAG"
+          "dist/$PACKAGE_NAME.tar.gz"
+          "dist/$PACKAGE_NAME.tar.gz.sha256"
+          --clobber
