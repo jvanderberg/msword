@@ -6,8 +6,10 @@ before changing code.
 
 ## Authoritative checkout and safety
 
-- Work only in `/Users/joshv/.paseo/worktrees/3lp26zf2/sudden-deer`.
-- The branch is `porting-approach`.
+- Continue the main-integrated port in
+  `/Users/joshv/.paseo/worktrees/0kh9sj1y/serious-dog`.
+- The branch is `macos-port-continuation`, based on `origin/main`; merge
+  commit `1669c98` folds in the former `porting-approach` history.
 - The tree is intentionally very dirty: the macOS port, harness, codec, and
   generated goldens are an in-progress shared change. Never reset, clean,
   checkout, or discard it wholesale.
@@ -69,6 +71,14 @@ The current consolidated baseline is backend selftest PASS, codec PASS, exact
 formatted Save/Open PASS, and the full Word harness PASS at 20 scenarios / 32
 screenshot checkpoints / 0 failures. Re-establish it after all active lanes
 settle because files are shared between agents.
+
+At the post-main-integration checkpoint, focused menu, picture, malformed
+picture, geometry, and typography runs pass, but two full serial runs each
+ended at 19/20 because `word_typography_metrics` failed nondeterministically
+in different ways (a one-line golden delta, then a missed italic toggle). The
+isolated rerun passed. Reproduce and stabilize that scenario before claiming
+the 20/20 baseline again; do not attribute it to the now-green picture/menu
+fixes without new evidence.
 
 ## Current implementation checkpoint
 

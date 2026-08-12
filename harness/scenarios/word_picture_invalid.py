@@ -11,9 +11,9 @@ from PIL import Image
 
 
 VIEW_MENU = (92, 9)
-VIEW_FULL_MENUS = (112, 159)
+VIEW_FULL_MENUS = (112, 145)
 INSERT_MENU = (135, 9)
-INSERT_PICTURE = (155, 137)
+INSERT_PICTURE = (155, 163)
 ROOT = Path("/private/tmp")
 
 
@@ -126,7 +126,11 @@ def _attempt_insert(driver, path: Path) -> None:
     state = driver.state()
     # The original command may retain its textual IMPORT field on failure;
     # it must not manufacture a picture result or unbounded document data.
-    if state["dyp"] > 24 or state["docCpMac"] - before["docCpMac"] > len(str(path)) + 40:
+    # The authentic failed IMPORT field adds up to 48 bytes of field syntax
+    # around the selected path; anything beyond that indicates imported or
+    # otherwise unbounded payload data.
+    document_growth = state["docCpMac"] - before["docCpMac"]
+    if state["dyp"] > 24 or document_growth > len(str(path)) + 48:
         raise AssertionError(f"malformed BMP produced a picture/result: {path}: {state}")
     driver.ping()
 

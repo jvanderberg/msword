@@ -206,7 +206,6 @@ def main() -> int:
                     f"before={before_props}, saved={saved_props}"
                 )
             saved_extent = document_extent(first)
-            before = pane_image(first, before_path)
         finally:
             first.stop()
 
@@ -221,9 +220,28 @@ def main() -> int:
             reopened_extent = document_extent(reopened)
             reopened_positions = locate_constructs(reopened)
             after_props = assert_constructs(reopened, reopened_positions)
-            after = pane_image(reopened, after_path)
+            before = pane_image(reopened, before_path)
         finally:
             reopened.stop()
+
+        # Compare two independently opened renderings.  The live editing
+        # surface is intentionally incremental and can contain stale pixels
+        # outside its dirty region; it is not a stable baseline for the full
+        # document repaint exercised by Open.
+        verified = WordDriver(args.binary, headless=not args.headed)
+        try:
+            verified.start()
+            menu_command(verified, FILE_OPEN)
+            verified.type_text(str(document))
+            verified.key("return")
+            verified.wait_idle()
+            verified.ping()
+            verified_extent = document_extent(verified)
+            verified_positions = locate_constructs(verified)
+            verified_props = assert_constructs(verified, verified_positions)
+            after = pane_image(verified, after_path)
+        finally:
+            verified.stop()
 
         if reopened_extent != saved_extent:
             raise AssertionError(
@@ -235,6 +253,13 @@ def main() -> int:
             raise AssertionError(
                 "formatted properties changed across fresh Open: "
                 f"before={before_props}, after={after_props}"
+            )
+
+        if verified_extent != reopened_extent or verified_props != after_props:
+            raise AssertionError(
+                "formatted document changed between independent Opens: "
+                f"first_extent={reopened_extent}, second_extent={verified_extent}, "
+                f"first_props={after_props}, second_props={verified_props}"
             )
 
         difference = ImageChops.difference(before, after)

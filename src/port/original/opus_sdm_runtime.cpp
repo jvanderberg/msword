@@ -206,7 +206,8 @@ bool import_file_within_limit(const std::string& path) {
 bool make_win95_staging_path(std::string& path,
                              const char* desired_extension = ".DOC") {
     if (_stricmp(desired_extension, ".DOC") != 0 &&
-        _stricmp(desired_extension, ".TXT") != 0) return false;
+        _stricmp(desired_extension, ".TXT") != 0 &&
+        _stricmp(desired_extension, ".BMP") != 0) return false;
     if (g_win95_staging_directory.empty()) {
         char temporary_root[32768]{};
         const DWORD root_length = GetTempPathA(

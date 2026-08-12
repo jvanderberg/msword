@@ -1,7 +1,7 @@
 # Word for Windows 1.1a → native macOS port — status
 
-_Checkpoint: 2026-08-12. Branch `porting-approach` (worktree
-`sudden-deer`)._
+_Checkpoint: 2026-08-12. The port has been folded onto `origin/main` in
+worktree `serious-dog`; continuation branch `macos-port-continuation`._
 
 Native macOS port of Microsoft Word 1.1a ("Opus"), built from the
 jmarshall23/msword x64 source by re-implementing the Win32 platform layer
@@ -9,6 +9,22 @@ against SDL2. The engine (original C) is authoritative and unchanged in
 spirit; all adaptation lives at the port boundary.
 
 ## TL;DR of where we are
+
+- **Main integration checkpoint:** merge commit `1669c98` combines the macOS
+  port and macOS release-artifact CI on top of `origin/main`. The follow-up
+  fixes the native MUD copy width and Win16 separator signedness in the long
+  menu rebuild, restores the complete Insert menu, permits bounded `.BMP`
+  staging, and updates picture harness targets to the actual long-menu rows.
+  Picture insertion/persistence, scaling/cropping persistence, malformed
+  picture rejection, formatted fresh-open comparison, backend/codec/path
+  selftests, 190/190 engine compilation, and both width audits pass. The
+  authentic README remains SHA-256
+  `7ad64da7b6dd365dcecf34941fd316cb4d239173c795a80dc133d0b39f2d649e`.
+  Two serial full-harness attempts each passed 19/20 scenarios but exposed an
+  existing nondeterministic `word_typography_metrics` failure (one golden
+  delta, then an intermittent italic-toggle miss); an immediate isolated
+  typography rerun passed. Treat that flake as the remaining verification
+  item rather than a picture/menu regression.
 
 - **Engine: 190/190 translation units compile** under clang on macOS, plus
   the 19-file `opus_x64_runtime` layer. `libopus_engine.a` builds.

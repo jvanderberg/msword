@@ -1349,11 +1349,22 @@ int imnu;
 		 if (imnuMtm > imnu)
 			break;
 
-		if (!pmtm->fRemove && (int) pmtm->bsy > 0)
+		if (!pmtm->fRemove &&
+#ifdef OPUS_X64
+				(unsigned) pmtm->bsy < bsySepFirst && pmtm->bsy != 0)
+#else
+				(int) pmtm->bsy > 0)
+#endif
 			FetchCm(pmtm->bsy);
 		
 		if (pmtm->fRemove || 
-				((int) pmtm->bsy > 0 && vpsyFetch->mct == mctNil))
+				(
+#ifdef OPUS_X64
+				 (unsigned) pmtm->bsy < bsySepFirst && pmtm->bsy != 0 &&
+#else
+				 (int) pmtm->bsy > 0 &&
+#endif
+				 vpsyFetch->mct == mctNil))
 			{
 			if (ChangeMenu(hmenu, pmtm->bcm, (LPSTR)NULL, 0, MF_DELETE) && cItems > 0)
 				--cItems;
@@ -1554,7 +1565,11 @@ char * sz;
 {
 	uns ibst;
 
+#ifdef OPUS_X64
+	if ((unsigned) pmtm->bsy >= bsySepFirst)
+#else
 	if ((int) pmtm->bsy < 0)
+#endif
 		{
 		CchCopySz(SzSharedKey("----------------",SomeDashes), sz);
 		return fFalse;
@@ -1585,7 +1600,14 @@ MUD ** hmudDest;
 	if (!FChngSizeHCw(hmudDest, cw, fTrue /* fShrink */ ))
 		return fFalse;
 
+#ifdef OPUS_X64
+	/* HAllocateCw/FChngSizeHCw use native int-sized units in the port.  The
+	   legacy byte count copied only half of each 8-byte MTM, truncating the
+	   rebuilt long menus (including Insert Picture). */
+	bltb(*hmudSrc, *hmudDest, cw * sizeof(int));
+#else
 	bltb(*hmudSrc, *hmudDest, cw * 2);
+#endif
 
 	return fTrue;
 }
