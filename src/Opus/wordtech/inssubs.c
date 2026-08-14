@@ -1143,7 +1143,11 @@ int fWord3;
 				if (pdxaLater < pdxaLaterMac)
 					{
 /* E not empty && L not empty */
+#ifdef OPUS_X64
+					dxaLater = *pdxaLater;
+#else
 					bltb(pdxaLater, &dxaLater, 2);
+#endif
 					if (!fNorm ? (*pdxaEarlier == dxaLater) :
 							FCloseXa(*pdxaEarlier, dxaLater))
 						{
@@ -1237,19 +1241,44 @@ else if /* E is empty */
 			*pchGrpprl++ = itbdDelMac;
 			if (itbdDelMac != 0)
 				{
+#ifdef OPUS_X64
+				int itbd;
+				for (itbd = 0; itbd < itbdDelMac; ++itbd)
+					{
+					short dxaWire = (short)rgdxaDel[itbd];
+					pchGrpprl = bltbyte(&dxaWire, pchGrpprl, 2);
+					}
+#else
 				pchGrpprl = bltbyte(rgdxaDel, pchGrpprl, itbdDelMac * 2);
+#endif
 				if (fNorm)
 					{
 					int itbd;
 					int dxaClose = dxaCloseMin;
 					for (itbd = 0 ; itbd < itbdDelMac; itbd++)
+						{
+#ifdef OPUS_X64
+						short dxaCloseWire = (short)dxaClose;
+						pchGrpprl = bltbyte(&dxaCloseWire, pchGrpprl, 2);
+#else
 						pchGrpprl =  bltbyte(&dxaClose, pchGrpprl, sizeof(uns)); /* rgdxaDel */
+#endif
+						}
 					}
 				}
 			*pchGrpprl++ = itbdAddMac;
 			if (itbdAddMac != 0)
 				{
+#ifdef OPUS_X64
+				int itbd;
+				for (itbd = 0; itbd < itbdAddMac; ++itbd)
+					{
+					short dxaWire = (short)rgdxaAdd[itbd];
+					pchGrpprl = bltbyte(&dxaWire, pchGrpprl, 2);
+					}
+#else
 				pchGrpprl = bltbyte(rgdxaAdd, pchGrpprl, itbdAddMac * 2);
+#endif
 				pchGrpprl = bltbyte(rgtbdAdd, pchGrpprl, itbdAddMac);
 				}
 /* if the resulting grpprl must have sprms in normal order, make call

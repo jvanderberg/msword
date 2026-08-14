@@ -694,10 +694,8 @@ static void WBMenuPopupClose(int expose) {
 
 void WBMenuTrackCancel(void) {
     if (!g_track.active) return;
-    /* Classic tracked menus suspend Word's outer UI updates, so their saved
-     * framebuffer is authoritative.  Repainting every intersected layer here
-     * can disturb unrelated ruler pixels outside the popup; real child/popup
-     * windows use WBExposeRect on destroy and do require live exposure. */
+    /* The opaque pre-init framebuffer snapshot is authoritative while classic
+     * menu tracking suspends Word's outer UI updates. */
     WBMenuPopupClose(0);
     g_track.active = 0;
     g_track.init_sent = 0;
@@ -711,6 +709,7 @@ static void WBMenuPopupOpen(int bar_index) {
     WBWindow *w = g_track.owner;
     WBMenuItem *bi;
     WBMenu *popup;
+    SDL_Surface *pre_init = NULL;
     WBDC *dc;
     char label[128];
     int text_x, cl, cr, i, width, height;
@@ -733,6 +732,20 @@ static void WBMenuPopupOpen(int bar_index) {
         return;
     }
     popup = bi->submenu;
+    /* WM_INITMENU/WM_INITMENUPOPUP may run Word's command-status update code,
+     * which can repaint transparent toolbar text before we know the popup's
+     * final enabled-item geometry.  Preserve the pre-callback framebuffer so
+     * close restores what was actually visible when tracking began, rather
+     * than a text-over-text intermediate image. */
+    if (g_wb.screen != NULL) {
+        pre_init = SDL_CreateRGBSurfaceWithFormat(
+            0, g_wb.screen->w, g_wb.screen->h, 32,
+            g_wb.screen->format->format);
+        if (pre_init != NULL) {
+            SDL_SetSurfaceBlendMode(pre_init, SDL_BLENDMODE_NONE);
+            SDL_BlitSurface(g_wb.screen, NULL, pre_init, NULL);
+        }
+    }
     if (!g_track.init_sent && w->wndproc != NULL) {
         w->wndproc((HWND)WBHandleEncode((void *)w), WM_INITMENU,
                    (WPARAM)WBHandleEncode((void *)w->menu), 0);
@@ -745,12 +758,14 @@ static void WBMenuPopupOpen(int bar_index) {
     }
     dc = WBMenuWholeScreenDC(w);
     if (dc == NULL) {
+        if (pre_init != NULL) SDL_FreeSurface(pre_init);
         WBMenuTrackCancel();
         return;
     }
     if (!WBMenuBarCell(dc, w->menu, bar_index, &text_x, &cl, &cr, label,
                        (int)sizeof(label))) {
         WBDestroyDC(dc);
+        if (pre_init != NULL) SDL_FreeSurface(pre_init);
         WBMenuTrackCancel();
         return;
     }
@@ -794,12 +809,19 @@ static void WBMenuPopupOpen(int bar_index) {
         g_wb.screen->format->format);
     if (g_track.saved != NULL) {
         SDL_Rect src;
+        /* These are opaque framebuffer snapshots, never alpha overlays.
+         * SDL2 variants disagree on the default blend mode for a 32-bit
+         * surface; blending a snapshot on restore changes antialiased glyph
+         * edges by a level and leaves a visible popup-shaped repaint trace. */
+        SDL_SetSurfaceBlendMode(g_track.saved, SDL_BLENDMODE_NONE);
         src.x = (int)g_track.popup_rect.left * g_wb.render_scale;
         src.y = (int)g_track.popup_rect.top * g_wb.render_scale;
         src.w = width * g_wb.render_scale;
         src.h = height * g_wb.render_scale;
-        SDL_BlitSurface(g_wb.screen, &src, g_track.saved, NULL);
+        SDL_BlitSurface(pre_init != NULL ? pre_init : g_wb.screen, &src,
+                        g_track.saved, NULL);
     }
+    if (pre_init != NULL) SDL_FreeSurface(pre_init);
     WBMenuBarInvertCell();
     WBMenuPopupDraw();
 }

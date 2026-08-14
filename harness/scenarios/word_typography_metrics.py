@@ -41,7 +41,10 @@ def _ink_bounds(image, left, top, right, bottom):
 def _text_row_bands(image):
     pixels = image.load()
     occupied = []
-    for y in range(85, min(image.height, 320)):
+    # Native toolbar expansion moved the document viewport down: text begins
+    # at y=100, while y=85..94 is now the ruler/tick band. Starting at the old
+    # coordinate misclassified that ruler ink as the first typography row.
+    for y in range(97, min(image.height, 320)):
         if any(max(pixels[x, y]) < 96 for x in range(20, 500)):
             occupied.append(y)
     bands = []

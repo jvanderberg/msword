@@ -1692,6 +1692,37 @@ merges commands in prlLater into pprlCur.
 
 */
 /* %%Function:ComposeTabs %%Owner:davidlu */
+#ifdef OPUS_X64
+static void OpusUnpackTabWords(pch, rgdxa, count)
+const char *pch;
+int *rgdxa;
+int count;
+{
+	int i;
+	for (i = 0; i < count; ++i)
+		{
+		unsigned value = (unsigned char)pch[i * 2] |
+				((unsigned)(unsigned char)pch[i * 2 + 1] << 8);
+		rgdxa[i] = (value & 0x8000U) ? (int)value - 0x10000 : (int)value;
+		}
+}
+
+static char *OpusPackTabWords(rgdxa, pch, count)
+const int *rgdxa;
+char *pch;
+int count;
+{
+	int i;
+	for (i = 0; i < count; ++i)
+		{
+		unsigned value = (unsigned)rgdxa[i];
+		*pch++ = (char)(value & 0xffU);
+		*pch++ = (char)((value >> 8) & 0xffU);
+		}
+	return pch;
+}
+#endif
+
 ComposeTabs(pprlLeft, pprlRight, pprlNew, pcb)
 char *pprlLeft, *pprlRight;
 char *pprlNew;
@@ -1707,12 +1738,21 @@ int *pcb;
 
 	pprlLeft += 2; /* skip sprm, cch */
 	idxaDelMax = *pprlLeft++;
+#ifdef OPUS_X64
+	OpusUnpackTabWords(pprlLeft, rgdxaDel, idxaDelMax);
+	OpusUnpackTabWords(pprlLeft + idxaDelMax*2, rgdxaClose, idxaDelMax);
+#else
 	bltb(pprlLeft, rgdxaDel, idxaDelMax*2);
 	bltb(pprlLeft + idxaDelMax*2, rgdxaClose, idxaDelMax*2);
+#endif
 	pprlLeft += idxaDelMax*4;
 
 	idxaAddMax = *pprlLeft++;
+#ifdef OPUS_X64
+	OpusUnpackTabWords(pprlLeft, rgdxaAdd, idxaAddMax);
+#else
 	bltb(pprlLeft, rgdxaAdd, idxaAddMax*2);
+#endif
 	bltb(pprlLeft + idxaAddMax*2, rgtbdAdd, idxaAddMax);
 
 	pprlRight += 2; /* bypass sprm, cch */
@@ -1743,10 +1783,19 @@ int *pcb;
 	*pprlNew++ = sprmPChgTabs;
 	*pprlNew++ = min(255, cch);
 	*pprlNew++ = idxaDelMax;
+#ifdef OPUS_X64
+	pprlNew = OpusPackTabWords(rgdxaDel, pprlNew, idxaDelMax);
+	pprlNew = OpusPackTabWords(rgdxaClose, pprlNew, idxaDelMax);
+#else
 	pprlNew = bltbyte(rgdxaDel, pprlNew, idxaDelMax * 2);
 	pprlNew = bltbyte(rgdxaClose, pprlNew, idxaDelMax * 2);
+#endif
 	*pprlNew++ = idxaAddMax;
+#ifdef OPUS_X64
+	pprlNew = OpusPackTabWords(rgdxaAdd, pprlNew, idxaAddMax);
+#else
 	pprlNew = bltbyte(rgdxaAdd, pprlNew, idxaAddMax * 2);
+#endif
 	bltb(rgtbdAdd, pprlNew, idxaAddMax);
 }
 

@@ -1,0 +1,7 @@
+# Original documents preserved with the Microsoft Word source archive.
+# Package these unchanged, outside the application bundle.
+src/OpusProg/README.DOC
+src/OpusProg/techref.doc
+src/OpusEtAl/cashmere/doc/fldtypes.doc
+src/OpusEtAl/cashmere/doc/mathdemo.doc
+src/OpusEtAl/cashmere/doc/srchtest.doc

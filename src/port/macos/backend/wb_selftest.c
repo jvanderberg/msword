@@ -480,6 +480,28 @@ int main(void) {
         DestroyWindow(ribbon);
     }
 
+    /* Editable empty combos must not create an unselectable popup and take
+     * permanent mouse capture. Format > Tabs has exactly this state before
+     * the paragraph contains its first explicit tab stop. */
+    {
+        HWND host = CreateWindowExA(0, "OpusApp", "empty combo host",
+                                    WS_CHILD | WS_VISIBLE, 0, 80, 640, 40,
+                                    hwnd, (HMENU)(INT_PTR)903, NULL, NULL);
+        HWND combo = CreateWindowExA(0, "COMBOBOX", "",
+                                     WS_CHILD | WS_VISIBLE | CBS_DROPDOWN,
+                                     10, 0, 120, 100, host,
+                                     (HMENU)(INT_PTR)904, NULL, NULL);
+        if (host == NULL || combo == NULL ||
+            SendMessageA(combo, CB_GETCOUNT, 0, 0) != 0) {
+            return Fail("empty combo setup");
+        }
+        SendMessageA(combo, CB_SHOWDROPDOWN, TRUE, 0);
+        if (GetCapture() != NULL) {
+            return Fail("empty combo dropdown captured mouse");
+        }
+        DestroyWindow(host);
+    }
+
     /* Word's document window uses custom OpusRSB children rather than
      * understanding WM_MOUSEWHEEL itself. */
     {

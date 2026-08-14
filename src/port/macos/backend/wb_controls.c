@@ -589,6 +589,15 @@ static void CtlComboOpenDrop(HWND hwnd, WBWindow *w, WBCtl *c) {
         SendMessageA(hparent, WM_COMMAND, MAKEWPARAM(w->id, CBN_DROPDOWN),
                      (LPARAM)(LONG_PTR)hwnd);
     }
+    /* An editable combo is allowed to have no list entries (Format > Tabs
+     * starts this way in a paragraph with no explicit tab stops).  Creating
+     * an empty popup captured the mouse even though there was no selectable
+     * row; every subsequent click was routed to that empty list and the
+     * application appeared to have crashed.  Keep the editable field live,
+     * but do not enter popup tracking until there is something to pick. */
+    if (c->count <= 0) {
+        return;
+    }
     vis = c->count > 0 ? c->count : 1;
     if (vis > WB_DROP_MAX_VIS) {
         vis = WB_DROP_MAX_VIS;

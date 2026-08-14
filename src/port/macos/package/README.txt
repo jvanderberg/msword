@@ -1,10 +1,14 @@
 Microsoft Word for Windows 1.1a — native macOS port
 
 Drag “Microsoft Word 1.1a.app” to Applications, or run it directly from this
-folder. The documents in “Demo Documents” are verified samples for trying the
-port; they are not required by the application. “Picture Gallery” exercises
-embedded BMP, PNG, JPEG, and TIFF pictures. “Picture Layout” demonstrates
-saved picture scaling and cropping.
+folder. “Demo Documents” contains three verified, authentic Microsoft documents
+preserved with the original source; they are not required by the application.
+README.DOC contains the original source-release notes, TECHREF.DOC is a 92-page
+abridged WordBASIC technical reference with its original embedded Windows
+metafile graphic, and CRMANUAL.DOC is the July 1989 Opus Code Review Manual.
+TECHREF Logo Sample.doc is clearly labeled as a derived viewing sample:
+it faithfully rasterizes TECHREF.DOC's original embedded Microsoft wordmark and
+places it in the main document body so image rendering is immediately visible.
 
 Retina displays use native-density text and graphics while preserving the
 original document layout and window dimensions.

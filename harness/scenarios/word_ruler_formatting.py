@@ -22,10 +22,38 @@ FILE_SAVE_AS = (40, 101)
 
 
 def _drag(driver, start, end):
+    if driver.headless:
+        # The native-sized ruler reserves eight more parent pixels and moves
+        # its custom markers five pixels lower than the archived Win16 row.
+        marker_y = {73: 86, 79: 92}
+        start = (start[0], marker_y.get(start[1], start[1]))
+        end = (end[0], marker_y.get(end[1], end[1]))
+    else:
+        marker_y = {73: 67, 79: 73}
+        start = (start[0], marker_y.get(start[1], start[1]))
+        end = (end[0], marker_y.get(end[1], end[1]))
     driver.click(*start, action="down")
     driver.click(*end, action="move")
     driver.click(*end, action="up")
     driver.wait_idle()
+
+
+def _click(driver, point):
+    """Click measured centers in classic-menu or native-menu geometry."""
+    if driver.headless:
+        classic_y = {
+            75: 88,   # Horizontal ruler tab band after native sizing
+        }
+        point = (point[0], classic_y.get(point[1], point[1]))
+    else:
+        native_y = {
+            51: 38,   # Style-row buttons
+            52: 39,   # Style combo arrow
+            75: 70,   # Horizontal ruler tab band
+            108: 94,  # Heading 1 in the open Style popup
+        }
+        point = (point[0], native_y.get(point[1], point[1]))
+    driver.click(*point)
 
 
 def _wait_for_file(path: Path, timeout: float = 5.0):
@@ -91,8 +119,9 @@ def run(scenario):
 
     original.wait_idle()
     original.type_text("STYLE")
-    original.click(*STYLE_ARROW)
-    original.click(*STYLE_HEADING_1)
+    _click(original, STYLE_ARROW)
+    original.wait_idle()
+    _click(original, STYLE_HEADING_1)
     original.wait_idle()
     if original.state()["focusClass"] != "OpusWwd":
         raise AssertionError("Style selection did not return document focus")
@@ -100,7 +129,8 @@ def run(scenario):
     # Cancelling a second popup must terminate the ruler's modeless SDM
     # session too.  If focus remains on the combo, all later typing is routed
     # into Style and the document appears hung until Word is force-quit.
-    original.click(*STYLE_ARROW)
+    _click(original, STYLE_ARROW)
+    original.wait_idle()
     original.key("escape")
     original.wait_idle()
     if original.state()["focusClass"] != "OpusWwd":
@@ -109,7 +139,8 @@ def run(scenario):
     # Mouse-cancelling the popup follows the same path. The captured click is
     # deliberately outside the floating list; it closes the popup and must
     # not leave the combo as the keyboard sink.
-    original.click(*STYLE_ARROW)
+    _click(original, STYLE_ARROW)
+    original.wait_idle()
     original.click(700, 150)
     original.wait_idle()
     if original.state()["focusClass"] != "OpusWwd":
@@ -120,7 +151,7 @@ def run(scenario):
     original.wait_idle()
     center_cp = _find_text(original, "CENTER")
     for expected, control in enumerate(ALIGNMENTS):
-        original.click(*control)
+        _click(original, control)
         original.wait_idle()
         actual_alignment = original.props(center_cp)["alignment"]
         if actual_alignment != expected:
@@ -128,14 +159,14 @@ def run(scenario):
                 f"alignment button {expected} did not reach the engine "
                 f"at CP {center_cp} (actual {actual_alignment})")
     # Preserve a non-default state for the file round trip.
-    original.click(*ALIGNMENTS[1])
+    _click(original, ALIGNMENTS[1])
 
     original.key("return")
     original.type_text("SPACING")
     original.wait_idle()
     spacing_cp = _find_text(original, "SPACING")
     for expected, control in zip((240, 360, 480), SPACINGS):
-        original.click(*control)
+        _click(original, control)
         original.wait_idle()
         if original.props(spacing_cp)["lineSpacingTwips"] != expected:
             raise AssertionError(
@@ -155,11 +186,11 @@ def run(scenario):
     indents_cp = _find_text(original, "INDENTS")
     if original.props(indents_cp)["rulerKind"] != 0:
         raise AssertionError("document did not start with the normal ruler")
-    original.click(*RULER_MODE)
+    _click(original, RULER_MODE)
     original.wait_idle()
     if original.props(indents_cp)["rulerKind"] != 2:
         raise AssertionError("Ruler Mode did not enter page mode")
-    original.click(*RULER_MODE)
+    _click(original, RULER_MODE)
     original.wait_idle()
     if original.props(indents_cp)["rulerKind"] != 0:
         raise AssertionError("Ruler Mode did not return to normal mode")
@@ -170,14 +201,18 @@ def run(scenario):
     original.type_text("TABS")
     original.wait_idle()
     for control, position in zip(TAB_TYPES, TAB_POSITIONS):
-        original.click(*control)
-        original.click(*position)
+        _click(original, control)
+        original.wait_idle()
+        _click(original, position)
         original.wait_idle()
 
     _assert_document(original)
 
-    original.click(*FILE_MENU)
-    original.click(*FILE_SAVE_AS)
+    if original.headless:
+        original.click(*FILE_MENU)
+        original.click(*FILE_SAVE_AS)
+    else:
+        original.invoke_native_menu("File/Save As...")
     original.wait_idle()
     original.type_text(str(ROUNDTRIP_PATH))
     original.key("return")
@@ -193,8 +228,11 @@ def run(scenario):
     )
     try:
         reopened.start()
-        reopened.click(*FILE_MENU)
-        reopened.click(*FILE_OPEN)
+        if reopened.headless:
+            reopened.click(*FILE_MENU)
+            reopened.click(*FILE_OPEN)
+        else:
+            reopened.invoke_native_menu("File/Open...")
         reopened.wait_idle()
         reopened.type_text(str(ROUNDTRIP_PATH))
         reopened.key("return")

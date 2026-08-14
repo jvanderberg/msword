@@ -1,0 +1,12 @@
+Vintage Document Corpus
+
+These five documents are unchanged files from the original Microsoft Word
+source archive. README.DOC and techref.doc are native Word for Windows 1.1a
+documents and are verified to open in this macOS port. techref.doc is a
+92-page abridged WordBASIC technical reference containing its original
+embedded Windows metafile graphic.
+
+fldtypes.doc is an earlier Microsoft Word for DOS document. mathdemo.doc and
+srchtest.doc are Microsoft Write-era documents. They are included as authentic
+compatibility corpus material, but their import filters are not yet supported
+by this port. They are not represented as passing demos.

@@ -2319,15 +2319,18 @@ struct FIB HUGE *hpfib;
 LNative:
 			#ifdef OPUS_MACOS
 			/* Default admission is deliberately narrower than "any Win16 FIB".
-			   README.DOC verifies this Word 1.1a, non-complex document profile
-			   through text/style/paragraph rendering, navigation, strict ASan,
-			   and Save As/reopen. Templates, compound/complex files, footnotes,
-			   annotations, macros, and command tables remain fail-closed. */
+			   README.DOC, TECHREF.DOC, and CRMANUAL.DOC verify the three known
+			   non-complex document product profiles.  Templates, compound/
+			   complex files, footnotes, annotations, macros, and command tables
+			   remain fail-closed. */
 			fVerifiedWin16Profile = fWireFib &&
 				hpfib->fcMin == OPUS_WIN16_FILE_HEADER_SIZE &&
-				hpfib->nFib == nFibCurrent &&
 				hpfib->nFibBack == nFibBackCurrent &&
-				hpfib->nProduct == 0x20b0 && hpfib->nLocale == 2 &&
+				((hpfib->nFib == nFibCurrent &&
+				  (hpfib->nProduct == 0x20b0 ||
+				   hpfib->nProduct == 0x2090)) ||
+				 (hpfib->nFib == 30 && hpfib->nProduct == 0x204c)) &&
+				hpfib->nLocale == 2 &&
 				hpfib->pnNext == pn0 && !hpfib->fDot && !hpfib->fComplex &&
 				hpfib->ccpFtn == 0 && hpfib->ccpMcr == 0 &&
 				hpfib->ccpAtn == 0 && hpfib->cbCmds == 0 &&

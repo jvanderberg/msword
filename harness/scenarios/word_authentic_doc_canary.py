@@ -216,11 +216,11 @@ def run(scenario):
         # well as the keyboard extension path above. These coordinates span
         # the opening title line in the stable document viewport.
         canary.send_batch([
-            {"cmd": "mouse", "x": 28, "y": 95, "button": "left",
+            {"cmd": "mouse", "x": 28, "y": 107, "button": "left",
              "action": "down"},
-            {"cmd": "mouse", "x": 140, "y": 95, "button": "left",
+            {"cmd": "mouse", "x": 140, "y": 107, "button": "left",
              "action": "move"},
-            {"cmd": "mouse", "x": 140, "y": 95, "button": "left",
+            {"cmd": "mouse", "x": 140, "y": 107, "button": "left",
              "action": "up"},
         ])
         canary.wait_idle()

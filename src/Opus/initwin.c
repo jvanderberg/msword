@@ -2441,6 +2441,12 @@ int FInitScreenConstants()
 	vsci.dypRuler = NMultDiv( vsci.dyRuler, dyp, 8 );
 	vsci.dypIconBar = NMultDiv( dyIconBar, dyp, 8 );
 	vsci.dypRibbon = NMultDiv( dyRibbon, dyp, 8 ) + 1;
+#ifdef OPUS_X64
+	/* Match the complete native SDM child height reserved by
+	   HwndCreateIconBar. */
+	vsci.dypRuler += 8;
+	vsci.dypRibbon += 4;
+#endif
 #endif /* WIN23 */
 #ifdef DCSRC
 	CommSzNum(SzShared("vdbmgDevice = "), vdbmgDevice);

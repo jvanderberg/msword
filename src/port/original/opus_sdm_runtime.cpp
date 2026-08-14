@@ -3138,7 +3138,37 @@ int OpusWin95DisplayAlias(unsigned char* const st_file) {
         }
         saved = g_win95_saved_aliases.find(win95_alias_key(full_path));
         if (saved == g_win95_saved_aliases.end()) {
-            return false;
+            /* GetDocSt(gdsoRelative) is allowed to discard the staging
+               directory and return only D0000001.DOC.  The open/save bridge
+               records aliases by their absolute staging paths, so recover a
+               relative alias by basename only when it identifies exactly one
+               live staging file.  Refusing ambiguous matches keeps two open
+               documents from borrowing each other's real macOS captions. */
+            const std::size_t input_separator = path.find_last_of("\\/");
+            const std::string input_name = win95_alias_key(path.substr(
+                input_separator == std::string::npos ? 0 : input_separator + 1));
+            auto basename_match = g_win95_saved_aliases.end();
+            for (const auto& staged : g_win95_saved_alias_paths) {
+                const std::size_t staged_separator =
+                    staged.second.find_last_of("\\/");
+                const std::string staged_name = win95_alias_key(
+                    staged.second.substr(staged_separator == std::string::npos
+                                             ? 0
+                                             : staged_separator + 1));
+                if (staged_name != input_name) {
+                    continue;
+                }
+                const auto candidate = g_win95_saved_aliases.find(staged.first);
+                if (candidate == g_win95_saved_aliases.end() ||
+                    basename_match != g_win95_saved_aliases.end()) {
+                    return false;
+                }
+                basename_match = candidate;
+            }
+            if (basename_match == g_win95_saved_aliases.end()) {
+                return false;
+            }
+            saved = basename_match;
         }
     }
 

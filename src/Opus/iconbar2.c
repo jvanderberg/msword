@@ -198,6 +198,17 @@ CHAR *ptmw;
 	/* HACK!!!!! */
 	if (pibd->fAddOnePixel)
 		dypIconbar++;
+#ifdef OPUS_X64
+	/* The SDL backend has no USER-owned non-client border.  More
+	   importantly, its native SDM child uses the real 16-pixel system font
+	   while these archived Win3 icon bars are sized with 12-pixel PM
+	   metrics.  Preserve the archive's horizontal scale but reserve enough
+	   vertical room for every child-control pixel. */
+	if (pibd->ibc == ibcRibbon)
+		dypIconbar += 4;
+	else if (pibd->ibc == ibcRuler)
+		dypIconbar += 8;
+#endif
 
 	(*hibs)->hwnd = hwnd = CreateWindow((LPSTR)szClsIconBar, 
 			(LPSTR)szEmpty,
@@ -1080,6 +1091,7 @@ struct MWD ** hmwd;
 }
 
 
+
 /* F  I N I T  R U L E R  D A T A */
 /* %%Function:FInitRulerData %%Owner:peterj */
 FInitRulerData(hwndMark, hwndRuler)
@@ -1371,5 +1383,3 @@ BOOL fOn, fAdjust, fUpdate;
 
 	return fTrue;
 }
-
-

@@ -46,9 +46,12 @@ def run(scenario):
         raise AssertionError(f"Character formatting did not apply: {props}")
 
     # Apply two more independent flags to selected text.
-    d.click(24, 95, action="down")
-    d.click(38, 95, action="move")
-    d.click(38, 95, action="up")
+    # The expanded native toolbar/ruler reserve puts the first document
+    # baseline at y=100 (the old compact chrome put it at y=90). Select the
+    # rendered X itself, not the ruler's lower border.
+    d.click(24, 105, action="down")
+    d.click(38, 105, action="move")
+    d.click(38, 105, action="up")
     d.wait_idle()
     _open_character(d)
     d.click(349, 403)       # Italic

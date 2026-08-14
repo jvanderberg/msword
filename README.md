@@ -64,16 +64,22 @@ cmake --build build/macos --target package_macos --parallel 3
 
 This produces `dist/Microsoft Word 1.1a.app`, plus
 `dist/WORD1-macos-arm64.zip` and its SHA-256 checksum. The ZIP contains the app,
-a README, dependency licenses, and these files under `Demo Documents/`:
+a README, dependency licenses, and these authentic source-era files under
+`Demo Documents/`:
 
 - `README.DOC`, an original Word project document
-- `Picture Gallery.doc`, with six visible pictures exercising BMP, PNG, JPEG,
-  and TIFF import
-- `Picture Layout.doc`, with two pictures demonstrating saved scaling and
-  cropping
+- `TECHREF.DOC`, a 92-page abridged WordBASIC technical reference containing
+  its original embedded Windows metafile
+- `CRMANUAL.DOC`, the July 1989 Opus Code Review Manual
+- `TECHREF Logo Sample.doc`, a clearly labeled viewing copy that places a
+  faithful rasterization of TECHREF's original Microsoft wordmark in the body,
+  making image rendering immediately visible
 
-The documents deliberately remain beside the app in the ZIP; no demo document
-is copied into the `.app` bundle. Run the packaged app with:
+The ZIP also carries the original five-file compatibility corpus under
+`Vintage Document Corpus/`, with notes identifying the three older document
+formats whose import filters are not yet supported. All documents deliberately
+remain beside the app; none is copied into the `.app` bundle. Run the packaged
+app with:
 
 ```sh
 open "dist/Microsoft Word 1.1a.app"
@@ -121,8 +127,9 @@ python3 harness/run_tests.py --binary build/macos/WORD1 --only word
 
 Useful focused checks include the native headed menu and all packaged demo
 documents. The demo check opens every manifest entry in a fresh Word process,
-requires visible document content, and verifies the expected visible picture
-count in both picture-bearing samples:
+requires visible document content, and checks the authentic documents' expected
+page and text profiles. It also verifies TECHREF's original picture record and
+requires its derived viewing sample to render the historical wordmark visibly:
 
 ```sh
 python3 harness/run_tests.py --binary build/macos/WORD1 \

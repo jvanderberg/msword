@@ -8,6 +8,7 @@ extern HANDLE GlobalAlloc2();
    envelope, so render that envelope directly without weakening the generic
    metafile error path. */
 FDrawWrappedDib();
+FDrawSimpleWmf();
 #endif
 
 /******************************/
@@ -104,6 +105,16 @@ int *peid;
 	   a real DIB decoder and blitter, while generic WMF enumeration remains
 	   deliberately unsupported. */
 	if (FDrawWrappedDib(hdc, ppicrc, &hBits))
+		{
+		fDrawn = fTrue;
+		goto DontDraw;
+		}
+	/* Original Word 1.x documents commonly contain compact vector WMFs.
+	   The TECHREF corpus document uses only pens, brushes, polygons, one
+	   rectangle, and a one-character TextOut record.  Play that bounded
+	   subset directly into the backend so the authentic graphic is visible;
+	   unknown records still fall through to the generic error path. */
+	if (FDrawSimpleWmf(hdc, ppicrc, &hBits))
 		{
 		fDrawn = fTrue;
 		goto DontDraw;
@@ -475,6 +486,183 @@ LUnlock:
 		DeleteObject(hbm);
 	GlobalUnlock(*phBits);
 	return fRet;
+}
+
+static unsigned WmfU16(p)
+const unsigned char *p;
+{
+	return (unsigned)p[0] | ((unsigned)p[1] << 8);
+}
+
+static unsigned long WmfU32(p)
+const unsigned char *p;
+{
+	return (unsigned long)WmfU16(p) |
+		((unsigned long)WmfU16(p + 2) << 16);
+}
+
+static int WmfCoord(value, origin, extent, destination)
+int value, origin, extent, destination;
+{
+	return origin + (int)(((long)value * destination) / extent);
+}
+
+/*  %%Function:  FDrawSimpleWmf  %%Owner:  macport
+
+    Strict, bounds-checked playback for the small Win16 WMF subset present in
+    the authentic TECHREF.DOC. This deliberately is not a permissive generic
+    metafile interpreter. */
+FDrawSimpleWmf(hdc, ppicrc, phBits)
+HDC hdc;
+struct PICRC *ppicrc;
+HANDLE *phBits;
+{
+	unsigned char *wire;
+	unsigned long cbWire, offset;
+	int xExt, yExt, dxp, dyp;
+	HGDIOBJ objects[16];
+	BOOL owned[16];
+	int i;
+	int dcLevel = 0;
+	BOOL fDrew = fFalse, fValid = fFalse;
+
+	for (i = 0; i < 16; ++i)
+		{
+		objects[i] = NULL;
+		owned[i] = fFalse;
+		}
+	if (*phBits == NULL ||
+		(wire = (unsigned char *)GlobalLock(*phBits)) == NULL)
+		return fFalse;
+	cbWire = (unsigned long)GlobalSize(*phBits);
+	if (cbWire < 24 || WmfU16(wire) != 1 || WmfU16(wire + 2) != 9 ||
+		WmfU16(wire + 4) != 0x0100 || WmfU16(wire + 10) > 16)
+		goto LDone;
+	xExt = vpicFetch.mfp.xExt;
+	yExt = vpicFetch.mfp.yExt;
+	dxp = ppicrc->picScl.xpRight - ppicrc->picScl.xpLeft;
+	dyp = ppicrc->picScl.ypBottom - ppicrc->picScl.ypTop;
+	if (xExt <= 0 || yExt <= 0 || dxp <= 0 || dyp <= 0)
+		goto LDone;
+	if ((dcLevel = SaveDC(hdc)) == 0)
+		goto LDone;
+
+	for (offset = 18; offset + 6 <= cbWire; )
+		{
+		unsigned long cbRecord = WmfU32(wire + offset) * 2;
+		unsigned function = WmfU16(wire + offset + 4);
+		unsigned char *parm = wire + offset + 6;
+		unsigned long cbParm;
+		if (cbRecord < 6 || cbRecord > cbWire - offset)
+			goto LDone;
+		cbParm = cbRecord - 6;
+		if (function == 0)
+			{
+			fValid = fTrue;
+			goto LDone;
+			}
+		switch (function)
+			{
+			case 0x02fc: /* META_CREATEBRUSHINDIRECT */
+				if (cbParm < 8) goto LDone;
+				for (i = 0; i < 16 && objects[i] != NULL; ++i);
+				if (i == 16) goto LDone;
+				objects[i] = CreateSolidBrush((COLORREF)WmfU32(parm + 2));
+				owned[i] = fTrue;
+				break;
+			case 0x02fa: /* META_CREATEPENINDIRECT */
+				if (cbParm < 10) goto LDone;
+				for (i = 0; i < 16 && objects[i] != NULL; ++i);
+				if (i == 16) goto LDone;
+				objects[i] = CreatePen((int)WmfU16(parm), 1,
+					(COLORREF)WmfU32(parm + 6));
+				owned[i] = fTrue;
+				break;
+			case 0x02fb: /* META_CREATEFONTINDIRECT */
+				for (i = 0; i < 16 && objects[i] != NULL; ++i);
+				if (i == 16) goto LDone;
+				objects[i] = GetStockObject(SYSTEM_FONT);
+				break;
+			case 0x012d: /* META_SELECTOBJECT */
+				if (cbParm < 2 || WmfU16(parm) >= 16 ||
+					objects[WmfU16(parm)] == NULL) goto LDone;
+				SelectObject(hdc, objects[WmfU16(parm)]);
+				break;
+			case 0x0201: /* META_SETBKCOLOR */
+				if (cbParm < 4) goto LDone;
+				SetBkColor(hdc, (COLORREF)WmfU32(parm));
+				break;
+			case 0x0209: /* META_SETTEXTCOLOR */
+				if (cbParm < 4) goto LDone;
+				SetTextColor(hdc, (COLORREF)WmfU32(parm));
+				break;
+			case 0x0102: /* META_SETBKMODE */
+				if (cbParm < 2) goto LDone;
+				SetBkMode(hdc, (int)WmfU16(parm));
+				break;
+			case 0x0324: /* META_POLYGON */
+				{
+				POINT points[256];
+				unsigned count, j;
+				if (cbParm < 2) goto LDone;
+				count = WmfU16(parm);
+				if (count < 2 || count > 256 || cbParm < 2 + count * 4)
+					goto LDone;
+				for (j = 0; j < count; ++j)
+					{
+					int x = (short)WmfU16(parm + 2 + j * 4);
+					int y = (short)WmfU16(parm + 4 + j * 4);
+					points[j].x = WmfCoord(x, ppicrc->picScl.xpLeft,
+						xExt, dxp);
+					points[j].y = WmfCoord(y, ppicrc->picScl.ypTop,
+						yExt, dyp);
+					}
+				if (!Polygon(hdc, points, count)) goto LDone;
+				fDrew = fTrue;
+				break;
+				}
+			case 0x041b: /* META_RECTANGLE: bottom,right,top,left */
+				if (cbParm < 8) goto LDone;
+				Rectangle(hdc,
+					WmfCoord((short)WmfU16(parm + 6),
+						ppicrc->picScl.xpLeft, xExt, dxp),
+					WmfCoord((short)WmfU16(parm + 4),
+						ppicrc->picScl.ypTop, yExt, dyp),
+					WmfCoord((short)WmfU16(parm + 2),
+						ppicrc->picScl.xpLeft, xExt, dxp),
+					WmfCoord((short)WmfU16(parm),
+						ppicrc->picScl.ypTop, yExt, dyp));
+				fDrew = fTrue;
+				break;
+			case 0x0521: /* META_TEXTOUT */
+				{
+				unsigned count, aligned;
+				if (cbParm < 2) goto LDone;
+				count = WmfU16(parm);
+				aligned = (count + 1) & ~1u;
+				if (cbParm < 2 + aligned + 4) goto LDone;
+				TextOutA(hdc,
+					WmfCoord((short)WmfU16(parm + 2 + aligned + 2),
+						ppicrc->picScl.xpLeft, xExt, dxp),
+					WmfCoord((short)WmfU16(parm + 2 + aligned),
+						ppicrc->picScl.ypTop, yExt, dyp),
+					(char *)parm + 2, count);
+				fDrew = fTrue;
+				break;
+				}
+			default:
+				goto LDone;
+			}
+		offset += cbRecord;
+		}
+LDone:
+	if (dcLevel != 0)
+		RestoreDC(hdc, dcLevel);
+	for (i = 0; i < 16; ++i)
+		if (owned[i] && objects[i] != NULL)
+			DeleteObject(objects[i]);
+	GlobalUnlock(*phBits);
+	return fValid && fDrew;
 }
 #endif /* OPUS_X64 */
 

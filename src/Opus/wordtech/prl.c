@@ -810,13 +810,20 @@ int idxaAddMax;
 				{ /* Old tab after added tab */
 				if (*pidxaOldMac < itbdMax)
 					{ /* enough room to move existing tabs to make room */
-					int c = pdxaOldMac - rgdxaOld;
-					++*pidxaOldMac;
-					++pdxaOldMac;
-					#ifdef OPUS_X64
-					while (c-- > 0)
-						rgdxaOld[c + 1] = rgdxaOld[c];
-					#else
+						int c = pdxaOldMac - rgdxaOld;
+						++*pidxaOldMac;
+						++pdxaOldMac;
+						#ifdef OPUS_X64
+						/* Keep c intact for the descriptor move below.  The
+						   first flat-port loop decremented c through -1, then
+						   passed that value to memmove as size_t, causing the
+						   ruler's first inserted tab to overflow the stack. */
+						{
+						int i;
+						for (i = c; i-- > 0; )
+							rgdxaOld[i + 1] = rgdxaOld[i];
+						}
+						#else
 					bltb(rgdxaOld, rgdxaOld + 1, c*2);
 					#endif
 					if (rgtbdOld != NULL)

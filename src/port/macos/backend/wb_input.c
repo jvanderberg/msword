@@ -1052,11 +1052,33 @@ static void WBDriverMouse(const WordDriverEvent *cmd) {
     }
 }
 
+static void WBDriverJsonEscape(const char *source, char *destination,
+                               size_t destination_size) {
+    size_t used = 0;
+    if (destination_size == 0) return;
+    while (source != NULL && *source != '\0' && used + 1 < destination_size) {
+        const unsigned char ch = (unsigned char)*source++;
+        const char escaped = ch == '"' ? '"' : ch == '\\' ? '\\' :
+                             ch == '\n' ? 'n' : ch == '\r' ? 'r' :
+                             ch == '\t' ? 't' : '\0';
+        if (escaped != '\0') {
+            if (used + 2 >= destination_size) break;
+            destination[used++] = '\\';
+            destination[used++] = escaped;
+        } else if (ch >= 0x20) {
+            destination[used++] = (char)ch;
+        }
+    }
+    destination[used] = '\0';
+}
+
 static void WBDriverReplyState(void) {
     WBWindow *pane = NULL;
+    WBWindow *top;
     WBWindow *it;
     const char *focus_class = "nil";
-    char reply[768];
+    char reply[1024];
+    char escaped_title[512];
     int status[13] = {0};
     extern int OpusStatusLineSnapshot(int *, int) __attribute__((weak));
 
@@ -1081,6 +1103,10 @@ static void WBDriverReplyState(void) {
         WordDriverReplyError("document pane not found");
         return;
     }
+    for (top = pane; top->parent != NULL; top = top->parent) {
+        /* find the caption-bearing application window */
+    }
+    WBDriverJsonEscape(top->text, escaped_title, sizeof(escaped_title));
     if (OpusStatusLineSnapshot != NULL)
         OpusStatusLineSnapshot(status, 13);
     snprintf(reply, sizeof(reply),
@@ -1091,7 +1117,7 @@ static void WBDriverReplyState(void) {
              "\"statusPage\":%d,\"statusSection\":%d,"
              "\"statusPageInDoc\":%d,\"statusPageCount\":%d,"
              "\"statusAt\":%d,\"statusLine\":%d,\"statusColumn\":%d,"
-             "\"focusClass\":\"%s\"}",
+             "\"focusClass\":\"%s\",\"windowTitle\":\"%s\"}",
              (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 0, 0),
              (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 1, 0),
              (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 2, 0),
@@ -1105,7 +1131,7 @@ static void WBDriverReplyState(void) {
              (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 41, 0),
              status[0], status[1], status[2], status[3], status[4],
              status[5], status[6],
-             focus_class);
+             focus_class, escaped_title);
     WordDriverReply(reply);
 }
 

@@ -6,11 +6,11 @@ def run(scenario):
 
     d.type_text("ABCDEFGHIJ")
     d.send_batch([
-        {"cmd": "mouse", "x": 28, "y": 75, "button": "left",
+        {"cmd": "mouse", "x": 28, "y": 104, "button": "left",
          "action": "down"},
-        {"cmd": "mouse", "x": 65, "y": 75, "button": "left",
+        {"cmd": "mouse", "x": 65, "y": 104, "button": "left",
          "action": "move"},
-        {"cmd": "mouse", "x": 65, "y": 75, "button": "left",
+        {"cmd": "mouse", "x": 65, "y": 104, "button": "left",
          "action": "up"},
     ])
 

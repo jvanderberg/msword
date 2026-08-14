@@ -403,7 +403,13 @@ ibdHeader(ibdRuler3, dyRuler3, fTrue, ibcRuler, fFalse, fTrue, IbProcRuler)
 	ibidToggleBmp(362,1,16,11,idRulTabDecimal,bcmNil, fTrue)
 	ibidBitmap(idrbRulerAlign3, 4)
 	ibidToggleBmp(383,1,16,11,idRulMode,bcmRulerMode, fFalse)
+#ifdef OPUS_X64
+	/* The port's native Style controls use a taller system font than the
+	   archived PM ruler metrics.  Begin the ruler after that complete row. */
+	ibidCustomWnd(1,19,10,4,"",idRulMark)
+#else
 	ibidCustomWnd(1,14,10,4,"",idRulMark)
+#endif
 ibdEnd
 #endif /* RULERIB */
 

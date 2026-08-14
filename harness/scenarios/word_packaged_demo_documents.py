@@ -28,9 +28,12 @@ def _manifest_documents() -> list[Path]:
 
 
 def _open(driver: WordDriver, document: Path) -> None:
-    driver.click(*FILE_MENU)
-    driver.wait_idle()
-    driver.click(*FILE_OPEN)
+    if driver.headless:
+        driver.click(*FILE_MENU)
+        driver.wait_idle()
+        driver.click(*FILE_OPEN)
+    else:
+        driver.invoke_native_menu("File/Open...")
     driver.wait_idle()
     driver.type_text(str(document))
     driver.key("return")
@@ -50,50 +53,67 @@ def _capture(driver: WordDriver, name: str) -> Image.Image:
     return image
 
 
-def _probe_components(image: Image.Image) -> list[tuple[int, int, int, int]]:
-    def is_probe(red: int, green: int, blue: int) -> bool:
-        return ((red > 160 and green < 80 and blue < 80) or
-                (green > 120 and red < 80 and blue < 100) or
-                (blue > 150 and red < 80 and green < 130) or
-                (red > 180 and green > 150 and blue < 80))
+def _assert_authentic_techref(document: Path, state: dict) -> None:
+    """Pin the shipped file to the original Word 1.1a picture-bearing doc.
 
-    pending = {
-        (x, y)
-        for y in range(80, min(image.height, 260))
-        for x in range(15, min(image.width, 800))
-        if is_probe(*image.getpixel((x, y)))
-    }
-    components = []
-    while pending:
-        seed = pending.pop()
-        queue = [seed]
-        points = [seed]
-        while queue:
-            x, y = queue.pop()
-            for neighbor in ((x - 1, y), (x + 1, y),
-                             (x, y - 1), (x, y + 1)):
-                if neighbor in pending:
-                    pending.remove(neighbor)
-                    queue.append(neighbor)
-                    points.append(neighbor)
-        if len(points) >= 200:
-            components.append((
-                min(x for x, _ in points), min(y for _, y in points),
-                max(x for x, _ in points) + 1,
-                max(y for _, y in points) + 1,
-            ))
-    return sorted(components)
+    TECHREF's sole picture character is in its header subdocument.  Its CHPX
+    points at an actual 3.5K Windows metafile, rather than a generated color
+    probe.  This structural check prevents the authentic sample quietly being
+    replaced with one of the synthetic picture fixtures.
+    """
+    wire = document.read_bytes()
+    u16 = lambda offset: int.from_bytes(wire[offset:offset + 2], "little")
+    u32 = lambda offset: int.from_bytes(wire[offset:offset + 4], "little")
+    if (u16(0) != 0xA59B or u16(2) != 33 or u16(4) != 0x2090 or
+            not (u16(10) & 0x0008)):
+        raise AssertionError("TECHREF is not the authentic picture-bearing Word 1.1a file")
+    if state["statusPageCount"] != 92 or state["docCpMac"] != 141342:
+        raise AssertionError(f"TECHREF semantic profile changed: {state}")
+
+    fc_min = u32(24)
+    text_and_headers = u32(52) + u32(56) + u32(60)
+    picture_cps = [index for index, value in
+                   enumerate(wire[fc_min:fc_min + text_and_headers])
+                   if value == 0x01]
+    if picture_cps != [141456]:
+        raise AssertionError(f"TECHREF picture character changed: {picture_cps}")
+
+    # The last CHPX FKP assigns the picture character a 12-byte CHP whose
+    # low 24-bit fcPic is 141860. The PIC header is 46 bytes, followed by a
+    # standard WMF header (type=1, header-size=9, version=0x0100).
+    picture_fc = 141860
+    if wire[picture_fc + 46:picture_fc + 52] != b"\x01\x00\x09\x00\x00\x01":
+        raise AssertionError("TECHREF's original embedded Windows metafile is missing")
+
+
+def _assert_visible_techref_logo(image: Image.Image, state: dict) -> None:
+    """The derived sample must visibly show TECHREF's historical wordmark."""
+    if state["docCpMac"] != 287:
+        raise AssertionError(f"TECHREF logo sample profile changed: {state}")
+    viewport = image.crop((20, 80, min(650, image.width),
+                           min(350, image.height)))
+    gray_logo_pixels = sum(
+        70 <= red <= 180 and abs(red - green) < 4 and abs(green - blue) < 4
+        for red, green, blue in viewport.getdata()
+    )
+    if gray_logo_pixels < 10_000:
+        raise AssertionError(
+            "TECHREF's authentic Microsoft wordmark is not visibly rendered: "
+            f"{gray_logo_pixels} gray pixels")
 
 
 def run(scenario):
     original = scenario.driver
     original.stop()
-    image_expectations = {
-        "Picture Gallery.doc": 6,
-        "Picture Layout.doc": 2,
-    }
-
-    for document in _manifest_documents():
+    documents = _manifest_documents()
+    expected_names = {"README.DOC", "techref.doc", "crmanual.doc",
+                      "TECHREF Logo Sample.doc"}
+    if {document.name for document in documents} != expected_names:
+        raise AssertionError(
+            "user-facing demos must be the authentic corpus plus its clearly "
+            "labeled visible-image sample: "
+            f"{documents}")
+    for document in documents:
         if not document.is_file():
             raise AssertionError(f"packaged demo is missing: {document}")
         driver = WordDriver(
@@ -112,22 +132,29 @@ def run(scenario):
                 raise AssertionError(
                     f"{document.name} did not open as a document: {state}")
 
+            if document.name.lower() == "techref.doc":
+                _assert_authentic_techref(document, state)
+                title = state.get("windowTitle", "")
+                if ("techref.doc" not in title.lower() or
+                        "d000" in title.lower() or "w95temp" in title.lower()):
+                    raise AssertionError(
+                        f"TECHREF caption leaked its staging alias: {title!r}")
+            if document.name.lower() == "crmanual.doc":
+                if (state["statusPageCount"] != 9 or
+                        state["docCpMac"] != 14634):
+                    raise AssertionError(
+                        f"CRMANUAL semantic profile changed: {state}")
+
             image = _capture(driver, document.stem.lower().replace(" ", "-"))
-            expected_pictures = image_expectations.get(document.name)
-            if expected_pictures is not None:
-                components = _probe_components(image)
-                if len(components) != expected_pictures:
-                    raise AssertionError(
-                        f"{document.name} expected {expected_pictures} visible "
-                        f"embedded pictures, found {len(components)}: {components}")
-            else:
-                viewport = image.crop((20, 84, min(995, image.width),
-                                       min(730, image.height)))
-                ink = sum(max(pixel) < 160 for pixel in viewport.getdata())
-                if ink < 500:
-                    raise AssertionError(
-                        f"{document.name} opened with a blank viewport "
-                        f"({ink} dark pixels)")
+            if document.name == "TECHREF Logo Sample.doc":
+                _assert_visible_techref_logo(image, state)
+            viewport = image.crop((20, 84, min(995, image.width),
+                                   min(730, image.height)))
+            ink = sum(max(pixel) < 160 for pixel in viewport.getdata())
+            if ink < 500:
+                raise AssertionError(
+                    f"{document.name} opened with a blank viewport "
+                    f"({ink} dark pixels)")
         finally:
             driver.stop()
     scenario.driver = original

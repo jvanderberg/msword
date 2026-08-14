@@ -1,6 +1,6 @@
 # Word for Windows 1.1a → native macOS port — status
 
-_Checkpoint: 2026-08-13. The port has been folded onto `origin/main` in
+_Checkpoint: 2026-08-14. The port has been folded onto `origin/main` in
 worktree `serious-dog`; continuation branch `macos-port-continuation`._
 
 Native macOS port of Microsoft Word 1.1a ("Opus"), built from the
@@ -9,6 +9,17 @@ against SDL2. The engine (original C) is authoritative and unchanged in
 spirit; all adaptation lives at the port boundary.
 
 ## TL;DR of where we are
+
+- **Current release-candidate checkpoint:** the complete 33-scenario Word
+  harness passes from a clean optimized build, followed by headed native-menu
+  passes for toolbar geometry, Format Tabs, ruler formatting and persistence,
+  the AppKit menu, and every packaged demo document. The toolbar parents now
+  reserve the native controls' full height; an independent pixel-boundary test
+  prevents clipped screenshots from being accepted as baselines. Repeated
+  ruler tabs no longer corrupt memory, and their packed Win16 records survive
+  optimized Save/Open round trips. Classic popup snapshots restore opaquely
+  from the pre-initialization framebuffer, eliminating popup-shaped paint
+  traces. Open captions resolve staging aliases back to the real host path.
 
 - **Main integration checkpoint:** merge commit `1669c98` combines the macOS
   port and macOS release-artifact CI on top of `origin/main`. The follow-up
@@ -48,7 +59,11 @@ spirit; all adaptation lives at the port boundary.
   generated icon, native SDL2/SDL2_ttf libraries, and no Homebrew runtime
   references. It
   also creates a checksummed ZIP whose sibling `Demo Documents/` directory
-  contains five historical Word files; no demo document is stored in the app.
+  contains three verified authentic Word documents plus a clearly labeled
+  visible-image sample derived from TECHREF's original embedded wordmark. A separate
+  `Vintage Document Corpus/` directory preserves the original five-file corpus
+  unchanged and identifies its three unsupported older formats; no document is
+  stored in the app.
   CI builds pinned SDL sources and publishes the ZIP and checksum. The packaged
   executable completes smoke and Save/Open scenario behavior, but native SDL2
   rasterizes 1,822 static chrome/text pixels differently from the existing
@@ -63,7 +78,7 @@ spirit; all adaptation lives at the port boundary.
   1024x768 logical window with a 2048x1536 render/backing surface. The backend
   selftest asserts unchanged logical font metrics, native subpixel detail (not
   uniform duplicated 2x2 cells), fallback scaling, and caret geometry. The
-  complete 22-scenario / 32-checkpoint 1x oracle still passes; focused forced-2x
+  complete 33-scenario 1x oracle passes; focused forced-2x
   menu, selection/caret, scrolling, document, and MDI runs complete with only
   the expected renderer-pixel differences. Set `WB_PRESENT_TRACE=1` to log the
   live backing scale.
@@ -103,21 +118,26 @@ spirit; all adaptation lives at the port boundary.
   mode controls to x=4096 on the assumption that an optional Word 95 toolbar
   would mirror them. Production macOS deliberately keeps that overlay off, so
   the controls were invisible and the ruler was compressed. The original
-  Win3 positions and 28-unit height are active again, with the ruler scale
-  immediately below. A focused visual regression locks both the two-level
-  chrome and the expanded About dialog.
+  Win3 positions are active again, with native-sized parent rows and the ruler
+  scale immediately below. A non-golden geometry regression requires the
+  complete lower bevel and padding of both toolbar rows; focused visual
+  regressions lock the two-level chrome and expanded About dialog.
 - **Format Character and Format Tabs are operational and regression-tested:**
   the reconstructed Character dialog now opens with sane Times Roman 10-point
   defaults, presents editable font/size controls and grouped style choices,
   and applies real engine formatting to typed and selected text. The Tabs
   dialog no longer dereferences a missing Win16 ruler or uses placeholder SDM
   data; Set, Clear, Clear All, alignment, leader, OK, and Cancel flow through
-  Word's original tab engine. Focus returns to the document after either
+  Word's original tab engine. An empty editable Tab Position list cannot open
+  a zero-row captured popup, repeated ruler insertion preserves its move count,
+  and explicit 16-bit packing keeps tab positions/descriptors intact in
+  optimized Save/Open round trips. Focus returns to the document after either
   modal dialog.
 - **Popup teardown repaints exposed content:** hiding or destroying child and
   popup windows invalidates the newly exposed area, combo lists repaint their
-  owner on close, and classic menus restore their saved background while
-  Word's outer update loop is suspended. Editable combos accept keyboard
+  owner on close, and classic menus restore an opaque pre-initialization
+  framebuffer snapshot while Word's outer update loop is suspended. Editable
+  combos accept keyboard
   input and radio groups now honor Win16 `WS_GROUP` boundaries.
 - **Spelling uses the native macOS service:** `NSSpellChecker` supplies word
   detection, suggestions, learned words, and ignored words to Word's original

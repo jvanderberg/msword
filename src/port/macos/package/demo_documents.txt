@@ -1,5 +1,6 @@
 # Documents included beside the application in "Demo Documents".
 # Keep this list synchronized with the fresh-process acceptance scenario.
 src/OpusProg/README.DOC
-src/port/macos/package/demo/Picture Gallery.doc
-src/port/macos/package/demo/Picture Layout.doc
+src/OpusProg/techref.doc
+src/OpusEtAl/cashmere/doc/crmanual.doc
+src/port/macos/package/demo/TECHREF Logo Sample.doc

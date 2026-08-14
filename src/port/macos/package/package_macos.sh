@@ -65,6 +65,23 @@ for relative_document in "${demo_documents[@]}"; do
     fi
 done
 
+vintage_documents=()
+vintage_manifest="$repository_root/src/port/macos/package/vintage_documents.txt"
+while IFS= read -r relative_document; do
+    [[ -z "$relative_document" || "$relative_document" == \#* ]] && continue
+    vintage_documents+=("$relative_document")
+done < "$vintage_manifest"
+if [[ ${#vintage_documents[@]} -eq 0 ]]; then
+    echo "vintage document manifest is empty: $vintage_manifest" >&2
+    exit 1
+fi
+for relative_document in "${vintage_documents[@]}"; do
+    if [[ ! -f "$repository_root/$relative_document" ]]; then
+        echo "vintage document is missing: $relative_document" >&2
+        exit 1
+    fi
+done
+
 temporary_root=$(mktemp -d "${TMPDIR:-/tmp}/word1-package.XXXXXX")
 trap 'rm -rf "$temporary_root"' EXIT
 
@@ -74,15 +91,19 @@ frameworks="$contents/Frameworks"
 resources="$contents/Resources"
 release_root="$temporary_root/$release_name"
 demo_output="$release_root/Demo Documents"
+vintage_output="$release_root/Vintage Document Corpus"
 license_output="$release_root/Licenses"
 dependency_prefix=$(cd "$(dirname "$sdl2_library")/.." && pwd -P)
 
 mkdir -p "$contents/MacOS" "$frameworks" "$resources" "$demo_output" \
+    "$vintage_output" \
     "$license_output"
 cp "$word_binary" "$contents/MacOS/WORD1"
 cp "$info_plist" "$contents/Info.plist"
 cp "$repository_root/src/port/macos/package/README.txt" \
     "$release_root/README.txt"
+cp "$repository_root/src/port/macos/package/VINTAGE-CORPUS.txt" \
+    "$vintage_output/README.txt"
 
 # Build the application icon from the checked-in Win32 Word icon. Keeping the
 # generated .icns out of source control makes the package reproducible from
@@ -190,6 +211,9 @@ done < <(find "$contents/MacOS" "$frameworks" -type f -print)
 ditto "$app" "$release_root/$app_name"
 for relative_document in "${demo_documents[@]}"; do
     cp "$repository_root/$relative_document" "$demo_output/"
+done
+for relative_document in "${vintage_documents[@]}"; do
+    cp "$repository_root/$relative_document" "$vintage_output/"
 done
 for dependency_name in SDL2 SDL2_ttf; do
     dependency_license="$dependency_prefix/share/licenses/$dependency_name/LICENSE.txt"
