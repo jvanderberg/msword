@@ -332,6 +332,14 @@ CMB * pcmb;
 	BOOL fFacePageSave = fFalse;
 	BOOL fSetDocHdrEdit, fChangeWw = fFalse;
 
+#ifdef OPUS_X64
+	/* The archived command table describes the Win16 CAB in bytes and the
+	   native dispatcher consequently overstates cwSimple.  There are exactly
+	   seven SPT-backed fields; leaving the larger count makes NewPropToCab
+	   walk past mpiagspt and corrupt this frame before the dialog appears. */
+	((CABH *) *pcmb->hcab)->cwSimple = iagSepMac;
+#endif
+
 /* only allow edit header in doc window and header window */
 	if (!(wk == wkDoc || wk == wkPage || wk == wkHdr || wk == wkOutline))
 		{

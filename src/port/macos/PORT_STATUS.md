@@ -10,16 +10,23 @@ spirit; all adaptation lives at the port boundary.
 
 ## TL;DR of where we are
 
-- **Current release-candidate checkpoint:** the complete 33-scenario Word
-  harness passes from a clean optimized build, followed by headed native-menu
-  passes for toolbar geometry, Format Tabs, ruler formatting and persistence,
-  the AppKit menu, and every packaged demo document. The toolbar parents now
+- **Current release-candidate checkpoint:** the expanded 37-scenario Word
+  matrix completes from a clean optimized build without crashes or behavioral
+  exceptions. Thirty-four legacy screenshot assertions still differ only in
+  known, intentionally changed native toolbar/chrome pixels and need refreshed
+  goldens. Focused fresh-process semantic tests pass for every packaged demo,
+  both legacy importers, and TECHREF's headed AppKit Header/Footer workflow.
+  The toolbar parents now
   reserve the native controls' full height; an independent pixel-boundary test
   prevents clipped screenshots from being accepted as baselines. Repeated
   ruler tabs no longer corrupt memory, and their packed Win16 records survive
   optimized Save/Open round trips. Classic popup snapshots restore opaquely
   from the pre-initialization framebuffer, eliminating popup-shaped paint
   traces. Open captions resolve staging aliases back to the real host path.
+  Additional fresh-process coverage exercises the authentic PC Word 3/DOS and
+  pre-release Opus corpus importers. The r9 release ZIP is signed, dependency-
+  audited, and pins SHA-256
+  `42ce341f375dc585ca2f4b00bc2912941a07d18dba46550556a58ff7da389a94`.
 
 - **Main integration checkpoint:** merge commit `1669c98` combines the macOS
   port and macOS release-artifact CI on top of `origin/main`. The follow-up
@@ -59,11 +66,13 @@ spirit; all adaptation lives at the port boundary.
   generated icon, native SDL2/SDL2_ttf libraries, and no Homebrew runtime
   references. It
   also creates a checksummed ZIP whose sibling `Demo Documents/` directory
-  contains three verified authentic Word documents plus a clearly labeled
-  visible-image sample derived from TECHREF's original embedded wordmark. A separate
-  `Vintage Document Corpus/` directory preserves the original five-file corpus
-  unchanged and identifies its three unsupported older formats; no document is
-  stored in the app.
+  contains six verified authentic source-era documents. A separate `Vintage
+  Document Corpus/` directory preserves the original five-file corpus
+  unchanged. Its PC Word 3/DOS documents import as editable text, and the
+  pre-release Opus math demo imports with 11 live equation fields; obsolete
+  typography tables are not yet reproduced exactly. TECHREF's own unchanged
+  header WMF replaces the former derived viewing sample. No document is stored
+  in the app.
   CI builds pinned SDL sources and publishes the ZIP and checksum. The packaged
   executable completes smoke and Save/Open scenario behavior, but native SDL2
   rasterizes 1,822 static chrome/text pixels differently from the existing

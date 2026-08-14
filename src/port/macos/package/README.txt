@@ -1,14 +1,15 @@
 Microsoft Word for Windows 1.1a — native macOS port
 
 Drag “Microsoft Word 1.1a.app” to Applications, or run it directly from this
-folder. “Demo Documents” contains three verified, authentic Microsoft documents
+folder. “Demo Documents” contains six verified, authentic Microsoft documents
 preserved with the original source; they are not required by the application.
 README.DOC contains the original source-release notes, TECHREF.DOC is a 92-page
 abridged WordBASIC technical reference with its original embedded Windows
 metafile graphic, and CRMANUAL.DOC is the July 1989 Opus Code Review Manual.
-TECHREF Logo Sample.doc is clearly labeled as a derived viewing sample:
-it faithfully rasterizes TECHREF.DOC's original embedded Microsoft wordmark and
-places it in the main document body so image rendering is immediately visible.
+FLDTYPES.DOC and SRCHTEST.DOC are PC Word 3/DOS documents imported as editable
+text, and MATHDEMO.DOC is a pre-release Opus document whose formulas import as
+live equation fields. TECHREF's original footer graphic can be viewed by opening
+Edit > Header/Footer and selecting Footer; no derived image is substituted.
 
 Retina displays use native-density text and graphics while preserving the
 original document layout and window dimensions.

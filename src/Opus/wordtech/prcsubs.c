@@ -1261,7 +1261,7 @@ int cbRight;
 	for (bprlRight = 0; bprlRight < cbRight; 
 			bprlRight += CchPrl(&pgrpprlRight[bprlRight]))
 		{
-		sprmRight = pgrpprlRight[bprlRight];
+		sprmRight = (unsigned char)pgrpprlRight[bprlRight];
 /* add next sprmRight to grpprlLeft */
 /* first, make sure bprlMin, bprlMac are set up. They delimit the portion
 of grpprlLeft which modifiest sgcLast */
@@ -1359,7 +1359,7 @@ be deleted. It relies on the coincidence that all sgcPap sprms commute. */
 			{{ /* NATIVE - MergeGrpprls */
 			for (bprlLeft = bprlMin; bprlLeft < bprlMac; bprlLeft += cch)
 				{
-				sprmLeft = pgrpprlLeft[bprlLeft];
+				sprmLeft = (unsigned char)pgrpprlLeft[bprlLeft];
 				if (!fSet && sprmLeft >= sprmFirstComb)
 					{
 					bprlIns = bprlLeft; 
@@ -1655,7 +1655,7 @@ int cchPrl;
 
 	if ((psebl->cbMerge += cchPrl) <= psebl->cbMergeMax)
 		{ /* We have not exceeded maximum grpprl size */
-		int sprm = *pprl;
+		int sprm = (unsigned char)*pprl;
 		while (cbRest != 0 && *pgrpprl < sprm)
 			{ /* Loop until we pass all sprms < sprm */
 			int cch = CchPrl(pgrpprl);

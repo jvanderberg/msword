@@ -86,32 +86,15 @@ def _assert_authentic_techref(document: Path, state: dict) -> None:
         raise AssertionError("TECHREF's original embedded Windows metafile is missing")
 
 
-def _assert_visible_techref_logo(image: Image.Image, state: dict) -> None:
-    """The derived sample must visibly show TECHREF's historical wordmark."""
-    if state["docCpMac"] != 287:
-        raise AssertionError(f"TECHREF logo sample profile changed: {state}")
-    viewport = image.crop((20, 80, min(650, image.width),
-                           min(350, image.height)))
-    gray_logo_pixels = sum(
-        70 <= red <= 180 and abs(red - green) < 4 and abs(green - blue) < 4
-        for red, green, blue in viewport.getdata()
-    )
-    if gray_logo_pixels < 10_000:
-        raise AssertionError(
-            "TECHREF's authentic Microsoft wordmark is not visibly rendered: "
-            f"{gray_logo_pixels} gray pixels")
-
-
 def run(scenario):
     original = scenario.driver
     original.stop()
     documents = _manifest_documents()
     expected_names = {"README.DOC", "techref.doc", "crmanual.doc",
-                      "TECHREF Logo Sample.doc"}
+                      "fldtypes.doc", "mathdemo.doc", "srchtest.doc"}
     if {document.name for document in documents} != expected_names:
         raise AssertionError(
-            "user-facing demos must be the authentic corpus plus its clearly "
-            "labeled visible-image sample: "
+            "user-facing demos must be the authentic source corpus: "
             f"{documents}")
     for document in documents:
         if not document.is_file():
@@ -144,10 +127,14 @@ def run(scenario):
                         state["docCpMac"] != 14634):
                     raise AssertionError(
                         f"CRMANUAL semantic profile changed: {state}")
+            if document.name.lower() == "fldtypes.doc" and state["docCpMac"] != 19618:
+                raise AssertionError(f"FLDTYPES import profile changed: {state}")
+            if document.name.lower() == "srchtest.doc" and state["docCpMac"] != 22091:
+                raise AssertionError(f"SRCHTEST import profile changed: {state}")
+            if document.name.lower() == "mathdemo.doc" and state["docCpMac"] != 857:
+                raise AssertionError(f"MATHDEMO import profile changed: {state}")
 
             image = _capture(driver, document.stem.lower().replace(" ", "-"))
-            if document.name == "TECHREF Logo Sample.doc":
-                _assert_visible_techref_logo(image, state)
             viewport = image.crop((20, 84, min(995, image.width),
                                    min(730, image.height)))
             ink = sum(max(pixel) < 160 for pixel in viewport.getdata())

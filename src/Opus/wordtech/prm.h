@@ -325,14 +325,14 @@ The hprcNext chain starts with
 
 struct ESPRM
 		{
-		int     fClobber : 1;
-		int     b : 7;
-		int     spra : 5;
-		int     sgc : 3;
-		int     cch : 4;
-		int     dsprm : 4;
-	int     fClobberExempt : 1;
-	int     bExtra : 7;
+		unsigned int fClobber : 1;
+		unsigned int b : 7;
+		unsigned int spra : 5;
+		unsigned int sgc : 3;
+		unsigned int cch : 4;
+		unsigned int dsprm : 4;
+	unsigned int fClobberExempt : 1;
+	unsigned int bExtra : 7;
 		};
 
 #define sgcPara         0

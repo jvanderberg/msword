@@ -103,7 +103,10 @@ target_include_directories(opus_doc_codec_test PRIVATE
     "${MSWORD_ROOT}/src/Opus")
 target_compile_definitions(opus_doc_codec_test PRIVATE
     WIN WIN23 CRLF NONATIVE OPUS_X64 OPUS_MACOS NOMINMAX
-    OPUS_README_DOC_PATH="${MSWORD_ROOT}/src/OpusProg/README.DOC")
+    OPUS_README_DOC_PATH="${MSWORD_ROOT}/src/OpusProg/README.DOC"
+    OPUS_FLDTYPES_DOC_PATH="${MSWORD_ROOT}/src/OpusEtAl/cashmere/doc/fldtypes.doc"
+    OPUS_SRCHTEST_DOC_PATH="${MSWORD_ROOT}/src/OpusEtAl/cashmere/doc/srchtest.doc"
+    OPUS_MATHDEMO_DOC_PATH="${MSWORD_ROOT}/src/OpusEtAl/cashmere/doc/mathdemo.doc")
 target_compile_options(opus_doc_codec_test PRIVATE
     -funsigned-char -fms-extensions -w -std=gnu89)
 
@@ -240,9 +243,13 @@ add_custom_target(package_macos
         package/package_macos.sh
         package/Info.plist.in
         package/README.txt
+        package/VINTAGE-CORPUS.txt
+        package/demo_documents.txt
+        package/vintage_documents.txt
         "${MSWORD_ROOT}/src/port/icons/ICON2_1.ico"
         "${MSWORD_ROOT}/src/OpusProg/README.DOC"
         "${MSWORD_ROOT}/src/OpusProg/techref.doc"
+        "${MSWORD_ROOT}/src/OpusEtAl/cashmere/doc/crmanual.doc"
         "${MSWORD_ROOT}/src/OpusEtAl/cashmere/doc/fldtypes.doc"
         "${MSWORD_ROOT}/src/OpusEtAl/cashmere/doc/mathdemo.doc"
         "${MSWORD_ROOT}/src/OpusEtAl/cashmere/doc/srchtest.doc"

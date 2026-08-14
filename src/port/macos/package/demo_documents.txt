@@ -3,4 +3,6 @@
 src/OpusProg/README.DOC
 src/OpusProg/techref.doc
 src/OpusEtAl/cashmere/doc/crmanual.doc
-src/port/macos/package/demo/TECHREF Logo Sample.doc
+src/OpusEtAl/cashmere/doc/fldtypes.doc
+src/OpusEtAl/cashmere/doc/mathdemo.doc
+src/OpusEtAl/cashmere/doc/srchtest.doc

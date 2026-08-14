@@ -64,22 +64,25 @@ cmake --build build/macos --target package_macos --parallel 3
 
 This produces `dist/Microsoft Word 1.1a.app`, plus
 `dist/WORD1-macos-arm64.zip` and its SHA-256 checksum. The ZIP contains the app,
-a README, dependency licenses, and these authentic source-era files under
+a README, dependency licenses, and these six authentic source-era files under
 `Demo Documents/`:
 
 - `README.DOC`, an original Word project document
 - `TECHREF.DOC`, a 92-page abridged WordBASIC technical reference containing
   its original embedded Windows metafile
 - `CRMANUAL.DOC`, the July 1989 Opus Code Review Manual
-- `TECHREF Logo Sample.doc`, a clearly labeled viewing copy that places a
-  faithful rasterization of TECHREF's original Microsoft wordmark in the body,
-  making image rendering immediately visible
+- `FLDTYPES.DOC` and `SRCHTEST.DOC`, PC Word 3/DOS documents imported as
+  editable text
+- `MATHDEMO.DOC`, a pre-release Opus document imported with 11 live equation
+  fields
 
 The ZIP also carries the original five-file compatibility corpus under
-`Vintage Document Corpus/`, with notes identifying the three older document
-formats whose import filters are not yet supported. All documents deliberately
-remain beside the app; none is copied into the `.app` bundle. Run the packaged
-app with:
+`Vintage Document Corpus/`. Its older documents now open through bounded
+importers, although their obsolete typography tables are not reproduced
+exactly. TECHREF's unchanged embedded Microsoft wordmark is visible through
+Edit > Header/Footer; the ZIP no longer substitutes a derived image sample.
+All documents deliberately remain beside the app; none is copied into the
+`.app` bundle. Run the packaged app with:
 
 ```sh
 open "dist/Microsoft Word 1.1a.app"
@@ -128,12 +131,15 @@ python3 harness/run_tests.py --binary build/macos/WORD1 --only word
 Useful focused checks include the native headed menu and all packaged demo
 documents. The demo check opens every manifest entry in a fresh Word process,
 requires visible document content, and checks the authentic documents' expected
-page and text profiles. It also verifies TECHREF's original picture record and
-requires its derived viewing sample to render the historical wordmark visibly:
+page and text profiles. A separate headed check opens TECHREF's Footer through
+the native macOS menu and verifies that its unchanged embedded WMF wordmark and
+trademark text both render, including after closing and reopening the pane:
 
 ```sh
 python3 harness/run_tests.py --binary build/macos/WORD1 \
   --only word_packaged_demo_documents
+python3 harness/run_tests.py --binary build/macos/WORD1 \
+  --only word_techref_footer_picture --headed
 python3 harness/run_tests.py --binary build/macos/WORD1 \
   --only word_native_macos_menu --headed
 ```

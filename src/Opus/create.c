@@ -2306,6 +2306,13 @@ struct FIB HUGE *hpfib;
 	int eid = eidNil;
 	#ifdef OPUS_MACOS
 	BOOL fVerifiedWin16Profile = fFalse;
+	struct OpusLegacyMathLayout legacyMath;
+	/* This recognizable pre-FIB document has its own bounded importer.  It is
+	   foreign to the native FIB reader, but it is not an error and must not
+	   raise the misleading old-format/plain-text warning on the way there. */
+	if (OpusDecodeLegacyMathLayout(hpfib, cbSector, (size_t)-1,
+			&legacyMath))
+		return fFalse;
 	#endif
 
 	if (hpfib->wIdent == wMagicPmWord)

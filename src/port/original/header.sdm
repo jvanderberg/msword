@@ -1,1 +1,9 @@
-DLG_CONST DLT dltHeader = { 0 };
+#pragma once
+
+/* Regenerated header from Opus/dlg/header.des.  The x64 SDM runtime
+   materializes the archived controls as native Win32 items. */
+extern BOOL FDlgHeader(DLM, TMC, WORD, WORD, WORD);
+DLG_CONST DLT dltHeader = {
+    { 4, 16, 130, 99 }, IDDHeader, tmcHdrLB, FDlgHeader,
+    9, bdrSysMenu, { 0 }
+};

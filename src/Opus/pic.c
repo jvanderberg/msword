@@ -59,6 +59,23 @@ int             vfDrawPics = fFalse;  /* if false draw only pic frame */
 /* for pic display interruption */
 BOOL            vfGrInterrupt = fFalse;
 
+#ifdef OPUS_X64
+#pragma pack(push, 1)
+struct OPUS_WIN16_PIC
+	{
+	LONG lcb;
+	WORD cbHeader;
+	short mm, xExt, yExt;
+	WORD hMF;
+	BYTE rgbUnion[14];
+	short dxaGoal, dyaGoal;
+	WORD mx, my;
+	short dxaCropLeft, dyaCropTop, dxaCropRight, dyaCropBottom;
+	WORD flags;
+	};
+#pragma pack(pop)
+#endif
+
 
 /* E X T E R N A L S */
 
@@ -892,7 +909,38 @@ CP cpSrc;
 		else
 			{
 			vfcFetchPic = pchp->fcPic & 0x00FFFFFF;
-			FetchPeData(vfcFetchPic, (char HUGE *)&vpicFetch, (LONG)cbPIC);
+			#ifdef OPUS_X64
+			if (PfcbFn(fnFetch)->fWin16Wire)
+				{
+				struct OPUS_WIN16_PIC picWire;
+				short *prcWire = (short *) picWire.rgbUnion;
+				FetchPeData(vfcFetchPic, (char HUGE *)&picWire,
+						(LONG)sizeof(picWire));
+				SetBytes(&vpicFetch, 0, sizeof(vpicFetch));
+				vpicFetch.lcb = picWire.lcb;
+				vpicFetch.cbHeader = picWire.cbHeader;
+				vpicFetch.mfp.mm = picWire.mm;
+				vpicFetch.mfp.xExt = picWire.xExt;
+				vpicFetch.mfp.yExt = picWire.yExt;
+				vpicFetch.mfp.hMF = NULL;
+				vpicFetch.rcWinMF.xpLeft = prcWire[0];
+				vpicFetch.rcWinMF.ypTop = prcWire[1];
+				vpicFetch.rcWinMF.xpRight = prcWire[2];
+				vpicFetch.rcWinMF.ypBottom = prcWire[3];
+				vpicFetch.dxaGoal = picWire.dxaGoal;
+				vpicFetch.dyaGoal = picWire.dyaGoal;
+				vpicFetch.mx = picWire.mx;
+				vpicFetch.my = picWire.my;
+				vpicFetch.dxaCropLeft = picWire.dxaCropLeft;
+				vpicFetch.dyaCropTop = picWire.dyaCropTop;
+				vpicFetch.dxaCropRight = picWire.dxaCropRight;
+				vpicFetch.dyaCropBottom = picWire.dyaCropBottom;
+				vpicFetch.brcl = picWire.flags & 0x0f;
+				vpicFetch.fFrameEmpty = (picWire.flags >> 4) & 1;
+				}
+			else
+			#endif
+				FetchPeData(vfcFetchPic, (char HUGE *)&vpicFetch, (LONG)cbPIC);
 
 			/* for Opus, the lcb stored in the pic structure is the
 				size of the picture plus the header. No change here.

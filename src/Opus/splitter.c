@@ -498,8 +498,17 @@ LONG     lParam;
 			int mw;
 
 			for (mw = mwDocMin; mw < mwMac; mw++)
-				if ((*mpmwhmwd[mw])->hwndSplitBar == hwnd)
+				if (mpmwhmwd[mw] != hNil && *mpmwhmwd[mw] != NULL &&
+						(*mpmwhmwd[mw])->hwndSplitBar == hwnd)
 					break;
+
+#ifdef OPUS_X64
+			/* CreateWindow can deliver WM_PAINT before FCreateSplit has stored
+			   the new split-bar HWND in its MWD.  The Win16 loop assumed that
+			   registration had already happened and dereferenced mwMac. */
+			if (mw >= mwMac)
+				goto LDefault;
+#endif
 
 			if (PwwdWw(PmwdMw(mw)->wwLower)->wk & wkSDoc)
 				{/* different look for special split */
@@ -720,5 +729,3 @@ long lParam;
 
 	return fFalse;
 }
-
-

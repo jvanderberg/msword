@@ -1957,7 +1957,7 @@ BOOL fOldVersion;
 		{
 		int cchSprm, dsprm;
 		struct ESPRM esprm;
-		int sprm = *hpprl;
+		int sprm = (unsigned char)*hpprl;
 /*	if we encounter a pad character at the end of a grpprl of a PAPX we
 	set the length to 1 and continue. */
 		if (sprm == 0)

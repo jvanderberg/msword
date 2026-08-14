@@ -369,10 +369,24 @@ the istcMac byte cuurently in val. Note base 1 addressing throughout. */
 			ptap->rgtc[itc].grpf = OpusPrlU16(pchTcWire);
 			pchTcWire += 2;
 			cbTcWire -= 2;
-			for (ibrcWire = 0; ibrcWire < 4 && cbTcWire >= 2;
-					++ibrcWire, pchTcWire += 2, cbTcWire -= 2)
-				ptap->rgtc[itc].rgbrc[ibrcWire] =
-						OpusPrlU16(pchTcWire);
+			for (ibrcWire = 0; ibrcWire < 4 && cbTcWire > 0;
+					++ibrcWire)
+				{
+				/* Win16 trims the trailing bytes of rgtc that match the
+				   default TAP.  The prefix can therefore end between the
+				   two bytes of a border value (TECHREF's second cell is the
+				   canonical example).  Preserve the default high byte when
+				   only the low byte is present, just as the original bytewise
+				   blt into a zeroed 16-bit TC did. */
+				int brc = (unsigned char)*pchTcWire++;
+				--cbTcWire;
+				if (cbTcWire > 0)
+					{
+					brc |= (unsigned)(unsigned char)*pchTcWire++ << 8;
+					--cbTcWire;
+					}
+				ptap->rgtc[itc].rgbrc[ibrcWire] = brc;
+				}
 			}
 		}
 #else
@@ -891,7 +905,7 @@ char *pprl;
 	int cch;
 	int sprm;
 
-	if ((cch = (dnsprm[sprm = *pprl].cch)) == 0)
+	if ((cch = (dnsprm[sprm = (unsigned char)*pprl].cch)) == 0)
 		{
 		if (sprm == sprmTDefTable)
 			#ifdef OPUS_X64

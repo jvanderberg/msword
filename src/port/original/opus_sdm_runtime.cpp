@@ -34,6 +34,8 @@ const char* WBCommonDialogLastOpenDirectory(void);
 void WBCommonDialogRememberOpenedPath(const char*);
 std::uint16_t WListTabs(std::uint16_t, char*, int, std::uint16_t,
                         std::uint16_t, std::uint16_t);
+std::uint16_t WListHeader(std::uint16_t, char*, int, std::uint16_t,
+                          std::uint16_t, std::uint16_t);
 }
 
 extern "C" void OpusX64TraceRibbon(const char*, int, int, int, int,
@@ -332,6 +334,7 @@ constexpr Word kIddOpen = 3;
 constexpr Word kIddSaveAs = 4;
 constexpr Word kIddCharacter = 16;
 constexpr Word kIddTabs = 27;
+constexpr Word kIddHeader = 41;
 constexpr Word kIddApplyStyle = 23;
 constexpr Word kIddDefineStyle = 24;
 constexpr Word kIddAbout = 44;
@@ -346,6 +349,14 @@ constexpr Tmc kTmcUserMin = 0x0400;
 constexpr Tmc kTmcCharacterName = kTmcUserMin;
 constexpr Tmc kTmcCharacterSize = kTmcUserMin + 2;
 constexpr Tmc kTmcCharacterColor = kTmcUserMin + 4;
+constexpr Tmc kTmcHeaderList = kTmcUserMin;
+constexpr Tmc kTmcHeaderOptions = kTmcUserMin + 1;
+constexpr Tmc kTmcHeaderStartAt = kTmcUserMin + 2;
+constexpr Tmc kTmcHeaderFormat = kTmcUserMin + 3;
+constexpr Tmc kTmcHeaderFromTop = kTmcUserMin + 4;
+constexpr Tmc kTmcHeaderFromBottom = kTmcUserMin + 5;
+constexpr Tmc kTmcHeaderFirstPage = kTmcUserMin + 6;
+constexpr Tmc kTmcHeaderFacingPage = kTmcUserMin + 7;
 constexpr Tmc kTmcSplStart = kTmcUserMin;
 constexpr Tmc kTmcSplOptions = kTmcUserMin + 1;
 constexpr Tmc kTmcSplWord = kTmcUserMin + 2;
@@ -538,6 +549,7 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
          dialog.hid == kIddInsertPicture ||
          dialog.hid == kIddSpeller || dialog.hid == kIddSpellerMM ||
          dialog.hid == kIddCharacter || dialog.hid == kIddTabs ||
+         dialog.hid == kIddHeader ||
          dialog.hid == kIddApplyStyle ||
          dialog.hid == kIddDefineStyle)) {
         if (ensure_native_dialog_class() == 0) {
@@ -591,6 +603,9 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
                 break;
             case kIddTabs:
                 caption = "Tabs";
+                break;
+            case kIddHeader:
+                caption = "Header/Footer";
                 break;
             case kIddApplyStyle:
                 caption = "Apply Style";
@@ -1535,6 +1550,8 @@ OriginalListBinding original_list_binding(const DialogState& dialog,
         }
     } else if (dialog.hid == kIddTabs && tmc == kTmcTabsPosition) {
         return {WListTabs, 0};
+    } else if (dialog.hid == kIddHeader && tmc == kTmcHeaderList) {
+        return {WListHeader, 0};
     } else if (dialog.hid == kIddApplyStyle && tmc == kTmcApplyStyle) {
         return {g_list_styles, 0};
     } else if (dialog.hid == kIddDefineStyle &&
@@ -1871,6 +1888,58 @@ void sync_tabs_cab(DialogState& dialog) {
     }
 }
 
+struct CabHeaderNative {
+    Word simple_words;
+    Word handle_words;
+    Word sab;
+    Word alignment_padding;
+    std::uint32_t header_list;
+    std::uint32_t page_start;
+    std::int32_t page_format;
+    std::uint32_t from_top;
+    std::uint32_t from_bottom;
+    std::int32_t first_page;
+    std::int32_t facing_pages;
+};
+
+CabHeaderNative* header_cab(DialogState& dialog) {
+    if (dialog.cab == nullptr || *dialog.cab == nullptr ||
+        OpusCbOfH(dialog.cab) < sizeof(CabHeaderNative)) {
+        return nullptr;
+    }
+    return static_cast<CabHeaderNative*>(*dialog.cab);
+}
+
+void read_header_cab(DialogState& dialog) {
+    auto* cab = header_cab(dialog);
+    if (cab == nullptr) return;
+    auto& list = dialog.controls[kTmcHeaderList];
+    list.value = static_cast<Word>(cab->header_list);
+    if (list.window != nullptr)
+        SendMessageA(list.window, LB_SETCURSEL, list.value, 0);
+    set_native_check(dialog, kTmcHeaderFirstPage, cab->first_page);
+    set_native_check(dialog, kTmcHeaderFacingPage, cab->facing_pages);
+}
+
+void sync_header_cab(DialogState& dialog) {
+    auto* cab = header_cab(dialog);
+    if (cab == nullptr) return;
+    auto& list = dialog.controls[kTmcHeaderList];
+    const LRESULT selection = list.window == nullptr ? LB_ERR :
+        SendMessageA(list.window, LB_GETCURSEL, 0, 0);
+    if (selection != LB_ERR) cab->header_list =
+        static_cast<std::uint32_t>(selection);
+    const auto checked = [&dialog](const Tmc tmc) {
+        const auto found = dialog.controls.find(tmc);
+        return found != dialog.controls.end() &&
+               found->second.window != nullptr &&
+               SendMessageA(found->second.window, BM_GETCHECK, 0, 0) ==
+                   BST_CHECKED;
+    };
+    cab->first_page = checked(kTmcHeaderFirstPage);
+    cab->facing_pages = checked(kTmcHeaderFacingPage);
+}
+
 void materialize_tabs_template(DialogState& dialog) {
     if (dialog.hid != kIddTabs || dialog.window == nullptr) {
         return;
@@ -1939,6 +2008,34 @@ void materialize_tabs_template(DialogState& dialog) {
     dialog.native_modal = true;
     populate_original_list(dialog, kTmcTabsPosition);
     read_tabs_cab(dialog);
+}
+
+void materialize_header_template(DialogState& dialog) {
+    if (dialog.hid != kIddHeader || dialog.window == nullptr) return;
+    create_static_text(dialog, "Select Header/Footer to &Edit:",
+                       {4, 3, 118, 9});
+    create_native_control(dialog, kTmcHeaderList, "LISTBOX", "",
+                          {4, 13, 71, 56},
+                          WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY |
+                              LBS_NOINTEGRALHEIGHT);
+    create_native_control(dialog, kTmcOk, "BUTTON", "Edit",
+                          {80, 13, 43, 14},
+                          WS_TABSTOP | WS_GROUP | BS_DEFPUSHBUTTON);
+    create_native_control(dialog, kTmcCancel, "BUTTON", "Cancel",
+                          {80, 30, 43, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcHeaderOptions, "BUTTON", "&Options >>",
+                          {78, 56, 47, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcHeaderFirstPage, "BUTTON",
+                          "Different First &Page", {4, 72, 91, 12},
+                          WS_TABSTOP | BS_AUTOCHECKBOX);
+    create_native_control(dialog, kTmcHeaderFacingPage, "BUTTON",
+                          "&Different Odd and Even Pages", {4, 85, 121, 12},
+                          WS_TABSTOP | BS_AUTOCHECKBOX);
+    dialog.caption = "Header/Footer";
+    dialog.native_modal = true;
+    read_header_cab(dialog);
+    populate_original_list(dialog, kTmcHeaderList);
+    read_header_cab(dialog);
 }
 
 void materialize_character_template(DialogState& dialog) {
@@ -2388,6 +2485,8 @@ void finish_native_dialog(DialogState& dialog, const Tmc result) {
         sync_character_cab(dialog);
     } else if (dialog.hid == kIddTabs) {
         sync_tabs_cab(dialog);
+    } else if (dialog.hid == kIddHeader) {
+        sync_header_cab(dialog);
     } else if (dialog.hid == kIddInsertPicture) {
         auto& edit = dialog.controls[kTmcInsertPictureFileName];
         if (edit.window != nullptr) {
@@ -2670,6 +2769,20 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
         if (notification == LBN_DBLCLK && !dialog->dying) {
             finish_native_dialog(*dialog, kTmcOk);
         }
+        return;
+    }
+    if (dialog->hid == kIddHeader && tmc == kTmcHeaderList &&
+        (notification == LBN_SELCHANGE || notification == LBN_DBLCLK)) {
+        const LRESULT selection = SendMessageA(found->second.window,
+                                                LB_GETCURSEL, 0, 0);
+        if (selection != LB_ERR)
+            found->second.value = static_cast<Word>(selection);
+        invoke_dialog_proc(*dialog,
+                           notification == LBN_DBLCLK ? kDlmDblClk
+                                                     : kDlmClick,
+                           tmc, found->second.value);
+        if (notification == LBN_DBLCLK && !dialog->dying)
+            finish_native_dialog(*dialog, kTmcOk);
         return;
     }
     if (dialog->hid == kIddOpen && tmc == kTmcOpenFileDir &&
@@ -3368,6 +3481,7 @@ Hdlg HdlgStartDlg(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
     materialize_character_template(g_dialogs.at(handle));
     materialize_spelling_template(g_dialogs.at(handle));
     materialize_tabs_template(g_dialogs.at(handle));
+    materialize_header_template(g_dialogs.at(handle));
     materialize_apply_style_template(g_dialogs.at(handle));
     materialize_define_style_template(g_dialogs.at(handle));
     return handle;

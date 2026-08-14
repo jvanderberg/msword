@@ -212,6 +212,12 @@ struct IBB /* Icon Bar item */
 
 #define cbIBB   sizeof(struct IBB)
 
+#ifdef OPUS_X64
+/* K&R callers otherwise infer an int return and truncate the native movable
+   handle returned by wordtech/util.c. */
+extern char (**HszCreate(char sz[]))[];
+#endif
+
 struct IBS /* Icon Bar Structure */
 	{
 	HWND    hwnd;
@@ -387,4 +393,3 @@ struct BMID /* BitMap Icon Description */
 /* number of common pixels around a button */
 #define cPixBorder	4
 #endif /* WIN23 */
-

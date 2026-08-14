@@ -6,7 +6,10 @@ documents and are verified to open in this macOS port. techref.doc is a
 92-page abridged WordBASIC technical reference containing its original
 embedded Windows metafile graphic.
 
-fldtypes.doc is an earlier Microsoft Word for DOS document. mathdemo.doc and
-srchtest.doc are Microsoft Write-era documents. They are included as authentic
-compatibility corpus material, but their import filters are not yet supported
-by this port. They are not represented as passing demos.
+fldtypes.doc and srchtest.doc are PC Word 3/DOS documents. Their original body
+text now opens as an editable document and can be saved in Word 1.1a format;
+the old DOS formatting tables are only partially interpreted. mathdemo.doc is
+a pre-release Opus document whose text and 11 formula paragraphs import as live
+equation fields, with section-heading emphasis retained. Its incompatible old
+typography tables are not decoded exactly. All five source files remain
+byte-for-byte unchanged and are exercised by fresh-process acceptance tests.

@@ -15,11 +15,68 @@ struct FIB;
 #define OPUS_WIN16_CHP_SIZE 12
 #define OPUS_WIN16_PHE_SIZE 6
 
+/* PC Word 3.x/DOS uses a much older, unrelated 128-byte header.  Its text
+ * stream is contiguous from byte 128 to fcMac; the six page numbers identify
+ * the formatting tables that follow it.  Keep this detector separate from
+ * the Win16 FIB decoder so 0xbe31 can never be mistaken for plain text or a
+ * partially supported native FIB. */
+#define OPUS_PCWORD3_HEADER_SIZE 128
+#define OPUS_PCWORD3_FOD_PAGE_SIZE 128
+#define OPUS_PCWORD3_MAGIC 0xbe31
+
+struct OpusPcWord3Header {
+	uint32_t fc_text;
+	uint32_t fc_mac;
+	uint16_t table_pages[6];
+	char style_name[33];
+	char printer_name[17];
+};
+
+int OpusDecodePcWord3Header(const void *bytes, size_t byte_count,
+		size_t file_size, struct OpusPcWord3Header *header);
+
+/* Character and paragraph formatting pages contain a four-byte first FC,
+ * followed by six-byte FODs (FC limit plus property offset), packed FPROPs,
+ * and a one-byte FOD count.  A property offset of 0xffff selects defaults;
+ * other offsets are relative to the FOD array at byte four and point at the
+ * property count; the payload immediately follows it. */
+int OpusDecodePcWord3FodRun(const void *bytes, size_t byte_count,
+		size_t run_index, uint32_t *fc_first, uint32_t *fc_limit,
+		uint16_t *property_offset, size_t *run_count);
+int OpusGetPcWord3FodProperty(const void *bytes, size_t byte_count,
+		size_t run_index, const unsigned char **property,
+		size_t *property_size);
+
+struct OpusPcWord3Chp {
+	uint8_t f_bold, f_italic, f_underline;
+	uint8_t hps;
+};
+int OpusDecodePcWord3Chp(const void *bytes, size_t byte_count,
+		struct OpusPcWord3Chp *chp);
+
+struct OpusPcWord3Pap {
+	uint8_t jc;
+	int16_t dxa_right, dxa_left, dxa_left_first;
+};
+int OpusDecodePcWord3Pap(const void *bytes, size_t byte_count,
+		struct OpusPcWord3Pap *pap);
+
 int OpusDecodeWin16Fib(const void *bytes, size_t byte_count,
 		struct FIB *fib);
 int OpusEncodeWin16Fib(const struct FIB *fib, void *bytes,
 		size_t byte_count);
 int OpusLooksLikeWin16Fib(const void *bytes, size_t byte_count);
+
+/* This pre-release Opus document predates numbered FIBs. Its compact header
+ * stores fcMac at byte 14 and ccpText at byte 148; text starts at the old
+ * two-page (2 * 128 byte) boundary. Keep this separate from Win16 decoding. */
+struct OpusLegacyMathLayout {
+	uint32_t fc_text;
+	uint32_t fc_text_limit;
+	uint32_t ccp_text;
+};
+int OpusDecodeLegacyMathLayout(const void *bytes, size_t byte_count,
+		size_t file_size, struct OpusLegacyMathLayout *layout);
 
 /* A PLCBTE wire record is (iMac + 1) packed 32-bit CP boundaries followed
  * by iMac packed 16-bit page numbers.  Decode into fixed-width arrays so the

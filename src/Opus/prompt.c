@@ -543,9 +543,13 @@ BOOL fAbortCheck;
 	vhpprPRPrompt = hppr;
 	DisplayPrompt (pdcAbortCheck, hppr);
 	AssertH(vhpprPRPrompt); /* in case someone accidentally destroyed it*/
-	if (vhwndPrompt == NULL)
+	if (vhwndPrompt == NULL || vhpprPRPrompt != hppr)
 		{
-		FreePh(&vhpprPRPrompt);
+		/* DisplayPrompt may decide that no compatible prompt surface exists
+		   and PopToHppr(), which already frees this report.  Do not continue
+		   through the stale local handle in that case. */
+		if (vhpprPRPrompt == hppr)
+			FreePh(&vhpprPRPrompt);
 		vstPrompt[0] = 0;
 		return hNil;
 		}

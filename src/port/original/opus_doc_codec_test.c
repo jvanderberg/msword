@@ -36,6 +36,37 @@ static int ReadFixtureRange(long offset, unsigned char *bytes, size_t count)
 	return ok;
 }
 
+static int ReadPathPrefix(const char *path, unsigned char *bytes,
+		size_t count, size_t *file_size)
+{
+	FILE *file = fopen(path, "rb");
+	long length;
+	int ok;
+	if (file == NULL || fseek(file, 0, SEEK_END) != 0 ||
+		(length = ftell(file)) < 0 || fseek(file, 0, SEEK_SET) != 0)
+		{
+		if (file != NULL) fclose(file);
+		return 0;
+		}
+	ok = fread(bytes, 1, count, file) == count;
+	fclose(file);
+	if (ok && file_size != NULL) *file_size = (size_t)length;
+	return ok;
+}
+
+static int ReadPathRange(const char *path, long offset,
+		unsigned char *bytes, size_t count)
+{
+	FILE *file = fopen(path, "rb");
+	int ok;
+	if (file == NULL)
+		return 0;
+	ok = fseek(file, offset, SEEK_SET) == 0 &&
+		fread(bytes, 1, count, file) == count;
+	fclose(file);
+	return ok;
+}
+
 static int ReadFixturePage(unsigned page_number, unsigned char *page)
 {
 	return ReadFixtureRange((long)page_number * OPUS_WIN16_FKP_SIZE,
@@ -45,6 +76,10 @@ static int ReadFixturePage(unsigned page_number, unsigned char *page)
 int main(void)
 {
 	struct FIB source, decoded;
+	struct OpusPcWord3Header pcword3;
+	struct OpusPcWord3Chp pcword3_chp;
+	struct OpusPcWord3Pap pcword3_pap;
+	struct OpusLegacyMathLayout legacy_math;
 	unsigned char bytes[OPUS_WIN16_FILE_HEADER_SIZE];
 	static const unsigned char readme_chpx_plcbte[28] = {
 		0x80,0x01,0x00,0x00, 0x61,0x20,0x00,0x00,
@@ -91,6 +126,90 @@ int main(void)
 	unsigned char sttbf_assoc[173];
 	unsigned char wss_bytes[OPUS_WIN16_WSS_SIZE];
 	const unsigned char *plc_records;
+	size_t fixture_size;
+	uint32_t pcword3_fc_first, pcword3_fc_limit;
+
+	/* Exact PC Word 3/DOS headers from the Cashmere source corpus.  These
+	   files have a contiguous body followed by old 128-byte-page formatting
+	   tables; they are not Win16 FIBs and must be admitted only by this
+	   narrow detector. */
+	if (!ReadPathPrefix(OPUS_FLDTYPES_DOC_PATH, bytes,
+			OPUS_PCWORD3_HEADER_SIZE, &fixture_size) ||
+		!OpusDecodePcWord3Header(bytes, OPUS_PCWORD3_HEADER_SIZE,
+			fixture_size, &pcword3))
+		return Fail("fldtypes.doc PC Word 3 header was rejected");
+	if (fixture_size != 26624 || pcword3.fc_text != 128 ||
+		pcword3.fc_mac != 19776 || pcword3.table_pages[0] != 0x00a3 ||
+		pcword3.table_pages[5] != 0x00d0 ||
+		strcmp(pcword3.style_name, "FLDTYPES.STY") != 0 ||
+		strcmp(pcword3.printer_name, "HPLASMS") != 0)
+		return Fail("fldtypes.doc PC Word 3 profile changed");
+	if (!ReadPathPrefix(OPUS_SRCHTEST_DOC_PATH, bytes,
+			OPUS_PCWORD3_HEADER_SIZE, &fixture_size) ||
+		!OpusDecodePcWord3Header(bytes, OPUS_PCWORD3_HEADER_SIZE,
+			fixture_size, &pcword3))
+		return Fail("srchtest.doc PC Word 3 header was rejected");
+	if (fixture_size != 25984 || pcword3.fc_mac != 22280 ||
+		pcword3.table_pages[0] != 0x00b9 ||
+		pcword3.table_pages[5] != 0x00cb ||
+		strcmp(pcword3.style_name, "RP.STY") != 0 ||
+		strcmp(pcword3.printer_name, "HPLASMS") != 0)
+		return Fail("srchtest.doc PC Word 3 profile changed");
+	if (OpusDecodePcWord3Header(bytes, OPUS_PCWORD3_HEADER_SIZE - 1,
+			fixture_size, &pcword3))
+		return Fail("short PC Word 3 header was accepted");
+	bytes[0] = 0x9b;
+	if (OpusDecodePcWord3Header(bytes, OPUS_PCWORD3_HEADER_SIZE,
+			fixture_size, &pcword3))
+		return Fail("wrong PC Word 3 magic was accepted");
+	if (!ReadPathPrefix(OPUS_SRCHTEST_DOC_PATH, bytes,
+			OPUS_PCWORD3_HEADER_SIZE, &fixture_size))
+		return Fail("could not restore srchtest.doc header");
+	bytes[18] = 0xff; bytes[19] = 0xff;
+	if (OpusDecodePcWord3Header(bytes, OPUS_PCWORD3_HEADER_SIZE,
+			fixture_size, &pcword3))
+		return Fail("out-of-file PC Word 3 table page was accepted");
+
+	/* fldtypes page 155 begins the character table.  Its second run is the
+	   italic 10-point running-header title. */
+	if (!ReadPathRange(OPUS_FLDTYPES_DOC_PATH, 155L * 128L, bytes, 128) ||
+		!OpusDecodePcWord3FodRun(bytes, 128, 1, &pcword3_fc_first,
+			&pcword3_fc_limit, &property_offset, &runs) ||
+		pcword3_fc_first != 131 || pcword3_fc_limit != 151 || runs != 14 ||
+		!OpusGetPcWord3FodProperty(bytes, 128, 1, &property,
+			&property_size) || property_size != 3 ||
+		memcmp(property, "\x00\x42\x14", 3) != 0 ||
+		!OpusDecodePcWord3Chp(property, property_size, &pcword3_chp) ||
+		pcword3_chp.f_bold || !pcword3_chp.f_italic ||
+		pcword3_chp.f_underline || pcword3_chp.hps != 20)
+		return Fail("fldtypes.doc character FOD decoded incorrectly");
+	/* Its first paragraph page preserves the one-inch left indent on the
+	   omitted running-header paragraph. */
+	if (!ReadPathRange(OPUS_FLDTYPES_DOC_PATH, 163L * 128L, bytes, 128) ||
+		!OpusGetPcWord3FodProperty(bytes, 128, 0, &property,
+			&property_size) ||
+		!OpusDecodePcWord3Pap(property, property_size, &pcword3_pap) ||
+		pcword3_pap.jc != 0 || pcword3_pap.dxa_left != 1440 ||
+		pcword3_pap.dxa_right != 0 || pcword3_pap.dxa_left_first != 0)
+		return Fail("fldtypes.doc paragraph FOD decoded incorrectly");
+	bytes[127] = 21;
+	if (OpusDecodePcWord3FodRun(bytes, 128, 0, &pcword3_fc_first,
+			&pcword3_fc_limit, &property_offset, &runs))
+		return Fail("oversized PC Word 3 FOD page was accepted");
+
+	if (!ReadPathPrefix(OPUS_MATHDEMO_DOC_PATH, bytes, 259, &fixture_size) ||
+		!OpusDecodeLegacyMathLayout(bytes, 259, fixture_size, &legacy_math))
+		return Fail("legacy nFib=0 math-demo header was rejected");
+	if (fixture_size != 1664 || legacy_math.fc_text != 256 ||
+		legacy_math.fc_text_limit != 1051 || legacy_math.ccp_text != 795)
+		return Fail("legacy math-demo text extent decoded incorrectly");
+	bytes[148] ^= 1;
+	if (OpusDecodeLegacyMathLayout(bytes, 259, fixture_size, &legacy_math))
+		return Fail("inconsistent legacy math-demo extent was accepted");
+	bytes[148] ^= 1;
+	if (OpusDecodeLegacyMathLayout(bytes, 258, fixture_size, &legacy_math) ||
+		OpusDecodeLegacyMathLayout(bytes, 259, 1050, &legacy_math))
+		return Fail("truncated legacy math-demo file was accepted");
 
 	memset(&source, 0, sizeof(source));
 	memset(bytes, 0xa5, sizeof(bytes));

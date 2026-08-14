@@ -665,6 +665,305 @@ int doc;
 
 
 /* %%Function:DocCreateForeignFn  %%Owner:chic */
+#ifdef OPUS_X64
+/* Import the contiguous text stream from the old PC Word 3/DOS format into a
+   temporary plain-text backing file.  The original file remains untouched and
+   remains the document's management/save target.  Dedicated bounded decoders
+   subsequently copy the supported character and paragraph properties into the
+   native document model. */
+static int FValidatePcWord3PageRange(fnSrc, pnFirst, pnLim, fcFirst, fcLim)
+int fnSrc;
+unsigned pnFirst, pnLim;
+uint32_t fcFirst, fcLim;
+{
+	unsigned pn;
+	unsigned char page[OPUS_PCWORD3_FOD_PAGE_SIZE];
+	uint32_t runFirst, runLim, expected = fcFirst;
+	uint16_t propertyOffset;
+	size_t i, runs;
+
+	if (pnFirst >= pnLim)
+		return fFalse;
+	for (pn = pnFirst; pn < pnLim; ++pn)
+		{
+		SetFnPos(fnSrc, (FC)pn * OPUS_PCWORD3_FOD_PAGE_SIZE);
+		ReadRgchFromFn(fnSrc, page, sizeof(page));
+		if (!OpusDecodePcWord3FodRun(page, sizeof(page), 0,
+				&runFirst, &runLim, &propertyOffset, &runs) ||
+				runFirst != expected)
+			return fFalse;
+		for (i = 0; i < runs; ++i)
+			{
+			if (!OpusDecodePcWord3FodRun(page, sizeof(page), i,
+					&runFirst, &runLim, &propertyOffset, NULL) ||
+					runFirst != expected || runLim > fcLim)
+				return fFalse;
+			expected = runLim;
+			}
+		}
+	return expected == fcLim;
+}
+
+
+static void ApplyPcWord3Formatting(doc, fnSrc, pheader, fcBodyFirst)
+int doc, fnSrc;
+struct OpusPcWord3Header *pheader;
+FC fcBodyFirst;
+{
+	unsigned pn, pnChpFirst;
+	unsigned char page[OPUS_PCWORD3_FOD_PAGE_SIZE];
+	const unsigned char *property;
+	struct OpusPcWord3Chp chp;
+	struct OpusPcWord3Pap pap;
+	uint32_t runFirst, runLim;
+	uint16_t propertyOffset;
+	size_t i, runs, propertySize;
+	CP cpMac = CpMacDocEdit(doc);
+	struct CA ca;
+	char grpprl[32];
+	int cb;
+
+	pnChpFirst = (pheader->fc_mac + OPUS_PCWORD3_FOD_PAGE_SIZE - 1) /
+		OPUS_PCWORD3_FOD_PAGE_SIZE;
+	/* Reject the entire formatting import if either table has a gap, an
+	   overlap, a bad FPROP, or fails to cover the complete source stream. */
+	if (!FValidatePcWord3PageRange(fnSrc, pnChpFirst,
+			pheader->table_pages[0], pheader->fc_text, pheader->fc_mac) ||
+		!FValidatePcWord3PageRange(fnSrc, pheader->table_pages[0],
+			pheader->table_pages[1], pheader->fc_text,
+			pheader->fc_mac + 1))
+		return;
+
+	/* Character FPROPs are prefixes of the documented six-byte CHP. */
+	for (pn = pnChpFirst; pn < pheader->table_pages[0]; ++pn)
+		{
+		SetFnPos(fnSrc, (FC)pn * OPUS_PCWORD3_FOD_PAGE_SIZE);
+		ReadRgchFromFn(fnSrc, page, sizeof(page));
+		OpusDecodePcWord3FodRun(page, sizeof(page), 0, &runFirst,
+			&runLim, &propertyOffset, &runs);
+		for (i = 0; i < runs; ++i)
+			{
+			OpusDecodePcWord3FodRun(page, sizeof(page), i, &runFirst,
+				&runLim, &propertyOffset, NULL);
+			OpusGetPcWord3FodProperty(page, sizeof(page), i,
+				&property, &propertySize);
+			if (!OpusDecodePcWord3Chp(property, propertySize, &chp) ||
+				runLim <= (uint32_t)fcBodyFirst || runFirst >= pheader->fc_mac)
+				continue;
+			ca.doc = doc;
+			ca.cpFirst = max((FC)runFirst, fcBodyFirst) - fcBodyFirst;
+			ca.cpLim = min((FC)runLim, (FC)pheader->fc_mac) - fcBodyFirst;
+			if (ca.cpLim > cpMac) ca.cpLim = cpMac;
+			if (ca.cpLim <= ca.cpFirst) continue;
+			cb = 0;
+			cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl),
+				sprmCFBold, chp.f_bold);
+			cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl),
+				sprmCFItalic, chp.f_italic);
+			cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmCKul,
+				chp.f_underline ? kulSingle : kulNone);
+			cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl),
+				sprmCHps, chp.hps);
+			ApplyGrpprlCa(grpprl, cb, &ca);
+			}
+		}
+
+	/* Paragraph FPROPs are prefixes of the documented PAP. */
+	for (pn = pheader->table_pages[0]; pn < pheader->table_pages[1]; ++pn)
+		{
+		SetFnPos(fnSrc, (FC)pn * OPUS_PCWORD3_FOD_PAGE_SIZE);
+		ReadRgchFromFn(fnSrc, page, sizeof(page));
+		OpusDecodePcWord3FodRun(page, sizeof(page), 0, &runFirst,
+			&runLim, &propertyOffset, &runs);
+		for (i = 0; i < runs; ++i)
+			{
+			OpusDecodePcWord3FodRun(page, sizeof(page), i, &runFirst,
+				&runLim, &propertyOffset, NULL);
+			OpusGetPcWord3FodProperty(page, sizeof(page), i,
+				&property, &propertySize);
+			if (!OpusDecodePcWord3Pap(property, propertySize, &pap) ||
+				runLim <= (uint32_t)fcBodyFirst || runFirst >= pheader->fc_mac)
+				continue;
+			ca.doc = doc;
+			ca.cpFirst = max((FC)runFirst, fcBodyFirst) - fcBodyFirst;
+			ca.cpLim = min((FC)runLim, (FC)pheader->fc_mac) - fcBodyFirst;
+			if (ca.cpLim > cpMac) ca.cpLim = cpMac;
+			if (ca.cpLim <= ca.cpFirst) continue;
+			cb = 0;
+			cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl),
+				sprmPJc, pap.jc);
+			cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl),
+				sprmPDxaRight, pap.dxa_right);
+			cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl),
+				sprmPDxaLeft, pap.dxa_left);
+			cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl),
+				sprmPDxaLeft1, pap.dxa_left_first);
+			ApplyGrpprlCa(grpprl, cb, &ca);
+			}
+		}
+	PdodDoc(doc)->fFormatted = fTrue;
+}
+
+
+static int FnTranslatePcWord3Fn(fnSrc, pheader, pfcBodyFirst)
+int fnSrc;
+struct OpusPcWord3Header *pheader;
+FC *pfcBodyFirst;
+{
+	unsigned char headerBytes[OPUS_PCWORD3_HEADER_SIZE];
+	unsigned char scan[cbSector];
+	CHAR stName[ichMaxFile];
+	CHAR rgchBuff[cbSector];
+	CHAR chLast;
+	struct OpusPcWord3Header header;
+	FC fc, fcFirst, fcMac;
+	int fnDest = fnNil;
+	int cch, i, scanCount;
+	BOOL fFieldBegin = fFalse, fTab = fFalse, fPage = fFalse;
+
+	bltbh(HpchGetPn(fnSrc, pn0), headerBytes, sizeof(headerBytes));
+	if (!OpusDecodePcWord3Header(headerBytes, sizeof(headerBytes),
+			(size_t)PfcbFn(fnSrc)->cbMac, &header))
+		return fnNil;
+	if (pheader != NULL) *pheader = header;
+	fcFirst = (FC)header.fc_text;
+	fcMac = (FC)header.fc_mac;
+
+	/* These corpus documents store a running header before the main body.
+	   Recognize it by its tabbed field markers and omit that one CRLF-terminated
+	   line.  A PC Word document without that exact shape keeps byte 128 as its
+	   body start. */
+	scanCount = (int)min((FC)sizeof(scan), fcMac - fcFirst);
+	SetFnPos(fnSrc, fcFirst);
+	ReadRgchFromFn(fnSrc, scan, scanCount);
+	for (i = 0; i + 1 < scanCount; ++i)
+		{
+		if (scan[i] == 1) fFieldBegin = fTrue;
+		else if (scan[i] == '\t') fTab = fTrue;
+		else if (i + 4 < scanCount && scan[i] == 'P' &&
+			scan[i + 1] == 'a' && scan[i + 2] == 'g' &&
+			scan[i + 3] == 'e' && scan[i + 4] == ' ')
+			fPage = fTrue;
+		if (scan[i] == '\r' && scan[i + 1] == '\n')
+			{
+			if (fFieldBegin && fTab && fPage)
+				{
+				fcFirst += i + 2;
+				break;
+				}
+			fFieldBegin = fTab = fPage = fFalse;
+			}
+		}
+	SetFnPos(fnSrc, fcMac - 1);
+	ReadRgchFromFn(fnSrc, &chLast, 1);
+	if (fcFirst >= fcMac || chLast != '\f')
+		return fnNil;
+	if (pfcBodyFirst != NULL) *pfcBodyFirst = fcFirst;
+
+	stName[0] = 0;
+	if ((fnDest = FnOpenSt(stName, fOstCreate, ofcTemp, NULL)) == fnNil)
+		return fnNil;
+	SetFnPos(fnSrc, fcFirst);
+	SetFnPos(fnDest, fc0);
+	for (fc = fcFirst; fc < fcMac; fc += cch)
+		{
+		cch = (int)min((FC)sizeof(rgchBuff), fcMac - fc);
+		ReadRgchFromFn(fnSrc, rgchBuff, cch);
+		WriteRgchToFn(fnDest, rgchBuff, cch);
+		if (vmerr.fDiskAlert || vmerr.fDiskWriteErr)
+			{
+			DeleteFn(fnDest, fTrue);
+			return fnNil;
+			}
+		}
+	return fnDest;
+}
+
+/* Import the pre-nFib Cashmere math demonstration into the current document
+   model. Its 0x06 bytes are the predecessor of today's EQ-field backslash
+   commands, so formula paragraphs become live EQ fields rather than binary
+   or visible instruction debris. */
+static int DocCreateLegacyMathDemo(fn)
+int fn;
+{
+	struct OpusLegacyMathLayout layout;
+	struct CHP chp, lineChp;
+	struct PAP pap;
+	CHAR *body = NULL;
+	CHAR *formula = NULL;
+	int doc = docNil;
+	unsigned long ich, lineFirst, lineLim, cch, i, cchFormula;
+	BOOL fFormula;
+	CP cp;
+
+	if (!OpusDecodeLegacyMathLayout(HpchGetPn(fn, pn0), cbSector,
+			(size_t)PfcbFn(fn)->cbMac, &layout))
+		return docNil;
+	body = (CHAR *)malloc((size_t)layout.ccp_text);
+	formula = (CHAR *)malloc((size_t)layout.ccp_text + 4);
+	if (body == NULL || formula == NULL)
+		goto Done;
+	SetFnPos(fn, (FC)layout.fc_text);
+	ReadRgchFromFn(fn, body, (int)layout.ccp_text);
+	if ((doc = DocCreate(fnNil)) == docNil)
+		goto Done;
+
+	StandardChp(&chp);
+	StandardPap(&pap);
+	for (ich = 0; ich < layout.ccp_text; )
+		{
+		lineFirst = ich;
+		while (ich < layout.ccp_text && body[ich] != '\r' &&
+				body[ich] != '\n')
+			++ich;
+		lineLim = ich;
+		if (ich < layout.ccp_text && body[ich] == '\r') ++ich;
+		if (ich < layout.ccp_text && body[ich] == '\n') ++ich;
+		cch = lineLim - lineFirst;
+		fFormula = fFalse;
+		for (i = lineFirst; i < lineLim; ++i)
+			if (body[i] == 0x06) { fFormula = fTrue; break; }
+		cp = CpMacDocEdit(doc);
+		if (fFormula)
+			{
+			formula[0] = 'E'; formula[1] = 'Q'; formula[2] = ' ';
+			for (i = 0; i < cch; ++i)
+				formula[3 + i] = body[lineFirst + i] == 0x06 ?
+					chFieldEscape : body[lineFirst + i];
+			cchFormula = cch + 3;
+			if (!FInsertFieldDocCp(doc, cp, fFalse) ||
+					!FInsertRgch(doc, cp + 1, formula,
+						(int)cchFormula, &chp, NULL))
+				goto Failed;
+			}
+		else if (cch != 0)
+			{
+			/* Preserve the old CHP table's most important distinction. */
+			lineChp = chp;
+			if (body[lineLim - 1] == ':') lineChp.fBold = fTrue;
+			if (!FInsertRgch(doc, cp, body + lineFirst, (int)cch,
+					&lineChp, NULL))
+				goto Failed;
+			}
+		cp = CpMacDocEdit(doc);
+		if (!FInsertRgch(doc, cp, rgchEop, cchEop, &chp, &pap))
+			goto Failed;
+		}
+	PdodDoc(doc)->fn = fn;
+	PdodDoc(doc)->fFormatted = fTrue;
+	PdodDoc(doc)->fDirty = fFalse;
+	ApplyDocMgmtNew(doc, fn);
+	goto Done;
+Failed:
+	DisposeDoc(doc);
+	doc = docNil;
+Done:
+	free(formula);
+	free(body);
+	return doc;
+}
+#endif
+
 DocCreateForeignFn (fn, fInput, stConverter, pstSubset)
 int fn;
 BOOL fInput;
@@ -676,6 +975,46 @@ CHAR *stConverter, **pstSubset;
 
 	Assert (fn != fnNil && mpfnhfcb [fn] != hNil);
 	Assert(!PfcbFn (fn)->fHasFib);
+
+#ifdef OPUS_X64
+	{
+	struct OpusLegacyMathLayout legacyMath;
+	if (OpusDecodeLegacyMathLayout(HpchGetPn(fn, pn0), cbSector,
+			(size_t)PfcbFn(fn)->cbMac, &legacyMath))
+		{
+		PfcbFn(fn)->fForeignFormat = fTrue;
+		return DocCreateLegacyMathDemo(fn);
+		}
+	}
+
+	/* 0xbe31 is a formatted PC Word document, never an ANSI text file. */
+	{
+		unsigned char headerBytes[OPUS_PCWORD3_HEADER_SIZE];
+		struct OpusPcWord3Header pcWord3;
+		FC fcBodyFirst;
+		bltbh(HpchGetPn(fn, pn0), headerBytes, sizeof(headerBytes));
+		if (OpusDecodePcWord3Header(headerBytes, sizeof(headerBytes),
+				(size_t)PfcbFn(fn)->cbMac, &pcWord3))
+			{
+			fnT = fn;
+			PfcbFn(fnT)->fForeignFormat = fTrue;
+			if ((fn = FnTranslatePcWord3Fn(fnT, &pcWord3,
+					&fcBodyFirst)) == fnNil)
+				return docNil;
+			doc = DocReadPlainFn(fn);
+			if (doc != docNil)
+				{
+				PdodDoc(doc)->fn = fnT;
+				/* This is a formatted legacy-document import, not an opened
+				   .txt file.  Save As therefore writes the current native DOC
+				   format while the source FCB retains its foreign-format guard. */
+				PdodDoc(doc)->fFormatted = fTrue;
+				ApplyPcWord3Formatting(doc, fnT, &pcWord3, fcBodyFirst);
+				}
+			return doc;
+			}
+	}
+#endif
 
 	/*  find out what we think it is (does quick scan) */
 	dffOrig = DffFromFn(fn);

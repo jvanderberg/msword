@@ -74,6 +74,209 @@ static uint32_t ReadU32Le(const unsigned char *p)
 		((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+static int16_t ReadS16Le(const unsigned char *p)
+{
+	return (int16_t)ReadU16Le(p);
+}
+
+int OpusDecodeLegacyMathLayout(const void *bytes, size_t byte_count,
+		size_t file_size, struct OpusLegacyMathLayout *layout)
+{
+	const unsigned char *wire = (const unsigned char *)bytes;
+	uint32_t fc_mac, ccp_text;
+	const uint32_t fc_text = 2u * 128u;
+
+	if (wire == NULL || layout == NULL || byte_count < fc_text + 3 ||
+		file_size < fc_text || ReadU16Le(wire) != wMagic ||
+		ReadU16Le(wire + 2) != 0)
+		return 0;
+	fc_mac = ReadU32Le(wire + 14);
+	ccp_text = ReadU32Le(wire + 148);
+	if (fc_mac <= fc_text || fc_mac > file_size ||
+		ccp_text != fc_mac - fc_text)
+		return 0;
+	/* Formula-demo text begins with the old 0x06 formula marker and box
+	   command. This deliberately excludes unrelated nFib==0 artifacts. */
+	if (wire[fc_text] != 0x06 || wire[fc_text + 1] != 'x' ||
+		wire[fc_text + 2] != 0x06)
+		return 0;
+	layout->fc_text = fc_text;
+	layout->fc_text_limit = fc_mac;
+	layout->ccp_text = ccp_text;
+	return 1;
+}
+
+static int BoundedDosName(const unsigned char *wire, size_t count,
+		char *name, size_t capacity)
+{
+	size_t i, begin = 0, end = count;
+
+	while (begin != end && wire[begin] == 0)
+		++begin;
+	while (end != 0 && wire[end - 1] == 0)
+		--end;
+	if (begin == end || end - begin + 1 > capacity)
+		return 0;
+	for (i = begin; i < end; ++i)
+		if (wire[i] < 0x20 || wire[i] > 0x7e)
+			return 0;
+	memcpy(name, wire + begin, end - begin);
+	name[end - begin] = 0;
+	return 1;
+}
+
+int OpusDecodePcWord3Header(const void *bytes, size_t byte_count,
+		size_t file_size, struct OpusPcWord3Header *header)
+{
+	const unsigned char *wire = (const unsigned char *)bytes;
+	struct OpusPcWord3Header decoded;
+	size_t i, text_page_limit, file_pages;
+
+	if (wire == NULL || header == NULL ||
+		byte_count < OPUS_PCWORD3_HEADER_SIZE ||
+		file_size < OPUS_PCWORD3_HEADER_SIZE ||
+		ReadU16Le(wire) != OPUS_PCWORD3_MAGIC ||
+		wire[4] != 0 || wire[5] != 0xab)
+		return 0;
+	for (i = 6; i < 14; ++i)
+		if (wire[i] != 0)
+			return 0;
+	decoded.fc_text = OPUS_PCWORD3_HEADER_SIZE;
+	decoded.fc_mac = ReadU32Le(wire + 14);
+	if (decoded.fc_mac <= decoded.fc_text || decoded.fc_mac > file_size)
+		return 0;
+	text_page_limit = (decoded.fc_mac + 127u) / 128u;
+	file_pages = (file_size + 127u) / 128u;
+	for (i = 0; i < 6; ++i)
+		{
+		decoded.table_pages[i] = ReadU16Le(wire + 18 + i * 2);
+		if (decoded.table_pages[i] < text_page_limit ||
+			decoded.table_pages[i] > file_pages ||
+			(i != 0 && decoded.table_pages[i] < decoded.table_pages[i - 1]))
+			return 0;
+		}
+	if (!BoundedDosName(wire + 30, 32, decoded.style_name,
+			sizeof(decoded.style_name)) ||
+		!BoundedDosName(wire + 96, 16, decoded.printer_name,
+			sizeof(decoded.printer_name)))
+		return 0;
+	*header = decoded;
+	return 1;
+}
+
+static int ValidatePcWord3FodPage(const unsigned char *wire,
+		size_t byte_count, size_t *run_count)
+{
+	size_t runs, i, fod_limit;
+	uint32_t previous;
+
+	if (run_count != NULL)
+		*run_count = 0;
+	if (wire == NULL || byte_count < OPUS_PCWORD3_FOD_PAGE_SIZE)
+		return 0;
+	runs = wire[OPUS_PCWORD3_FOD_PAGE_SIZE - 1];
+	fod_limit = 4 + runs * 6;
+	if (runs == 0 || fod_limit >= OPUS_PCWORD3_FOD_PAGE_SIZE - 1)
+		return 0;
+	previous = ReadU32Le(wire);
+	for (i = 0; i < runs; ++i)
+		{
+		const unsigned char *fod = wire + 4 + i * 6;
+		uint32_t current = ReadU32Le(fod);
+		uint16_t offset = ReadU16Le(fod + 4);
+		if (current < previous)
+			return 0;
+		if (offset != 0xffffu)
+			{
+			size_t absolute = (size_t)offset + 4;
+			size_t property_size;
+			if (absolute < fod_limit || absolute >=
+					OPUS_PCWORD3_FOD_PAGE_SIZE - 1)
+				return 0;
+			property_size = wire[absolute];
+			if (absolute + 1 + property_size >
+					OPUS_PCWORD3_FOD_PAGE_SIZE - 1)
+				return 0;
+			}
+		previous = current;
+		}
+	if (run_count != NULL)
+		*run_count = runs;
+	return 1;
+}
+
+int OpusDecodePcWord3FodRun(const void *bytes, size_t byte_count,
+		size_t run_index, uint32_t *fc_first, uint32_t *fc_limit,
+		uint16_t *property_offset, size_t *run_count)
+{
+	const unsigned char *wire = (const unsigned char *)bytes;
+	size_t runs;
+
+	if (!ValidatePcWord3FodPage(wire, byte_count, &runs) ||
+		run_index >= runs || fc_first == NULL || fc_limit == NULL ||
+		property_offset == NULL)
+		return 0;
+	*fc_first = run_index == 0 ? ReadU32Le(wire) :
+		ReadU32Le(wire + 4 + (run_index - 1) * 6);
+	*fc_limit = ReadU32Le(wire + 4 + run_index * 6);
+	*property_offset = ReadU16Le(wire + 8 + run_index * 6);
+	if (run_count != NULL)
+		*run_count = runs;
+	return 1;
+}
+
+int OpusGetPcWord3FodProperty(const void *bytes, size_t byte_count,
+		size_t run_index, const unsigned char **property,
+		size_t *property_size)
+{
+	const unsigned char *wire = (const unsigned char *)bytes;
+	uint32_t fc_first, fc_limit;
+	uint16_t offset;
+
+	if (property == NULL || property_size == NULL ||
+		!OpusDecodePcWord3FodRun(bytes, byte_count, run_index,
+			&fc_first, &fc_limit, &offset, NULL))
+		return 0;
+	if (offset == 0xffffu)
+		{
+		*property = NULL;
+		*property_size = 0;
+		return 1;
+		}
+	offset += 4;
+	*property_size = wire[offset];
+	*property = wire + offset + 1;
+	return 1;
+}
+
+int OpusDecodePcWord3Chp(const void *bytes, size_t byte_count,
+		struct OpusPcWord3Chp *chp)
+{
+	const unsigned char *wire = (const unsigned char *)bytes;
+
+	if (chp == NULL || byte_count > 6 || (byte_count != 0 && wire == NULL))
+		return 0;
+	chp->f_bold = byte_count >= 2 ? wire[1] & 1u : 0;
+	chp->f_italic = byte_count >= 2 ? (wire[1] >> 1) & 1u : 0;
+	chp->hps = byte_count >= 3 ? wire[2] : 24;
+	chp->f_underline = byte_count >= 4 ? wire[3] & 1u : 0;
+	return chp->hps != 0;
+}
+
+int OpusDecodePcWord3Pap(const void *bytes, size_t byte_count,
+		struct OpusPcWord3Pap *pap)
+{
+	const unsigned char *wire = (const unsigned char *)bytes;
+
+	if (pap == NULL || byte_count > 79 || (byte_count != 0 && wire == NULL))
+		return 0;
+	pap->jc = byte_count >= 2 ? wire[1] & 3u : 0;
+	pap->dxa_right = byte_count >= 6 ? ReadS16Le(wire + 4) : 0;
+	pap->dxa_left = byte_count >= 8 ? ReadS16Le(wire + 6) : 0;
+	pap->dxa_left_first = byte_count >= 10 ? ReadS16Le(wire + 8) : 0;
+	return 1;
+}
+
 int OpusDecodeWin16Plcbte(const void *bytes, size_t byte_count,
 		int32_t *cps, size_t cp_capacity, uint16_t *pns,
 		size_t pn_capacity, size_t *entry_count)
