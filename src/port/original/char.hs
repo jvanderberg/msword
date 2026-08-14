@@ -25,20 +25,24 @@ typedef struct _CABCHARACTER
 {
 	CABH cabh;
 	WORD sab;
-	int ftc;
-	int hps;
-	int color;
-	BOOL fCharBold;
-	BOOL fCharItalic;
-	BOOL fCharSmCaps;
-	BOOL fCharHidden;
-	BOOL fCharULine;
-	BOOL fCharWordUL;
-	BOOL fCharDUL;
-	int iCharPos;
-	int wCharHpsPos;
-	int iCharIS;
-	int wCharQpsSpacing;
+	/* SDM CAB simple values are 16-bit cells.  The archived .des used
+	   Win16 int/BOOL; keeping native 32-bit spellings doubles cwSimple,
+	   makes NewPropToCabGray walk beyond its property map, and shifts every
+	   Character default. */
+	short ftc;
+	short hps;
+	short color;
+	short fCharBold;
+	short fCharItalic;
+	short fCharSmCaps;
+	short fCharHidden;
+	short fCharULine;
+	short fCharWordUL;
+	short fCharDUL;
+	short iCharPos;
+	short wCharHpsPos;
+	short iCharIS;
+	short wCharQpsSpacing;
 } CABCHARACTER;
 
 typedef CABCHARACTER **HCABCHARACTER;

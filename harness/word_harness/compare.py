@@ -25,7 +25,8 @@ class CompareResult:
 def compare_images(actual_path: Path, golden_path: Path,
                    diff_path: Path | None = None,
                    max_diff_pixels: int = 0,
-                   per_channel_tolerance: int = 0) -> CompareResult:
+                   per_channel_tolerance: int = 0,
+                   ignore_boxes: tuple[tuple[int, int, int, int], ...] = ()) -> CompareResult:
     """Compare actual against golden. A pixel differs when any channel
     deviates by more than per_channel_tolerance. Writes a red-highlight
     diff image when the comparison fails and diff_path is given."""
@@ -48,6 +49,11 @@ def compare_images(actual_path: Path, golden_path: Path,
     if per_channel_tolerance > 0:
         diff = diff.point(lambda v: 0 if v <= per_channel_tolerance else 255)
     mask = diff.convert("L").point(lambda v: 255 if v > 0 else 0)
+    if ignore_boxes:
+        from PIL import ImageDraw
+        draw = ImageDraw.Draw(mask)
+        for box in ignore_boxes:
+            draw.rectangle(box, fill=0)
     diff_pixels = mask.histogram()[255]
     total = actual.size[0] * actual.size[1]
 

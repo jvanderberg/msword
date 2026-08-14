@@ -67,6 +67,11 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "sdmparse.h"
 #include "crmgr.h"
 #include "spell.h"
+
+#ifdef OPUS_MACOS
+extern void WBSpellSessionBegin(void);
+extern void WBSpellSessionEnd(void);
+#endif
 #include "rerr.h"
 #include "opuscmd.h"
 #include "rareflag.h"
@@ -707,6 +712,13 @@ FInitSpell()
 
 	StartLongOp();
 
+#ifdef OPUS_MACOS
+	WBSpellSessionBegin();
+	/* NSSpellChecker suggestions are fast and are the useful native default;
+	   the original 1989 preference defaulted them off for slower DLLs. */
+	vpref.fSplAutoSugg = fTrue;
+#endif
+
 /* init *vpspv, *vpspl */
 	SetBytes( vpspv, 0, sizeof (struct SPV ) );
 	SetBytes( vpspl, 0, sizeof (struct SPL ) );
@@ -749,6 +761,20 @@ FInitVpscd()
 			sizeof (int) * (sizeof (struct SCD)  / sizeof (int)));
 
 	SetWords( vpscd, 0, sizeof (struct SCD) / sizeof (int) );
+#ifdef OPUS_MACOS
+	{
+	int ch;
+	for (ch = 'A'; ch <= 'Z'; ch++)
+		vpscd->rgchCase[ch] = CASE_UPPER | CASE_START | CASE_VALID;
+	for (ch = 'a'; ch <= 'z'; ch++)
+		vpscd->rgchCase[ch] = CASE_LOWER | CASE_START | CASE_VALID;
+	for (ch = 0x80; ch <= 0xff; ch++)
+		vpscd->rgchCase[ch] = CASE_LOWER | CASE_UPPER | CASE_START | CASE_VALID;
+	vpscd->rgchCase['\''] = CASE_SPECIAL | CASE_VALID;
+	vpscd->rgchCase['-'] = CASE_SPECIAL | CASE_VALID;
+	return fTrue;
+	}
+#else
 	if ((ghsz = GhMySpellGetrgchCase()) == NULL || 
 			(lprgch = GlobalLockClip(ghsz)) == NULL)
 		return fFalse;
@@ -757,6 +783,7 @@ FInitVpscd()
 	GlobalUnlock(ghsz);
 	GlobalFree( ghsz );
 	return fTrue;
+#endif
 }
 
 
@@ -1137,6 +1164,13 @@ LGC lgc;
 	CHAR szFileName[ichMaxFile];
 	CHAR szDictPath[ichMaxFile];
 
+#ifdef OPUS_MACOS
+	lgcCur = lgc;
+	vpspl->hstack = (HSTACK)1;
+	EndLongOp(fFalse);
+	return fTrue;
+#endif
+
 	lgcCur.wLgc = wLgcNil;
 	LgcToStLex( lgc, stLex );
 	StToSzInPlace( stLex );
@@ -1232,6 +1266,10 @@ FTellDllAboutDicts()
 	char *PchAdjustDictFileName();
 	int ilng, iMDictBox;
 	CHAR szFileName[ichMaxFile];
+
+#ifdef OPUS_MACOS
+	return fTrue;
+#endif
 
 	StartLongOp();
 	CchCopySz(vpspv->szUpdateDict, szFileName);
@@ -1343,6 +1381,12 @@ static BOOL FUpdateDictOK()
 	OFSTRUCT ofs;
 	int osfn;
 
+#ifdef OPUS_MACOS
+	vrf.udcDefault = udcUpdate;
+	vpspv->mpudcfRO[udcUpdate] = fFalse;
+	return fTrue;
+#endif
+
 /* Check whether STDUSER.DIC exists, create it silently if not */
 
 	vrf.udcDefault = udcUpdate;
@@ -1366,6 +1410,10 @@ BOOL fDialogs;
 	CHAR szFileName[ichMaxFile];
 	OFSTRUCT ofs;
 	int osfn;
+
+#ifdef OPUS_MACOS
+	return fTrue;
+#endif
 
 /* Check whether user-specified dictionary exists, prompt for creation if not. */
 
@@ -1625,6 +1673,16 @@ LGC *plgc;
 	int cbPath;
 	CHAR stFind[16];
 
+#ifdef OPUS_MACOS
+	if (plgc->wLgc == wLgcNil)
+		{
+		plgc->ilng = 0;
+		plgc->fDee = fTrue;
+		}
+	vpspl->stPath[0] = 0;
+	return fTrue;
+#endif
+
 	lgc = *plgc;
 	if (lgc.wLgc == wLgcNil)
 		{
@@ -1704,12 +1762,18 @@ CHAR ch1, ch2;
 /* %%Function:SpellDllFree %%Owner:bryanl */
 static SpellDllFree()
 {
+#ifdef OPUS_MACOS
+	WBSpellSessionEnd();
+	vpspl->hLib = (HANDLE)NULL;
+	vpspl->hstack = (HSTACK)NULL;
+#else
 	if (vpspl->hLib != NULL)
 		{
 		FMySpellCleanUp();
 		FreeLibrary(vpspl->hLib);
 		vpspl->hLib = (HANDLE)NULL;
 		}
+#endif
 }
 
 
@@ -1735,8 +1799,12 @@ BOOL FMySpellCleanUp()
 /* %%Function:MyResetRepeatWord %%Owner:bryanl */
 NATIVE void MyResetRepeatWord()
 {
+#ifdef OPUS_MACOS
+	return;
+#else
 	Assert( vpspl->hstack != NULL );
 	CallOtherStack( vpspl->lpfnResetRepeatWord, vpspl->hstack, NULL, 0 );
+#endif
 }
 
 

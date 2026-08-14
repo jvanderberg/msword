@@ -12,6 +12,10 @@
 #include <SDL_ttf.h>
 #include <windows.h>
 
+/* Private synchronous message used by the macOS drop bridge. lParam is an
+ * absolute UTF-8 host path valid for the duration of SendMessage. */
+#define WM_OPUS_OPEN_DROPPED_FILE (WM_APP + 0x352)
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -127,6 +131,9 @@ typedef struct WBState {
     SDL_Window *window;
     SDL_Surface *screen; /* SDL_PIXELFORMAT_RGBA32 framebuffer */
     int screen_w, screen_h;
+    /* Physical pixels per Win32 logical pixel for the shared screen DC.
+     * Memory DCs remain 1x. */
+    int render_scale;
     int minimized; /* SDL top-level minimization state */
     WBWindow *windows;   /* creation-order singly linked list */
     WBWndClass *classes;
@@ -150,6 +157,7 @@ extern WBState g_wb;
 
 void WBEnsureInit(void);
 SDL_Surface *WBScreen(void);
+int WBRenderScale(const WBDC *dc);
 Uint32 WBMapColor(SDL_Surface *s, COLORREF c);
 int WBIsWindowHandle(HANDLE h);
 WBWindow *WBWindowFromHandle(HWND h); /* NULL if invalid/destroyed */
@@ -179,10 +187,15 @@ int WBWindowVisible(const WBWindow *w);
 int WBWindowFullyOccluded(const WBWindow *w);
 /* Deepest visible window containing screen point, or NULL. */
 WBWindow *WBHitTest(int x, int y);
+/* A non-composited popup/hidden/destroyed window stopped covering this
+ * screen-space rectangle. Invalidate every visible layer which contributes
+ * to it so the retained framebuffer is rebuilt bottom-to-top. */
+void WBExposeRect(const RECT *screen_rect);
 
 /* DC construction (screen DC clipped to a window, or memory DC). */
 WBDC *WBCreateScreenDC(WBWindow *w);
 void WBDestroyDC(WBDC *dc);
+int WBGdiObjectIsSelected(const WBGdiObj *object);
 /* Shift live cached DCs of w and its descendants after a window move. */
 void WBRebaseWindowDCs(WBWindow *w, int dx, int dy);
 
@@ -195,23 +208,38 @@ void WBQueuePurgeWindow(HWND hwnd);
  * block!=0 waits a few ms when nothing happened. */
 void WBPumpOnce(int block);
 void WBPresent(void);
+/* Scale the logical framebuffer into a window backing surface and optionally
+ * composite the logical caret. Exposed for the headless Retina regression. */
+int WBPresentToSurface(SDL_Surface *destination, int draw_caret);
 
-/* Live-window resize (SDL window size changed / driver "resize"): recreate
+/* Live-window resize (SDL resized/size-changed or driver "resize"): recreate
  * the framebuffer, resize the top-level OpusApp window (WM_SIZE), refresh
- * cached screen DCs. No-op when headless (goldens stay 1024x768). */
+ * cached screen DCs, and synchronously paint/present the resized frame.
+ * No-op when headless (goldens stay 1024x768). */
 void WBResizeScreen(int w, int h);
+/* Validate/canonicalize a Finder/SDL file drop and send it through Word's
+ * ordinary document-open implementation. Exposed for the backend selftest. */
+int WBOpenDroppedFile(const char *path);
 
 /* Menu bar rendering (wb_menu.c). Draws the classic Win3.x bar strip at the
  * top of w's rect if w has a menu; no-op otherwise. */
 #define WB_MENU_BAR_H 19
 void WBDrawMenuBarForWindow(struct WBWindow *w);
+/* Headed macOS builds publish the HMENU model through AppKit's process-wide
+ * menu bar. Headless runs deliberately retain the framebuffer menu so the
+ * deterministic harness can exercise the legacy tracker. */
+int WBUseNativeMenu(void);
+void WBMacNativeMenuSet(struct WBWindow *owner, struct WBMenu *menu);
+void WBMacNativeMenuSync(void);
+int WBMacNativeMenuSnapshot(char *json, size_t capacity);
+int WBMacNativeMenuInvokePath(const char *path);
 /* Decode+validate an HMENU (NULL if invalid). */
 struct WBMenu *WBMenuResolve(HMENU h);
 /* Nonclient menu-bar height of w (0 for children / menu-less windows).
  * The client area of a menued top-level window starts below the bar. */
 static inline int WBMenuBarHeight(const WBWindow *w) {
     return (w != NULL && w->menu != NULL && (w->style & WS_CHILD) == 0)
-               ? WB_MENU_BAR_H
+               ? (WBUseNativeMenu() ? 0 : WB_MENU_BAR_H)
                : 0;
 }
 

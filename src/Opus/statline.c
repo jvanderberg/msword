@@ -109,6 +109,37 @@ int vdxpDigit;
 struct LCB vlcb;            /* Line Cache Block */
 struct SLS vsls;  /* current state of the status line */
 HWND vhwndStatLine;
+
+#ifdef OPUS_X64
+/* Semantic status-line query for the platform harness. The original SLS is
+ * still the sole state used for painting; this is intentionally read-only. */
+int OpusStatusLineSnapshot(int *values, int count)
+{
+	int i;
+	int *source = (int *)&vsls;
+	if (values == NULL || count < cwSLS)
+		return 0;
+	for (i = 0; i < cwSLS; ++i)
+		values[i] = source[i];
+	return vhwndStatLine != NULL;
+}
+
+/* Status calculation is lower-priority FIdle work. Expose its completion so
+ * screenshots and input acknowledgements cannot race the live fields. */
+int OpusStatusLineSettled(void)
+{
+	return !selCur.fUpdateStatLine && !selCur.fUpdateStatLine2;
+}
+
+/* Native SDL text delivery bypasses the Win16 message-filter bookkeeping
+   which invalidated this cache after keyboard input. */
+void OpusStatusLineInputChanged(void)
+{
+	vlcb.ca.doc = docNil;
+	selCur.fUpdateStatLine = fTrue;
+}
+
+#endif
 #ifdef WIN23
 SLM rgslm[isiMax3];			/* status line measurements (dxp values) */
 HFONT hfontStatLine;		/* Helv 12 pt. font for status line */
@@ -261,6 +292,15 @@ LONG      lParam;
 			 		*/
 					GetClientRect( vhwndStatLine, &rc );
 					dyp = rc.ypBottom - 2;
+					/* isiLast3 represents unused space rather than a recessed
+					   toggle.  Keep that tail on the button-face color; otherwise
+					   the class erase brush shows through as a dark slab. */
+					rcDummy = rc;
+					rcDummy.xpLeft = rgslm[isiLast3].dxpOff;
+					rcDummy.ypTop = 3;
+					rcDummy.ypBottom -= 2;
+					FillRect(hdc, (LPRECT)&rcDummy,
+						GetSysColorBrush(COLOR_BTNFACE));
 					SelectObject( hdc, vdbmgDevice == dbmgEGA3  ? vhbrDkGray : vhbrGray );
 
 					PatBlt( hdc, 0, 0, rc.xpRight, 1, WHITENESS );	
@@ -679,8 +719,17 @@ int uso; /* controls what gets updated */
 		blt(&vsls,&sls,cwSLS);
 		selCur.fUpdateStatLine=fFalse;
 		}
-	if (FGetStatLineState(&sls,uso) && FUpdateSls(&sls,uso))
-		UpdateWindow(vhwndStatLine);
+	if (FGetStatLineState(&sls,uso))
+		{
+		if (FUpdateSls(&sls,uso))
+			UpdateWindow(vhwndStatLine);
+#ifdef OPUS_X64
+		/* Native code does not pass through the original message-filter
+		   assembly which consumed this secondary cache-quality request. */
+		if (uso == usoCache)
+			selCur.fUpdateStatLine2 = fFalse;
+#endif
+		}
 	if (uso == usoToggles)
 		selCur.fUpdateStatLine=fUpdateStatLineSave;
 }
@@ -1517,4 +1566,3 @@ HDC hdc;
 }
 
 #endif /* WIN23 */
-

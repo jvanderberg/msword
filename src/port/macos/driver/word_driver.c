@@ -164,6 +164,10 @@ static void ParseLine(const char *line, WordDriverEvent *event) {
         event->bcm = JsonInt(line, "bcm", -1);
     } else if (strcmp(cmd, "repaint") == 0) {
         event->cmd = WORD_DRIVER_REPAINT;
+    } else if (strcmp(cmd, "native_menu") == 0) {
+        event->cmd = WORD_DRIVER_NATIVE_MENU;
+        JsonField(line, "action", event->action, sizeof(event->action));
+        JsonField(line, "text", event->text, sizeof(event->text));
     } else if (strcmp(cmd, "wait_idle") == 0) {
         event->cmd = WORD_DRIVER_WAIT_IDLE;
     } else if (strcmp(cmd, "quit") == 0) {

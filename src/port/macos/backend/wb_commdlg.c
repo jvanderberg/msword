@@ -55,6 +55,7 @@ typedef struct {
 } FileDlgState;
 
 static FileDlgState g_fd;
+static char g_last_open_dir[1024];
 
 /* ---- small helpers ------------------------------------------------------ */
 
@@ -127,6 +128,12 @@ static int fd_is_dir(const char *path) {
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+static void fd_remember_open_dir(const char *path) {
+    if (g_fd.saving || path == NULL || !fd_is_dir(path)) return;
+    strncpy(g_last_open_dir, path, sizeof(g_last_open_dir) - 1);
+    g_last_open_dir[sizeof(g_last_open_dir) - 1] = '\0';
+}
+
 static int fd_cmp(const void *a, const void *b) {
     return strcasecmp(*(const char *const *)a, *(const char *const *)b);
 }
@@ -197,6 +204,7 @@ static void fd_navigate(const char *name) {
             return;
         }
     }
+    fd_remember_open_dir(g_fd.dir);
     fd_populate();
 }
 
@@ -246,6 +254,7 @@ static void fd_accept(void) {
     if (fd_is_dir(path)) {
         strncpy(g_fd.dir, path, sizeof(g_fd.dir) - 1);
         g_fd.dir[sizeof(g_fd.dir) - 1] = '\0';
+        fd_remember_open_dir(g_fd.dir);
         SetWindowTextA(g_fd.edit, "");
         fd_populate();
         return;
@@ -721,6 +730,32 @@ UINT GetTempFileNameA(LPCSTR dir, LPCSTR prefix, UINT unique, LPSTR out) {
 
 BOOL GetOpenFileNameA(OPENFILENAMEA *ofn) {
     return fd_run(ofn, 0);
+}
+
+/* The Word SDM bridge supplies an initial directory on every invocation,
+ * including a short-lived staging directory after an Open.  Expose the
+ * last directory that this dialog actually entered or opened from so the
+ * next File > Open can prefer meaningful user state. */
+const char *WBCommonDialogLastOpenDirectory(void) {
+    return g_last_open_dir[0] != '\0' ? g_last_open_dir : NULL;
+}
+
+void WBCommonDialogRememberOpenedPath(const char *path) {
+    char normalized[1200];
+    char *slash;
+    if (path == NULL || path[0] == '\0') return;
+    fd_normalize(path, normalized, sizeof(normalized));
+    slash = strrchr(normalized, '/');
+    if (slash == normalized)
+        slash[1] = '\0';
+    else if (slash != NULL)
+        *slash = '\0';
+    /* This API is called only after Word has validated and staged an Open;
+     * it is independent of whichever dialog happens to be active now. */
+    if (fd_is_dir(normalized)) {
+        strncpy(g_last_open_dir, normalized, sizeof(g_last_open_dir) - 1);
+        g_last_open_dir[sizeof(g_last_open_dir) - 1] = '\0';
+    }
 }
 
 BOOL GetSaveFileNameA(OPENFILENAMEA *ofn) {

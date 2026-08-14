@@ -1006,18 +1006,38 @@ CMB *pcmb;
 			l = GlobalCompact(0L) >> 10;
 #endif
 
+#ifdef OPUS_X64
+		/* The original message formatter's encoded-long template depends on
+		   16-bit argument packing.  Format these host values directly so the
+		   restored About dialog receives ordinary CAB strings. */
+		snprintf(st, cchMaxSz, "%ld KB Free", l);
+		FSetCabSz(pcmb->hcab, st, Iag(CABABOUT, hszAboutMem));
+#else
 		BuildStMstRgw(mstAboutKB, &l, st, cchMaxSz, hNil);
 		FSetCabSt(pcmb->hcab, st, Iag(CABABOUT, hszAboutMem));
+#endif
 
 		if (smtMemory == smtLIM)
 			{
 			long	LcbUnusedEmm();
 			l = (CbFreeEmm() + LcbUnusedEmm()) >> 10;
+#ifdef OPUS_X64
+			snprintf(st, cchMaxSz, "%ld KB Free", l);
+#else
 			BuildStMstRgw(mstAboutKB, &l, st, cchMaxSz, hNil);
+#endif
 			}
 		else
+#ifdef OPUS_X64
+			snprintf(st, cchMaxSz, "%s", szNone);
+#else
 			SzToSt(szNone, st);
+#endif
+#ifdef OPUS_X64
+		FSetCabSz(pcmb->hcab, st, Iag(CABABOUT, hszAboutEmem));
+#else
 		FSetCabSt(pcmb->hcab, st, Iag(CABABOUT, hszAboutEmem));
+#endif
 
 			/*  initialize the mathpack if we haven't done so already to get f8087 */
 			{
@@ -1029,8 +1049,13 @@ CMB *pcmb;
 				szNone, Iag(CABABOUT, hszAboutMath));
 
 		l = LcbDiskFreeSpace(0 /* default drive */) >> 10;
+#ifdef OPUS_X64
+		snprintf(st, cchMaxSz, "%ld KB Free", l);
+		FSetCabSz(pcmb->hcab, st, Iag(CABABOUT, hszAboutDisk));
+#else
 		BuildStMstRgw(mstAboutKB, &l, st, cchMaxSz, hNil);
 		FSetCabSt(pcmb->hcab, st, Iag(CABABOUT, hszAboutDisk));
+#endif
 		/* fMemFail will be true if FSetCabSt fails */
 		if (vmerr.fMemFail)
 			return cmdNoMemory;

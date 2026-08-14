@@ -371,11 +371,27 @@ static LRESULT CALLBACK WBButtonProc(HWND hwnd, UINT msg, WPARAM wp,
         /* Classic click semantics, minimal: update auto state, then notify
          * the parent on press. */
         if (w != NULL && type == BS_AUTORADIOBUTTON) {
-            /* Check self, uncheck every sibling auto-radio. */
+            /* WS_GROUP starts a radio group and the next WS_GROUP ends it.
+             * Treating every radio in the dialog as one group made choosing
+             * a Tabs leader erase its Alignment choice (and likewise mixed
+             * Character Position with Character Spacing). */
             WBWindow *sib;
+            WBWindow *group_start = NULL;
+            int in_group = 0;
             for (sib = g_wb.windows; sib != NULL; sib = sib->next) {
-                if (sib->parent == w->parent && sib != w &&
-                    sib->cls == w->cls &&
+                if (sib->parent != w->parent) continue;
+                if ((sib->style & WS_GROUP) != 0) group_start = sib;
+                if (sib == w) break;
+            }
+            if (group_start == NULL) group_start = w;
+            for (sib = g_wb.windows; sib != NULL; sib = sib->next) {
+                if (sib->parent != w->parent) continue;
+                if (sib == group_start) {
+                    in_group = 1;
+                } else if (in_group && (sib->style & WS_GROUP) != 0) {
+                    break;
+                }
+                if (in_group && sib != w && sib->cls == w->cls &&
                     WBBtnIsRadio((int)(sib->style & 0xFu))) {
                     WBCtl *sc = CtlGet(sib, 0);
                     if (sc != NULL && sc->check != 0) {
@@ -539,23 +555,13 @@ static void CtlSetSelText(WBWindow *w, WBCtl *c) {
  * the popup rect overlapped). */
 static void CtlComboCloseDrop(WBWindow *combo, WBCtl *c) {
     WBWindow *pop = c->drop;
-    RECT dead;
-    WBWindow *t;
     (void)combo;
     if (pop == NULL) {
         return;
     }
     c->drop = NULL;
-    dead = pop->rect;
     ReleaseCapture();
     DestroyWindow(WBHandleEncode(pop));
-    for (t = g_wb.windows; t != NULL; t = t->next) {
-        RECT hit;
-        if (!t->destroyed && WBWindowVisible(t) &&
-            WBRectIntersect(&hit, &t->rect, &dead)) {
-            InvalidateRect(WBHandleEncode(t), NULL, TRUE);
-        }
-    }
 }
 
 /* Open the dropdown: notify the parent (Word fills the Font list on
@@ -564,7 +570,9 @@ static void CtlComboCloseDrop(WBWindow *combo, WBCtl *c) {
  * click outside closes it. */
 static void CtlComboOpenDrop(HWND hwnd, WBWindow *w, WBCtl *c) {
     HWND pop;
+    HWND owner;
     WBWindow *popw;
+    WBWindow *ownerw;
     WBCtl *pc;
     int i, vis, width, height, top;
     if (c->drop != NULL) {
@@ -588,8 +596,17 @@ static void CtlComboOpenDrop(HWND hwnd, WBWindow *w, WBCtl *c) {
     width = (int)(w->rect.right - w->rect.left);
     height = vis * WB_DROP_LINE_H + 4;
     top = (int)w->rect.top + 21; /* just below the closed field (20px + edge) */
+    /* A popup's hwndParent is its top-level owner, not the child control
+     * which opened it.  Treating the combo as a normal parent makes the
+     * backend's sibling-occlusion pass compare the popup with the later
+     * document pane and suppress every WM_PAINT for the list. */
+    ownerw = w;
+    while (ownerw->parent != NULL) {
+        ownerw = ownerw->parent;
+    }
+    owner = WBHandleEncode(ownerw);
     pop = CreateWindowExA(0, "LISTBOX", "", WS_POPUP | WS_VISIBLE,
-                          (int)w->rect.left, top, width, height, hwnd, NULL,
+                          (int)w->rect.left, top, width, height, owner, NULL,
                           NULL, NULL);
     popw = WBWindowFromHandle(pop);
     if (popw == NULL) {
@@ -690,9 +707,53 @@ static LRESULT CALLBACK WBComboProc(HWND hwnd, UINT msg, WPARAM wp,
         return 1;
     case WM_SETTEXT: {
         LRESULT rv = DefWindowProcA(hwnd, msg, wp, lp);
+        c->edit_sel_start = c->edit_sel_end = (int)strlen(w->text);
         InvalidateRect(hwnd, NULL, TRUE);
         return rv;
     }
+    case WM_CHAR:
+        if ((w->style & 0x3u) == CBS_DROPDOWN) {
+            int length = (int)strlen(w->text);
+            int start = c->edit_sel_start;
+            int end = c->edit_sel_end;
+            unsigned ch = (unsigned)wp;
+            if (start < 0) start = 0;
+            if (end < start) end = start;
+            if (start > length) start = length;
+            if (end > length) end = length;
+            if (ch == '\b') {
+                if (start == end && start > 0) --start;
+                if (start == end) return 0;
+                memmove(w->text + start, w->text + end,
+                        (size_t)(length - end + 1));
+                c->edit_sel_start = c->edit_sel_end = start;
+            } else if (ch >= 0x20 && ch < 0x7f) {
+                int retained = length - (end - start);
+                if (retained >= c->edit_limit) return 0;
+                memmove(w->text + start + 1, w->text + end,
+                        (size_t)(length - end + 1));
+                w->text[start] = (char)ch;
+                c->edit_sel_start = c->edit_sel_end = start + 1;
+            } else {
+                return 0;
+            }
+            c->sel = -1;
+            InvalidateRect(hwnd, NULL, TRUE);
+            if (w->parent != NULL) {
+                SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
+                             MAKEWPARAM(w->id, CBN_EDITCHANGE),
+                             (LPARAM)(LONG_PTR)hwnd);
+            }
+        }
+        return 0;
+    case WM_KEYDOWN:
+        if ((w->style & 0x3u) == CBS_DROPDOWN &&
+            (wp == 'A' || wp == 'a') && GetKeyState(VK_CONTROL) < 0) {
+            c->edit_sel_start = 0;
+            c->edit_sel_end = (int)strlen(w->text);
+            return 0;
+        }
+        return DefWindowProcA(hwnd, msg, wp, lp);
     case CB_ADDSTRING:
     case LB_ADDSTRING:
         return CtlInsert(c, c->count, (const char *)lp);
@@ -757,13 +818,26 @@ static LRESULT CALLBACK WBComboProc(HWND hwnd, UINT msg, WPARAM wp,
         }
         return TRUE;
     case WM_LBUTTONDOWN:
+        SetFocus(hwnd);
         if (c->drop != NULL) {
             CtlComboCloseDrop(w, c);
-        } else {
+        } else if ((w->style & 0x3u) == CBS_DROPDOWNLIST ||
+                   (int)(short)LOWORD(lp) >=
+                       (int)(w->rect.right - w->rect.left) - 17) {
             CtlComboOpenDrop(hwnd, w, c);
+        } else if (w->parent != NULL) {
+            c->edit_sel_start = 0;
+            c->edit_sel_end = (int)strlen(w->text);
+            SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
+                         MAKEWPARAM(w->id, CBN_SETFOCUS),
+                         (LPARAM)(LONG_PTR)hwnd);
         }
         return 0;
     case CB_SETEDITSEL:
+        c->edit_sel_start = (int)(short)LOWORD(lp);
+        c->edit_sel_end = (int)(short)HIWORD(lp);
+        if (c->edit_sel_start < 0) c->edit_sel_start = 0;
+        if (c->edit_sel_end < 0) c->edit_sel_end = (int)strlen(w->text);
         return TRUE;
     case CB_GETEDITSEL:
         return 0;

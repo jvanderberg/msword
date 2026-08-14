@@ -73,6 +73,15 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "spellmm.sdm"
 #include "crmgr.h"
 #include "spell.h"
+
+#ifdef OPUS_MACOS
+extern int WBSpellLookup(const char *, char *, unsigned long);
+extern unsigned long WBSpellSuggestions(const char *, char *, unsigned long);
+extern int WBSpellCache(int, const char *, const char *);
+extern int WBSpellLearn(const char *);
+extern int WBSpellUnlearn(const char *);
+#define cbNativeSuggestions 2048
+#endif
 #include "keys.h"
 
 #include "rareflag.h"
@@ -724,7 +733,13 @@ int fSuggest;
 	if (!fSuggest)
 		goto LRet;
 
-	if ((hsz = OurGlobalAlloc( GMEM_MOVEABLE, 1L )) == NULL)
+	if ((hsz = OurGlobalAlloc( GMEM_MOVEABLE,
+#ifdef OPUS_MACOS
+			cbNativeSuggestions
+#else
+			1L
+#endif
+			)) == NULL)
 		goto LRet;
 
 	StartLongOp();
@@ -794,7 +809,13 @@ AD ad;
 
 	fRet = fTrue;
 
-	if ((hsz = OurGlobalAlloc( GMEM_MOVEABLE, 1L )) == NULL)
+	if ((hsz = OurGlobalAlloc( GMEM_MOVEABLE,
+#ifdef OPUS_MACOS
+			cbNativeSuggestions
+#else
+			1L
+#endif
+			)) == NULL)
 		return fFalse;
 
 	MyGetAlternates(hsz);
@@ -1302,8 +1323,22 @@ NATIVE unsigned long LMyLookUpWord( ghszWord, ghszWordReplace )
 HANDLE ghszWord;
 HANDLE ghszWordReplace;
 {
+#ifdef OPUS_MACOS
+	char *szWord = (char *)GlobalLock(ghszWord);
+	char szReplace[cbReplaceWordMax + 2];
+	int spc;
+	if (szWord == NULL)
+		return MAKELONG(spcNotFound, ABORT_SPELLER);
+	spc = WBSpellLookup(szWord, szReplace, sizeof(szReplace));
+	GlobalUnlock(ghszWord);
+	if ((spc == spcReplace || spc == spcReplaceXact) &&
+		!FCopySzToGhd(szReplace, &vpspl->ghdReplaceWord))
+		return MAKELONG(spcNotFound, ABORT_SPELLER);
+	return MAKELONG(spc, 0);
+#else
 	Assert( vpspl->hstack != NULL );
 	return LCallOtherStack( vpspl->lpfnLLookUpWord, vpspl->hstack, &ghszWordReplace, 2 );
+#endif
 }
 
 
@@ -1311,8 +1346,17 @@ HANDLE ghszWordReplace;
 void MyGetAlternates(ghszAlts)
 HANDLE ghszAlts;
 {
+#ifdef OPUS_MACOS
+	char *packed = (char *)GlobalLock(ghszAlts);
+	if (packed != NULL)
+		{
+		WBSpellSuggestions(vpscd->szTestWord, packed, cbNativeSuggestions);
+		GlobalUnlock(ghszAlts);
+		}
+#else
 	Assert( vpspl->hstack != NULL );
 	CallOtherStack( vpspl->lpfnGetAlternates, vpspl->hstack, &ghszAlts, 1 );
+#endif
 }
 
 
@@ -1321,8 +1365,12 @@ BOOL FMySetDictAux(udc, ghszDictFileName)
 int udc;
 HANDLE ghszDictFileName;
 {
+#ifdef OPUS_MACOS
+	return fTrue;
+#else
 	Assert( vpspl->hstack != NULL );
 	return WCallOtherStack( vpspl->lpfnFSetDictAux, vpspl->hstack, &ghszDictFileName, 2 );
+#endif
 }
 
 
@@ -1331,8 +1379,15 @@ BOOL FMyAddWordToDictAux(udc, ghszWord)
 int udc;
 HANDLE ghszWord;
 {
+#ifdef OPUS_MACOS
+	char *szWord = (char *)GlobalLock(ghszWord);
+	int result = szWord != NULL && WBSpellLearn(szWord);
+	if (szWord != NULL) GlobalUnlock(ghszWord);
+	return result;
+#else
 	Assert( vpspl->hstack != NULL );
 	return WCallOtherStack( vpspl->lpfnFAddWordToDictAux, vpspl->hstack, &ghszWord, 2 );
+#endif
 }
 
 
@@ -1341,8 +1396,15 @@ BOOL FMyDeleteWordFromDictAux(udc, ghszWord)
 int udc;
 HANDLE ghszWord;
 {
+#ifdef OPUS_MACOS
+	char *szWord = (char *)GlobalLock(ghszWord);
+	int result = szWord != NULL && WBSpellUnlearn(szWord);
+	if (szWord != NULL) GlobalUnlock(ghszWord);
+	return result;
+#else
 	Assert( vpspl->hstack != NULL );
 	return WCallOtherStack( vpspl->lpfnFDeleteWordFromDictAux, vpspl->hstack, &ghszWord, 2 );
+#endif
 }
 
 
@@ -1353,8 +1415,18 @@ int mode;
 HANDLE ghszWord;
 HANDLE ghszReplaceWord;
 {
+#ifdef OPUS_MACOS
+	char *szWord = (char *)GlobalLock(ghszWord);
+	char *szReplace = ghszReplaceWord != NULL ?
+		(char *)GlobalLock(ghszReplaceWord) : NULL;
+	int result = szWord != NULL && WBSpellCache(mode, szWord, szReplace);
+	if (szReplace != NULL) GlobalUnlock(ghszReplaceWord);
+	if (szWord != NULL) GlobalUnlock(ghszWord);
+	return result;
+#else
 	Assert( vpspl->hstack != NULL );
 	return WCallOtherStack( vpspl->lpfnFAddWordToCacheAux, vpspl->hstack, &ghszReplaceWord, 3 );
+#endif
 }
 
 

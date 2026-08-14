@@ -19,8 +19,8 @@ typedef struct _CABTABS
 	CABH cabh;
 	WORD sab;
 	CHAR **hszTabsPos;
-	int iAlignment;
-	int iLeader;
+	short iAlignment;
+	short iLeader;
 } CABTABS;
 typedef CABTABS **HCABTABS;
 #define cabiCABTABS Cabi((sizeof(CABTABS) + sizeof(WORD) - 1) / sizeof(WORD), 1)

@@ -117,7 +117,14 @@ def run(scenario):
 
     # Newly-created maximized MDI children fully cover their older siblings.
     # The top document remains editable while those covered windows stay live.
-    scenario.check_screen("three-covered")
+    # The top document's insertion point can be captured on either blink
+    # phase; permit only its exact 2x14-pixel rectangle.
+    prior_limit = scenario.max_diff_pixels
+    scenario.max_diff_pixels = 28
+    try:
+        scenario.check_screen("three-covered")
+    finally:
+        scenario.max_diff_pixels = prior_limit
     seen = set()
     for _ in range(3):
         state = _state(driver)

@@ -2282,5 +2282,3 @@ int edcDrp;
 		}
 	return fFalse;
 }
-
-

@@ -1,1 +1,9 @@
-DLG_CONST DLT dltTabs = { 0 };
+#pragma once
+
+/* Regenerated header from Opus/dlg/tabs.des.  The flat SDM runtime uses the
+   archived geometry and materializes the controls at run time. */
+extern BOOL FDlgTabs(DLM, TMC, WORD, WORD, WORD);
+DLG_CONST DLT dltTabs = {
+    { 4, 48, 203, 89 }, IDDTabs, tmcNull, FDlgTabs,
+    20, bdrSysMenu, { 0 }
+};

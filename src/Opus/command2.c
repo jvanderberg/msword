@@ -1962,8 +1962,6 @@ BCM bcm;
 	switch (bcm)
 		{
 		case imiOutline:
-		case imiSpelling:
-		case bcmSpellSelection:
 		case imiThesaurus:
 		case imiHyphenate:
 			return fFalse;
@@ -2545,4 +2543,3 @@ uns atm;
 	/* Finally, run the macro */
 	return CmdExecBcmKc(bcm, kcNil);
 }
-

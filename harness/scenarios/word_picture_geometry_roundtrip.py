@@ -98,7 +98,7 @@ def _probe_components(driver, checkpoint):
 
     pending = {
         (x, y)
-        for y in range(60, 180)
+        for y in range(80, 200)
         for x in range(15, 300)
         if color(*pixels[x, y]) is not None
     }
@@ -145,22 +145,22 @@ def run(scenario):
         _insert(original)
         # Select the first picture and Shift-drag its bottom-right handle to
         # scale it to roughly two-thirds size via Word's DragPicFrame path.
-        original.click(70, 95)
+        original.click(70, 115)
         original.wait_idle()
-        _drag(original, (116, 129), (86, 109), shift=True)
+        _drag(original, (116, 149), (86, 129), shift=True)
 
         original.key("end")
         _insert(original)
         # Select the second picture, then drag its right-middle handle left.
         # Without Shift this is an authentic crop, not a scale.
-        original.click(140, 100)
+        original.click(140, 120)
         original.wait_idle()
-        _drag(original, (182, 100), (128, 100))
+        _drag(original, (182, 120), (128, 120))
         # Clicking outside the picture is required to remove its colored drag
         # handles. Keyboard End can leave a graphics selection active, which
         # makes a pre-save pixel measurement differ from the reopened,
         # unselected rendering by one edge pixel.
-        original.click(300, 200)
+        original.click(300, 220)
         original.wait_idle()
 
         before = _probe_components(original, "formatted")

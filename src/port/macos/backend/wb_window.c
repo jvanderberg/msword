@@ -21,6 +21,23 @@ WBState g_wb;
 
 /* ---- init / core helpers ---------------------------------------------- */
 
+/* Cocoa runs its own tracking loop while the user drags a window edge.  SDL
+ * queues resize events from that loop, but Word's ordinary PeekMessage pump
+ * is not guaranteed to regain control until the drag ends.  Event watches
+ * run when SDL adds the event, so relay interactive resizes immediately.
+ * WBResizeScreen is idempotent; the later queued event becomes a no-op. */
+static int WBLiveResizeEventWatch(void *userdata, SDL_Event *event) {
+    (void)userdata;
+    if (event != NULL && event->type == SDL_WINDOWEVENT &&
+        (event->window.event == SDL_WINDOWEVENT_RESIZED ||
+         event->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) &&
+        g_wb.window != NULL &&
+        event->window.windowID == SDL_GetWindowID(g_wb.window)) {
+        WBResizeScreen((int)event->window.data1, (int)event->window.data2);
+    }
+    return 1;
+}
+
 void WBEnsureInit(void) {
     const char *env;
     if (g_wb.initialized) {
@@ -37,28 +54,48 @@ void WBEnsureInit(void) {
     }
     g_wb.screen_w = WB_DEFAULT_W;
     g_wb.screen_h = WB_DEFAULT_H;
-    g_wb.screen = SDL_CreateRGBSurfaceWithFormat(
-        0, g_wb.screen_w, g_wb.screen_h, 32, SDL_PIXELFORMAT_RGBA32);
-    if (g_wb.screen != NULL) {
-        /* This is a Win32-style opaque framebuffer.  Headed presentation
-         * must copy it byte-for-byte, not alpha-blend it; otherwise logical
-         * ROP output can differ from screenshots. */
-        SDL_SetSurfaceBlendMode(g_wb.screen, SDL_BLENDMODE_NONE);
-        SDL_FillRect(g_wb.screen, NULL,
-                     SDL_MapRGB(g_wb.screen->format, 255, 255, 255));
-    }
+    g_wb.render_scale = 1;
     /* Built-in USER control classes (wb_controls.c): minimal Win3.x-style
      * STATIC/BUTTON/EDIT/COMBOBOX/LISTBOX implementations. */
     WBRegisterBuiltinControls();
     if (!g_wb.headless) {
-        /* No SDL_WINDOW_ALLOW_HIGHDPI: the whole port renders into a
-         * point-sized software framebuffer blitted 1:1 via
-         * SDL_GetWindowSurface; a Retina pixel-sized surface would need a
-         * scale pass for zero visual gain. Crisp 1x, macOS scales. */
+        SDL_Surface *window_surface;
         g_wb.window = SDL_CreateWindow(
             "Microsoft Word", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-            g_wb.screen_w, g_wb.screen_h, SDL_WINDOW_RESIZABLE);
+            g_wb.screen_w, g_wb.screen_h,
+            SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+        window_surface = g_wb.window != NULL
+                             ? SDL_GetWindowSurface(g_wb.window)
+                             : NULL;
+        if (window_surface != NULL &&
+            window_surface->w >= g_wb.screen_w &&
+            window_surface->h >= g_wb.screen_h) {
+            int sx = window_surface->w / g_wb.screen_w;
+            int sy = window_surface->h / g_wb.screen_h;
+            if (sx == sy && sx >= 1 && sx <= 4) {
+                g_wb.render_scale = sx;
+            }
+        }
+        SDL_AddEventWatch(WBLiveResizeEventWatch, NULL);
+        SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
         SDL_StartTextInput();
+    }
+    env = getenv("WB_RENDER_SCALE");
+    if (env != NULL) {
+        int forced_scale = atoi(env);
+        if (forced_scale >= 1 && forced_scale <= 4) {
+            g_wb.render_scale = forced_scale;
+        }
+    }
+    g_wb.screen = SDL_CreateRGBSurfaceWithFormat(
+        0, g_wb.screen_w * g_wb.render_scale,
+        g_wb.screen_h * g_wb.render_scale, 32, SDL_PIXELFORMAT_RGBA32);
+    if (g_wb.screen != NULL) {
+        /* Opaque physical framebuffer. Word still sees logical coordinates;
+         * screen GDI maps them to render_scale-sized pixel cells. */
+        SDL_SetSurfaceBlendMode(g_wb.screen, SDL_BLENDMODE_NONE);
+        SDL_FillRect(g_wb.screen, NULL,
+                     SDL_MapRGB(g_wb.screen->format, 255, 255, 255));
     }
     WordDriverInit();
 }
@@ -66,6 +103,12 @@ void WBEnsureInit(void) {
 SDL_Surface *WBScreen(void) {
     WBEnsureInit();
     return g_wb.screen;
+}
+
+int WBRenderScale(const WBDC *dc) {
+    return dc != NULL && dc->is_screen && g_wb.render_scale > 1
+               ? g_wb.render_scale
+               : 1;
 }
 
 Uint32 WBMapColor(SDL_Surface *s, COLORREF c) {
@@ -141,6 +184,36 @@ int WBWindowFullyOccluded(const WBWindow *w) {
         }
     }
     return 0;
+}
+
+/* The SDL backend has one retained framebuffer rather than a compositor.
+ * When a popup disappears, removing it from hit testing is not enough: all
+ * visible windows under its old rectangle must repaint their contribution.
+ * Keep this screen-space operation shared by ShowWindow(SW_HIDE),
+ * DestroyWindow, hand-drawn menus, and popup controls. */
+void WBExposeRect(const RECT *screen_rect) {
+    WBWindow *w;
+    if (screen_rect == NULL) {
+        return;
+    }
+    for (w = g_wb.windows; w != NULL; w = w->next) {
+        RECT hit;
+        if (w->destroyed || !WBWindowVisible(w) ||
+            !WBRectIntersect(&hit, &w->rect, screen_rect)) {
+            continue;
+        }
+        if (w->dirty) {
+            if (hit.left < w->dirty_rect.left) w->dirty_rect.left = hit.left;
+            if (hit.top < w->dirty_rect.top) w->dirty_rect.top = hit.top;
+            if (hit.right > w->dirty_rect.right) w->dirty_rect.right = hit.right;
+            if (hit.bottom > w->dirty_rect.bottom)
+                w->dirty_rect.bottom = hit.bottom;
+        } else {
+            w->dirty = 1;
+            w->dirty_rect = hit;
+        }
+        w->erase_pending = 1;
+    }
 }
 
 BOOL IsIconic(HWND hwnd) {
@@ -374,6 +447,14 @@ HWND CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
         h = g_wb.screen_h;
     }
     if (h == CW_USEDEFAULT || h < 0) h = g_wb.screen_h;
+    /* Win16 combo templates include the closed field plus reserved dropdown
+     * list height in cy.  This backend creates the list as a separate popup;
+     * retaining the reserved height on the child window makes its transparent
+     * lower area occlude the ruler and neighboring dialog controls. */
+    if (win->cls != NULL && strcmp(win->cls->name, "COMBOBOX") == 0 &&
+        h > 20) {
+        h = 20;
+    }
     if (par != NULL && (style & WS_CHILD)) {
         x += (int)par->rect.left;
         y += (int)par->rect.top + WBMenuBarHeight(par);
@@ -417,6 +498,14 @@ HWND CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
         }
         win->wndproc(WBH(win), WM_SIZE, SIZE_RESTORED,
                      MAKELPARAM(w, h - WBMenuBarHeight(win)));
+    }
+    /* Word supplies its initial HMENU directly to CreateWindow. FSetMenu ran
+     * before vhwndApp existed and therefore never called the SetMenu shim.
+     * Publish that initial model after WM_CREATE, when Word's owner window is
+     * fully initialized. Without this, the classic strip is suppressed in a
+     * headed build but AppKit has no replacement menu at all. */
+    if (par == NULL && win->menu != NULL && WBUseNativeMenu()) {
+        WBMacNativeMenuSet(win, win->menu);
     }
     if (win->visible) {
         InvalidateRect(WBH(win), NULL, TRUE);
@@ -519,7 +608,6 @@ BOOL DestroyWindow(HWND hwnd) {
          * backend has no real z-buffer, so repaint every remaining visible
          * window overlapping the freed rect (dialogs, editor, chrome). */
         if (was_visible) {
-            WBWindow *c;
             /* Clear the retired pixels synchronously to the containing
              * window's background.  Some Word MDI parents validate their
              * WM_PAINT without drawing the now-empty band; leaving the old
@@ -534,28 +622,7 @@ BOOL DestroyWindow(HWND hwnd) {
                 FillRect((HDC)WBHandleEncode((void *)dc), &gone, bg);
                 WBDestroyDC(dc);
             }
-            for (c = g_wb.windows; c != NULL; c = c->next) {
-                RECT hit;
-                if (c->destroyed || !WBWindowVisible(c)) {
-                    continue;
-                }
-                if (WBRectIntersect(&hit, &c->rect, &gone)) {
-                    if (c->dirty) {
-                        if (hit.left < c->dirty_rect.left)
-                            c->dirty_rect.left = hit.left;
-                        if (hit.top < c->dirty_rect.top)
-                            c->dirty_rect.top = hit.top;
-                        if (hit.right > c->dirty_rect.right)
-                            c->dirty_rect.right = hit.right;
-                        if (hit.bottom > c->dirty_rect.bottom)
-                            c->dirty_rect.bottom = hit.bottom;
-                    } else {
-                        c->dirty = 1;
-                        c->dirty_rect = hit;
-                    }
-                    c->erase_pending = 1;
-                }
-            }
+            WBExposeRect(&gone);
             g_wb.present_dirty = 1;
         }
     }
@@ -567,10 +634,12 @@ BOOL DestroyWindow(HWND hwnd) {
 BOOL ShowWindow(HWND hwnd, int show) {
     WBWindow *w = WBWindowFromHandle(hwnd);
     BOOL was;
+    RECT gone;
     if (w == NULL) {
         return FALSE;
     }
     was = w->visible;
+    gone = w->rect;
     if (getenv("WB_TRACE") != NULL) {
         fprintf(stderr, "[trace] ShowWindow(%p [%s], %d)\n", (void *)hwnd,
                 w->cls != NULL ? w->cls->name : "?", show);
@@ -581,8 +650,11 @@ BOOL ShowWindow(HWND hwnd, int show) {
         if (w->wndproc != NULL) {
             w->wndproc(hwnd, WM_SHOWWINDOW, TRUE, 0);
         }
-    } else if (!w->visible && was && w->wndproc != NULL) {
-        w->wndproc(hwnd, WM_SHOWWINDOW, FALSE, 0);
+    } else if (!w->visible && was) {
+        if (w->wndproc != NULL) {
+            w->wndproc(hwnd, WM_SHOWWINDOW, FALSE, 0);
+        }
+        WBExposeRect(&gone);
     }
     return was;
 }
@@ -1047,6 +1119,29 @@ HWND FindWindowExW(HWND parent, HWND after, LPCWSTR cls, LPCWSTR title) {
 #define WB_LIVE_DC_MAX 64
 static WBDC *g_live_dcs[WB_LIVE_DC_MAX];
 
+static int WBStateSelectsObject(const WBDCState *state,
+                                const WBGdiObj *object) {
+    return state->pen == object || state->brush == object ||
+           state->font == object || state->bitmap == object;
+}
+
+/* DeleteObject must fail while an object is selected into a DC.  Saved DC
+ * states count too: RestoreDC must never resurrect a freed GDI object.  The
+ * live registry contains both window and memory DCs. */
+int WBGdiObjectIsSelected(const WBGdiObj *object) {
+    int i, saved;
+    if (object == NULL) return 0;
+    for (i = 0; i < WB_LIVE_DC_MAX; ++i) {
+        WBDC *dc = g_live_dcs[i];
+        if (dc == NULL) continue;
+        if (WBStateSelectsObject(&dc->s, object)) return 1;
+        for (saved = 0; saved < dc->save_count; ++saved) {
+            if (WBStateSelectsObject(&dc->saved[saved], object)) return 1;
+        }
+    }
+    return 0;
+}
+
 void WBRebaseWindowDCs(WBWindow *w, int dx, int dy) {
     int i;
     if (dx == 0 && dy == 0) {
@@ -1150,6 +1245,30 @@ void WBDestroyDC(WBDC *dc) {
     WBLowFree(dc);
 }
 
+/* Paint invalid windows synchronously during native live resize.  Waiting
+ * for the normal synthesized WM_PAINT path lets Cocoa stretch the preceding
+ * frame until its modal edge-drag loop exits.  EndPaint may invalidate a
+ * child that the parent overpainted, hence the bounded multi-pass walk. */
+static void WBPaintResizeFrame(void) {
+    int paints = 0;
+    int limit = WB_LIVE_DC_MAX * 4;
+    while (paints < limit) {
+        WBWindow *win;
+        for (win = g_wb.windows; win != NULL; win = win->next) {
+            if (win->dirty && !win->destroyed && win->wndproc != NULL &&
+                WBWindowVisible(win) && !WBWindowFullyOccluded(win)) {
+                break;
+            }
+        }
+        if (win == NULL) {
+            break;
+        }
+        win->wndproc(WBH(win), WM_PAINT, 0, 0);
+        paints++;
+    }
+    WBPresent();
+}
+
 /* Live-window resize: recreate the framebuffer at the new size and relay
  * out Word's chrome by resizing the top-level OpusApp window (MoveWindow →
  * WM_SIZE/SIZE_RESTORED, which AppWndProc handles natively).  Headless mode
@@ -1163,13 +1282,16 @@ void WBResizeScreen(int w, int h) {
         (w == g_wb.screen_w && h == g_wb.screen_h)) {
         return;
     }
-    ns = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_RGBA32);
+    ns = SDL_CreateRGBSurfaceWithFormat(
+        0, w * g_wb.render_scale, h * g_wb.render_scale, 32,
+        SDL_PIXELFORMAT_RGBA32);
     if (ns == NULL) {
         return;
     }
     SDL_FillRect(ns, NULL, SDL_MapRGB(ns->format, 255, 255, 255));
     if (g_wb.screen != NULL) {
-        SDL_BlitSurface(g_wb.screen, NULL, ns, NULL);
+        SDL_Rect dst = {0, 0, g_wb.screen->w, g_wb.screen->h};
+        SDL_BlitSurface(g_wb.screen, NULL, ns, &dst);
         SDL_FreeSurface(g_wb.screen);
     }
     g_wb.screen = ns;
@@ -1200,6 +1322,7 @@ void WBResizeScreen(int w, int h) {
         }
     }
     g_wb.present_dirty = 1;
+    WBPaintResizeFrame();
 }
 
 HDC GetDC(HWND hwnd) {
@@ -1427,11 +1550,25 @@ BOOL RedrawWindow(HWND hwnd, const RECT *update, HRGN region, UINT flags) {
 
 int WBScreenshot(const char *path) {
     SDL_Surface *s = WBScreen();
+    SDL_Surface *logical = NULL;
+    int ok;
     if (s == NULL) {
         return 0;
     }
-    return BmpWriteRgba(path, (const uint8_t *)s->pixels, s->w, s->h,
-                        s->pitch);
+    if (g_wb.render_scale > 1 && getenv("WB_SCREENSHOT_NATIVE") == NULL) {
+        SDL_Rect dst = {0, 0, g_wb.screen_w, g_wb.screen_h};
+        logical = SDL_CreateRGBSurfaceWithFormat(
+            0, g_wb.screen_w, g_wb.screen_h, 32, SDL_PIXELFORMAT_RGBA32);
+        if (logical == NULL || SDL_BlitScaled(s, NULL, logical, &dst) != 0) {
+            if (logical != NULL) SDL_FreeSurface(logical);
+            return 0;
+        }
+        s = logical;
+    }
+    ok = BmpWriteRgba(path, (const uint8_t *)s->pixels, s->w, s->h,
+                      s->pitch);
+    if (logical != NULL) SDL_FreeSurface(logical);
+    return ok;
 }
 
 /* ---- caret -------------------------------------------------------------- */

@@ -115,26 +115,29 @@ struct SI   /*  Statline Item */
 	{
 	int dch;  /* position where item is drawn */	
 
+	/* Microsoft C treated these legacy plain-int fields as unsigned. Clang
+	   otherwise sign-extends fic values 4..7 and isz values 8..15, making
+	   numeric/conditional/toggle fields fall through the paint switch. */
 	union /* need this whole silly union because one of the bitfields
 				has two names */
 		{
 		struct
 			{
-			int fic        : 3;  /* Field Identifier Code */
-			int fRightJust : 1;
-			int bwSls      : 5;  /* word offset of this item's field in SLS;
+			unsigned int fic        : 3;  /* Field Identifier Code */
+			unsigned int fRightJust : 1;
+			unsigned int bwSls      : 5;  /* word offset of this item's field in SLS;
 										used by sls-fields only (obviously) */
-			int iszStatic  : 4;  /* For static text fields, it is the isz
-									into rgszStatLine where we can find the
-									text to display; for indexed fields it
-									is an iszStart  */
-			int fHilite    : 1;  /* show text inverted */
+			unsigned int iszStatic  : 4;  /* For static text fields, it is the isz
+										into rgszStatLine where we can find the
+										text to display; for indexed fields it
+										is an iszStart  */
+			unsigned int fHilite    : 1;  /* show text inverted */
 			int            : 2;  /* spare */
 			};
 		struct
 			{
 			int            : 9;
-			int iszStart   : 4;  /* isz into rgszStatLine where the strings
+			unsigned int iszStart   : 4;  /* isz into rgszStatLine where the strings
 									that this field can display start */
 			int            : 3;
 			};
@@ -148,21 +151,21 @@ struct SI3   /*  Statline Item for Win 3 */
 		{
 		struct
 			{
-			int fic        : 3;  /* Field Identifier Code */
-			int fRightJust : 1;
-			int bwSls      : 5;  /* word offset of this item's field in SLS;
+			unsigned int fic        : 3;  /* Field Identifier Code */
+			unsigned int fRightJust : 1;
+			unsigned int bwSls      : 5;  /* word offset of this item's field in SLS;
 										used by sls-fields only (obviously) */
-			int iszStatic  : 4;  /* For static text fields, it is the isz
+			unsigned int iszStatic  : 4;  /* For static text fields, it is the isz
 									into rgszStatLine where we can find the
 									text to display; for indexed fields it
 									is an iszStart  */
-			int fHilite    : 1;  /* show text inverted */
+			unsigned int fHilite    : 1;  /* show text inverted */
 			int            : 2;  /* spare */
 			};
 		struct
 			{
 			int            : 9;
-			int iszStart   : 4;  /* isz into rgszStatLine where the strings
+			unsigned int iszStart   : 4;  /* isz into rgszStatLine where the strings
 									that this field can display start */
 			int            : 3;
 			};
@@ -437,4 +440,3 @@ typedef BYTE FT;					/* type: field type for InitStatLine */
 #define cchDig4			4
 
 #endif /* WIN23 */
-

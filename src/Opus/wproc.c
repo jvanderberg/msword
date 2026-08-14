@@ -63,6 +63,7 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #include "resource.h"
 #include "rareflag.h"
 #include "recorder.h"
+#include "automcr.h"
 
 #ifdef DEBUG
 #include "rerr.h"
@@ -107,6 +108,7 @@ struct CA       caTable;
 extern struct FTI vfti;
 extern char             (**vhgrpchr)[];
 extern int              vbchrMac;
+extern int OpusRulerKindSnapshot();
 extern struct STTB      **vhsttbFont;
 extern unsigned int     OpusUnicodeScalarAt();
 extern int              OpusQueueUnicodeWmChar();
@@ -436,6 +438,7 @@ void SaveMenuHelpContext(WPARAM, LPARAM, int);
 #define OPUS_X64_QUERY_DRIVER_UPDATE_RIBBON 108
 #define OPUS_X64_QUERY_DRIVER_EXEC_FORMAT 109
 #define OPUS_X64_QUERY_DRIVER_PACKED_CHAR 110
+#define WM_OPUS_OPEN_DROPPED_FILE (WM_APP + 0x352)
 #else
 LONG LMenuChar(HWND, WORD, LONG);
 #define FOpusCommandWParam(wParam) ((int) (wParam) >= 0)
@@ -839,6 +842,26 @@ LONG      lParam;
 	case WM_ACTIVATE:
 	case WM_ACTIVATEAPP:
 		return AppWndProcAct( hwnd, message, wParam,lParam );
+
+#ifdef OPUS_X64
+	case WM_OPUS_OPEN_DROPPED_FILE:
+		{
+		CHAR stDrop[ichMaxFile];
+		CHAR *szDrop = (CHAR *)lParam;
+		int cchDrop;
+		int doc;
+		if (szDrop == NULL)
+			return 0L;
+		cchDrop = CchSz(szDrop) - 1;
+		if (cchDrop <= 0 || cchDrop > 255 || cchDrop + 1 > ichMaxFile)
+			return 0L;
+		SzToSt(szDrop, stDrop);
+		if ((doc = DocOpenStDof(stDrop, dofNormal, NULL)) == docNil)
+			return 0L;
+		CmdRunAtmOnDoc(atmOpen, selCur.doc);
+		return 1L;
+		}
+#endif
 
 	case WM_MOUSEACTIVATE:
 		/* this keeps us from beeping unnecessarly when the application
@@ -1824,6 +1847,14 @@ LONG      lParam;
 			case 94:
 			case 95:
 			case 96:
+			case 111:
+			case 112:
+			case 113:
+			case 114:
+			case 115:
+			case 116:
+			case 117:
+			case 120:
 				{
 				CP cp = (CP)lParam;
 				if (cp < cp0 || cp >= CpMacDocEdit(selCur.doc))
@@ -1834,8 +1865,34 @@ LONG      lParam;
 				if (LOWORD(wParam) == 93) return (LRESULT)vpapFetch.dyaBefore;
 				if (LOWORD(wParam) == 94) return (LRESULT)vpapFetch.dyaAfter;
 				if (LOWORD(wParam) == 95) return (LRESULT)vpapFetch.brcBottom;
-				return (LRESULT)(vpapFetch.fKeepFollow != 0);
+				if (LOWORD(wParam) == 96)
+					return (LRESULT)(vpapFetch.fKeepFollow != 0);
+				if (LOWORD(wParam) == 111) return (LRESULT)vpapFetch.stc;
+				if (LOWORD(wParam) == 112) return (LRESULT)vpapFetch.dxaRight;
+				if (LOWORD(wParam) == 113) return (LRESULT)vpapFetch.dxaLeft1;
+				if (LOWORD(wParam) == 114) return (LRESULT)vpapFetch.dyaLine;
+				if (LOWORD(wParam) == 115) return (LRESULT)vpapFetch.itbdMac;
+				if (vpapFetch.itbdMac <= 0) return (LRESULT)-1;
+				if (LOWORD(wParam) == 116)
+					return (LRESULT)vpapFetch.rgdxaTab[0];
+				if (LOWORD(wParam) == 117)
+					return (LRESULT)(unsigned char)vpapFetch.rgtbd[0];
+				{
+				int itbd;
+				unsigned long signature = 0;
+				for (itbd = 0; itbd < vpapFetch.itbdMac && itbd < 8; ++itbd)
+					signature |= ((unsigned long)(
+						(unsigned char)vpapFetch.rgtbd[itbd] & 7)) << (itbd * 3);
+				return (LRESULT)signature;
 				}
+				}
+			case 118:
+				/* Driver-only complete repaint: discard cached display lines so
+				 * the following WM_PAINT reformats from document properties. */
+				TrashWw(selCur.ww);
+				return (LRESULT)fTrue;
+			case 121:
+				return (LRESULT)OpusRulerKindSnapshot();
 			case 97:
 				return (LRESULT)PdodMother(selCur.doc)->dop.xaPage;
 			case 98:

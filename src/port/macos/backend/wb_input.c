@@ -6,6 +6,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "wb_internal.h"
 
@@ -17,6 +21,7 @@
 #define OPUS_X64_QUERY_DRIVER_UPDATE_RIBBON 108
 #define OPUS_X64_QUERY_DRIVER_EXEC_FORMAT 109
 #define OPUS_X64_QUERY_DRIVER_PACKED_CHAR 110
+#define OPUS_X64_QUERY_DRIVER_TRASH_DISPLAY 118
 
 static int WBInputTraceEnabled(void) {
     static int initialized;
@@ -78,6 +83,8 @@ static int WBVkFromSDLKey(SDL_Keycode sym) {
         return VK_SHIFT;
     case SDLK_LCTRL:
     case SDLK_RCTRL:
+    case SDLK_LGUI:
+    case SDLK_RGUI:
         return VK_CONTROL;
     case SDLK_LALT:
     case SDLK_RALT:
@@ -351,6 +358,65 @@ static WBWindow *WBMouseTarget(int x, int y) {
     return WBHitTest(x, y);
 }
 
+/* Word predates WM_MOUSEWHEEL.  Its document panes own one or more custom
+ * OpusRSB children, which in turn normally send WM_VSCROLL to their parent.
+ * Route wheel notches through that same contract so the engine's existing
+ * line-scroll path is used. */
+static WBWindow *WBVerticalScrollFor(WBWindow *hit, WBWindow **owner) {
+    WBWindow *ancestor, *child;
+    if (owner != NULL) *owner = NULL;
+    for (ancestor = hit; ancestor != NULL; ancestor = ancestor->parent) {
+        if (ancestor->cls != NULL &&
+            strcasecmp(ancestor->cls->name, "OpusRSB") == 0 &&
+            (ancestor->style & SBS_VERT) != 0 && ancestor->parent != NULL) {
+            if (owner != NULL) *owner = ancestor->parent;
+            return ancestor;
+        }
+        for (child = g_wb.windows; child != NULL; child = child->next) {
+            if (child->destroyed || !child->visible ||
+                child->parent != ancestor || child->cls == NULL ||
+                strcasecmp(child->cls->name, "OpusRSB") != 0 ||
+                (child->style & SBS_VERT) == 0 ||
+                (child->style & SBS_SIZEBOX) != 0) {
+                continue;
+            }
+            /* Split boxes share the class; a real vertical scrollbar is
+             * substantially taller than it is wide. */
+            if (child->rect.bottom - child->rect.top <=
+                child->rect.right - child->rect.left) {
+                continue;
+            }
+            if (owner != NULL) *owner = ancestor;
+            return child;
+        }
+    }
+    return NULL;
+}
+
+static int WBRouteDocumentWheel(WBWindow *hit, int delta) {
+    WBWindow *owner = NULL;
+    WBWindow *scroll = WBVerticalScrollFor(hit, &owner);
+    int code, lines, i;
+    if (scroll == NULL || owner == NULL || delta == 0) {
+        return 0;
+    }
+    code = delta > 0 ? SB_LINEUP : SB_LINEDOWN;
+    lines = 3 * (delta > 0 ? delta : -delta) / WHEEL_DELTA;
+    if (lines < 1) lines = 1;
+    if (WBInputTraceEnabled()) {
+        fprintf(stderr,
+                "[input] wheel delta=%d code=%d lines=%d hit=%s owner=%s\n",
+                delta, code, lines,
+                hit->cls != NULL ? hit->cls->name : "?",
+                owner->cls != NULL ? owner->cls->name : "?");
+    }
+    for (i = 0; i < lines; ++i) {
+        WBPostMessage(owner, WM_VSCROLL, MAKEWPARAM(code, 0),
+                      (LPARAM)(LONG_PTR)WBH(scroll));
+    }
+    return 1;
+}
+
 BOOL GetCursorPos(POINT *out) {
     WBEnsureInit();
     if (out == NULL) {
@@ -543,7 +609,12 @@ enum {
 static unsigned WBSDLModifiers(SDL_Keymod mods) {
     unsigned state = 0;
     if (mods & KMOD_SHIFT) state |= WB_SDL_MOD_SHIFT;
-    if (mods & KMOD_CTRL) state |= WB_SDL_MOD_CTRL;
+    /* Word's accelerator tables use the Windows Ctrl bit.  On macOS the
+     * application-shortcut modifier is Command, so fold either physical
+     * Control or Command into that one logical state.  Treating them as a
+     * union also avoids a false Ctrl-up when both are held and one is
+     * released. */
+    if (mods & (KMOD_CTRL | KMOD_GUI)) state |= WB_SDL_MOD_CTRL;
     if (mods & KMOD_ALT) state |= WB_SDL_MOD_ALT;
     return state;
 }
@@ -613,11 +684,105 @@ static void WBPostChar(unsigned ch) {
         return;
     }
     /* Menus are modal: no WM_CHARs leak to the app while one is up. Alt-held
-     * text input (macOS Option produces composed chars) is swallowed too. */
-    if (WBMenuTrackActive() || g_alt_down) {
+     * text input (macOS Option produces composed chars) is swallowed too,
+     * as is any text event SDL may pair with a Command/Ctrl accelerator. */
+    if (WBMenuTrackActive() || g_alt_down ||
+        (g_sdl_mod_state & WB_SDL_MOD_CTRL) != 0) {
         return;
     }
     WBPostMessage(target, WM_CHAR, (WPARAM)ch, 1);
+}
+
+static WBWindow *WBAppWindow(void) {
+    WBWindow *w;
+    WBWindow *app = NULL;
+    for (w = g_wb.windows; w != NULL; w = w->next) {
+        if (!w->destroyed && w->parent == NULL && w->cls != NULL &&
+            strcmp(w->cls->name, "OpusApp") == 0) {
+            app = w;
+        }
+    }
+    return app;
+}
+
+static int WBDropBlockedByModalUI(void) {
+    WBWindow *w;
+    if (WBCommonDialogActive()) {
+        return 1;
+    }
+    for (w = g_wb.windows; w != NULL; w = w->next) {
+        if (!w->destroyed && WBWindowVisible(w) && w->cls != NULL &&
+            strcmp(w->cls->name, "OpusSdmDialog") == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Finder supplies SDL_DROPFILE as a UTF-8 filesystem path. Canonicalizing it
+ * here gives Word the same absolute host path used by its File Open dialog
+ * and prevents a later cwd change from retargeting the drop. The original
+ * engine's Pascal string has a one-byte length, so reject paths it cannot
+ * represent instead of truncating them into another file. */
+int WBOpenDroppedFile(const char *path) {
+    char canonical[PATH_MAX];
+    const char *base, *extension;
+    struct stat st;
+    WBWindow *app, *w, *new_pane = NULL;
+    HWND previous_active;
+    LRESULT opened;
+
+    if (path == NULL || path[0] == '\0' || realpath(path, canonical) == NULL ||
+        stat(canonical, &st) != 0 || !S_ISREG(st.st_mode) ||
+        strlen(canonical) > 255 || WBDropBlockedByModalUI()) {
+        return 0;
+    }
+    base = strrchr(canonical, '/');
+    base = base != NULL ? base + 1 : canonical;
+    extension = strrchr(base, '.');
+    if (extension == NULL || strcasecmp(extension, ".doc") != 0) {
+        return 0;
+    }
+    app = WBAppWindow();
+    if (app == NULL || app->wndproc == NULL) {
+        return 0;
+    }
+
+    WBMenuTrackCancel();
+    if (!g_wb.headless && g_wb.window != NULL) {
+        if (g_wb.minimized) {
+            SDL_RestoreWindow(g_wb.window);
+            g_wb.minimized = 0;
+        }
+        SDL_RaiseWindow(g_wb.window);
+    }
+    BringWindowToTop(WBH(app));
+    previous_active = SetActiveWindow(WBH(app));
+    if (previous_active != WBH(app)) {
+        SendMessageA(WBH(app), WM_ACTIVATEAPP, TRUE, 0);
+        SendMessageA(WBH(app), WM_ACTIVATE, 1, 0);
+    }
+    opened = SendMessageA(WBH(app), WM_OPUS_OPEN_DROPPED_FILE, 0,
+                          (LPARAM)(LONG_PTR)canonical);
+    if (!opened) {
+        return 0;
+    }
+
+    /* DocOpen normally focuses its newly created pane. Retain that contract
+     * even if Cocoa delivered the drop immediately after an activation
+     * transition and Word declined the first SetFocus during layout. */
+    for (w = g_wb.windows; w != NULL; w = w->next) {
+        if (!w->destroyed && w->cls != NULL &&
+            strcmp(w->cls->name, "OpusWwd") == 0) {
+            new_pane = w;
+        }
+    }
+    if (new_pane != NULL && g_wb.focus != new_pane) {
+        SetFocus(WBH(new_pane));
+    } else if (new_pane == NULL && g_wb.focus == NULL) {
+        SetFocus(WBH(app));
+    }
+    return 1;
 }
 
 /* ---- SDL events --------------------------------------------------------- */
@@ -657,8 +822,24 @@ void WBHandleSDLEvent(const SDL_Event *ev) {
         }
         break;
     }
+    case SDL_DROPFILE:
+        if (ev->drop.file != NULL) {
+            if (!g_wb.headless) {
+                WBOpenDroppedFile(ev->drop.file);
+            }
+            SDL_free(ev->drop.file);
+        }
+        break;
+    case SDL_DROPTEXT:
+        /* Text drops are not document opens, but SDL transfers ownership of
+         * the payload for every DROP event. */
+        if (ev->drop.file != NULL) {
+            SDL_free(ev->drop.file);
+        }
+        break;
     case SDL_WINDOWEVENT:
         switch (ev->window.event) {
+        case SDL_WINDOWEVENT_RESIZED:
         case SDL_WINDOWEVENT_SIZE_CHANGED:
             WBResizeScreen((int)ev->window.data1, (int)ev->window.data2);
             break;
@@ -692,15 +873,37 @@ void WBHandleSDLEvent(const SDL_Event *ev) {
     case SDL_MOUSEWHEEL: {
         /* WM_MOUSEWHEEL to the window under the cursor (wheel events carry
          * no position; ask SDL for the current pointer). */
-        int mx = 0, my = 0;
+        static double wheel_remainder;
+        int mx = g_wb.cursor_x, my = g_wb.cursor_y;
         WBWindow *target;
-        SDL_GetMouseState(&mx, &my);
+        double wheel_y;
+        int notches;
         target = WBMouseTarget(mx, my);
         if (target != NULL) {
-            int delta = ev->wheel.y * 120;
-            WBPostMessage(target, WM_MOUSEWHEEL,
-                          MAKEWPARAM(0, (WORD)(short)delta),
-                          MAKELPARAM(mx, my));
+            /* preciseY preserves trackpad motion that has not yet reached a
+             * whole SDL notch. direction normalizes macOS natural scrolling
+             * so positive always means scroll the document upward. */
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+            wheel_y = ev->wheel.preciseY;
+            if (wheel_y == 0.0) wheel_y = (double)ev->wheel.y;
+#else
+            wheel_y = (double)ev->wheel.y;
+#endif
+            if (ev->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) {
+                wheel_y = -wheel_y;
+            }
+            wheel_remainder += wheel_y;
+            notches = (int)wheel_remainder;
+            wheel_remainder -= notches;
+            if (notches == 0) break;
+            {
+            int delta = notches * WHEEL_DELTA;
+            if (!WBRouteDocumentWheel(target, delta)) {
+                WBPostMessage(target, WM_MOUSEWHEEL,
+                              MAKEWPARAM(0, (WORD)(short)delta),
+                              MAKELPARAM(mx, my));
+            }
+            }
         }
         break;
     }
@@ -766,7 +969,10 @@ static int WBVkFromName(const char *name) {
 
 static void WBDriverKey(const WordDriverEvent *cmd) {
     int vk = WBVkFromName(cmd->key);
-    int ctrl = strstr(cmd->mods, "ctrl") != NULL;
+    int ctrl = strstr(cmd->mods, "ctrl") != NULL ||
+               strstr(cmd->mods, "cmd") != NULL ||
+               strstr(cmd->mods, "command") != NULL ||
+               strstr(cmd->mods, "meta") != NULL;
     int shift = strstr(cmd->mods, "shift") != NULL;
     int alt = strstr(cmd->mods, "alt") != NULL;
     int down = strcmp(cmd->action, "up") != 0;
@@ -817,6 +1023,17 @@ static void WBDriverMouse(const WordDriverEvent *cmd) {
             SDL_SetWindowSize(g_wb.window, cmd->x, cmd->y);
         }
         WBResizeScreen(cmd->x, cmd->y);
+    } else if (strcmp(cmd->action, "wheel") == 0) {
+        SDL_Event event;
+        memset(&event, 0, sizeof(event));
+        event.type = SDL_MOUSEWHEEL;
+        event.wheel.type = SDL_MOUSEWHEEL;
+        event.wheel.y = cmd->y;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+        event.wheel.preciseY = (float)cmd->y;
+#endif
+        event.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
+        WBHandleSDLEvent(&event);
     } else if (strcmp(cmd->action, "move") == 0) {
         WBPostMouse(cmd->x, cmd->y, WM_MOUSEMOVE, 0, 0);
     } else if (strcmp(cmd->action, "down") == 0) {
@@ -839,7 +1056,9 @@ static void WBDriverReplyState(void) {
     WBWindow *pane = NULL;
     WBWindow *it;
     const char *focus_class = "nil";
-    char reply[576];
+    char reply[768];
+    int status[13] = {0};
+    extern int OpusStatusLineSnapshot(int *, int) __attribute__((weak));
 
     if (g_wb.focus != NULL && !g_wb.focus->destroyed &&
         g_wb.focus->cls != NULL &&
@@ -862,11 +1081,16 @@ static void WBDriverReplyState(void) {
         WordDriverReplyError("document pane not found");
         return;
     }
+    if (OpusStatusLineSnapshot != NULL)
+        OpusStatusLineSnapshot(status, 13);
     snprintf(reply, sizeof(reply),
              "{\"ok\":true,\"cpFirst\":%ld,\"cpLim\":%ld,"
              "\"fIns\":%ld,\"fOn\":%ld,\"fHidden\":%ld,"
              "\"xpFirst\":%ld,\"xpLim\":%ld,\"xw\":%ld,"
              "\"yw\":%ld,\"dyp\":%ld,\"docCpMac\":%ld,"
+             "\"statusPage\":%d,\"statusSection\":%d,"
+             "\"statusPageInDoc\":%d,\"statusPageCount\":%d,"
+             "\"statusAt\":%d,\"statusLine\":%d,\"statusColumn\":%d,"
              "\"focusClass\":\"%s\"}",
              (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 0, 0),
              (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 1, 0),
@@ -879,6 +1103,8 @@ static void WBDriverReplyState(void) {
              (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 7, 0),
              (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 8, 0),
              (long)SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 41, 0),
+             status[0], status[1], status[2], status[3], status[4],
+             status[5], status[6],
              focus_class);
     WordDriverReply(reply);
 }
@@ -886,9 +1112,11 @@ static void WBDriverReplyState(void) {
 static void WBDriverReplyProps(int cp) {
     WBWindow *pane = NULL;
     WBWindow *it;
-    char reply[384];
+    char reply[640];
     long packed, char_code, bold, italic, underline, font_size;
-    long alignment, left_indent;
+    long alignment, left_indent, right_indent, first_line_indent;
+    long style_code, line_spacing, tab_count, first_tab, first_tab_descriptor;
+    long tab_descriptor_signature, ruler_kind;
     if (g_wb.focus != NULL && !g_wb.focus->destroyed &&
         g_wb.focus->cls != NULL &&
         strcmp(g_wb.focus->cls->name, "OpusWwd") == 0) {
@@ -925,14 +1153,37 @@ static void WBDriverReplyProps(int cp) {
         WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 91, (LPARAM)cp);
     left_indent = (long)SendMessageA(
         WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 92, (LPARAM)cp);
-    char_code = (long)SendMessageA(
-        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 69, (LPARAM)cp);
+    style_code = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 111, (LPARAM)cp);
+    right_indent = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 112, (LPARAM)cp);
+    first_line_indent = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 113, (LPARAM)cp);
+    line_spacing = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 114, (LPARAM)cp);
+    tab_count = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 115, (LPARAM)cp);
+    first_tab = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 116, (LPARAM)cp);
+    first_tab_descriptor = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 117, (LPARAM)cp);
+    tab_descriptor_signature = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 120, (LPARAM)cp);
+    ruler_kind = (long)SendMessageA(
+        WBH(pane), WM_OPUS_X64_QUERY_SELECTION, 121, (LPARAM)cp);
     snprintf(reply, sizeof(reply),
              "{\"ok\":true,\"cp\":%d,\"charCode\":%ld,\"bold\":%ld,\"italic\":%ld,"
              "\"underline\":%ld,\"fontSizeHalfPoints\":%ld,"
-             "\"alignment\":%ld,\"leftIndentTwips\":%ld}",
+             "\"alignment\":%ld,\"styleCode\":%ld,"
+             "\"leftIndentTwips\":%ld,\"rightIndentTwips\":%ld,"
+             "\"firstLineIndentTwips\":%ld,\"lineSpacingTwips\":%ld,"
+             "\"tabCount\":%ld,\"firstTabTwips\":%ld,"
+             "\"firstTabDescriptor\":%ld,"
+             "\"tabDescriptorSignature\":%ld,\"rulerKind\":%ld}",
              cp, char_code, bold, italic, underline, font_size,
-             alignment, left_indent);
+             alignment, style_code, left_indent, right_indent,
+             first_line_indent, line_spacing, tab_count, first_tab,
+             first_tab_descriptor, tab_descriptor_signature, ruler_kind);
     WordDriverReply(reply);
 }
 
@@ -941,6 +1192,7 @@ int WBDriverEngineSettled(void) {
     WBWindow *it;
     int hidden;
     int ribbon;
+    extern int OpusStatusLineSettled(void) __attribute__((weak));
     static int last_hidden = -1;
     static int last_ribbon = -1;
 
@@ -950,6 +1202,16 @@ int WBDriverEngineSettled(void) {
      * is awaiting input. Queue and paint cleanliness still gate readiness. */
     if (WBCommonDialogActive()) {
         return 1;
+    }
+    /* Native SDM dialogs also run a nested message loop.  The document's
+     * pending selection/ribbon flags cannot be serviced by Word's outer
+     * idle loop until the dialog closes, so they must not make the driver
+     * declare a stable, responsive dialog permanently "unsettled". */
+    for (it = g_wb.windows; it != NULL; it = it->next) {
+        if (!it->destroyed && WBWindowVisible(it) && it->cls != NULL &&
+            strcmp(it->cls->name, "OpusSdmDialog") == 0) {
+            return 1;
+        }
     }
 
     if (g_wb.focus != NULL && !g_wb.focus->destroyed &&
@@ -982,7 +1244,8 @@ int WBDriverEngineSettled(void) {
         last_hidden = hidden;
         last_ribbon = ribbon;
     }
-    return !hidden && !ribbon;
+    return !hidden && !ribbon &&
+           (OpusStatusLineSettled == NULL || OpusStatusLineSettled());
 }
 
 void WBHandleDriverEvent(void *driver_event) {
@@ -1061,16 +1324,44 @@ void WBHandleDriverEvent(void *driver_event) {
         break;
     }
     case WORD_DRIVER_REPAINT: {
-        WBWindow *focus = g_wb.focus;
-        if (focus == NULL || focus->destroyed || !focus->visible) {
+        WBWindow *pane = NULL;
+        WBWindow *it;
+        for (it = g_wb.windows; it != NULL; it = it->next) {
+            if (!it->destroyed && WBWindowVisible(it) && it->cls != NULL &&
+                strcmp(it->cls->name, "OpusWwd") == 0) {
+                pane = it;
+                break;
+            }
+        }
+        if (pane == NULL ||
+            SendMessageA(WBH(pane), WM_OPUS_X64_QUERY_SELECTION,
+                         OPUS_X64_QUERY_DRIVER_TRASH_DISPLAY, 0) == 0) {
             WordDriverReplyError("focused view repaint failed");
             break;
         }
-        InvalidateRect(WBH(focus), NULL, TRUE);
-        UpdateWindow(WBH(focus));
+        InvalidateRect(WBH(pane), NULL, TRUE);
+        UpdateWindow(WBH(pane));
         WordDriverReplyOk();
         break;
     }
+    case WORD_DRIVER_NATIVE_MENU:
+        if (strcmp(cmd->action, "snapshot") == 0) {
+            char reply[8192];
+            if (WBMacNativeMenuSnapshot(reply, sizeof(reply))) {
+                WordDriverReply(reply);
+            } else {
+                WordDriverReplyError("native macOS menu is unavailable");
+            }
+        } else if (strcmp(cmd->action, "invoke") == 0) {
+            if (WBMacNativeMenuInvokePath(cmd->text)) {
+                WordDriverReplyOk();
+            } else {
+                WordDriverReplyError("native macOS menu item was not found");
+            }
+        } else {
+            WordDriverReplyError("invalid native menu action");
+        }
+        break;
     case WORD_DRIVER_WAIT_IDLE:
         /* Replied by WBPumpOnce once queue empty + all windows clean have
          * held for the settle window (see wb_message.c). */

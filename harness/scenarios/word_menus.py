@@ -37,8 +37,8 @@ def _assert_restored(before, after, what):
             f"(diff bbox {bbox})")
 
 
-def _check_closed_screen(scenario, checkpoint):
-    """Golden-check menu closure while ignoring only the caret blink phase."""
+def _check_screen_ignoring_caret(scenario, checkpoint):
+    """Golden-check a menu screen while ignoring only the caret blink phase."""
     outcome = scenario.check_screen(checkpoint)
     result = outcome.result
     if result is not None and not result.matches and result.diff_bbox is not None:
@@ -51,12 +51,15 @@ def _check_closed_screen(scenario, checkpoint):
 def run(scenario):
     d = scenario.driver
 
+    # Include the first live status-line update in both sides of each
+    # open/close comparison.
+    d.wait_idle()
     for what, (x, y), tag in (("File menu", FILE_MENU, "file"),
                               ("Edit menu", EDIT_MENU, "edit")):
         before = _capture(scenario, f"{tag}-before")
         d.click(x, y)
-        scenario.check_screen(f"{tag}-menu")
+        _check_screen_ignoring_caret(scenario, f"{tag}-menu")
         d.key("escape")
-        _check_closed_screen(scenario, f"{tag}-menu-closed")
+        _check_screen_ignoring_caret(scenario, f"{tag}-menu-closed")
         after = _capture(scenario, f"{tag}-after")
         _assert_restored(before, after, what)

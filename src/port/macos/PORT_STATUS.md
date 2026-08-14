@@ -1,6 +1,6 @@
 # Word for Windows 1.1a → native macOS port — status
 
-_Checkpoint: 2026-08-12. The port has been folded onto `origin/main` in
+_Checkpoint: 2026-08-13. The port has been folded onto `origin/main` in
 worktree `serious-dog`; continuation branch `macos-port-continuation`._
 
 Native macOS port of Microsoft Word 1.1a ("Opus"), built from the
@@ -33,18 +33,115 @@ spirit; all adaptation lives at the port boundary.
   truthfully exposed a separate Save As modal-idle deadlock: the nested common
   dialog cannot run Word's outer `FIdle` while it awaits a path. The backend
   now bypasses only that unreachable document semantic gate while a common
-  dialog is active, retaining queue/paint settling. Build and fast checks pass;
-  a focused round-trip rerun and full 20-scenario rerun remain required before
-  restoring the current-tree 20/20 claim. The current blocker is operational,
-  not a known repo failure: this clone's local changes are still uncommitted,
-  and the present tool session cannot complete the required authentic-harness
-  reruns, `git commit`, `git push`, or remote-build follow-through because
-  sandbox escalation was denied after the account hit its approval/usage limit.
+  dialog is active, retaining queue/paint settling. The focused fresh-process
+  Save/Open round-trip and the complete 22-scenario / 32-checkpoint Word
+  harness pass on the continuation branch. The menu scenario now treats the
+  insertion caret's documented 2x14 blink-phase delta consistently for both
+  open and closed menu captures; this removed a 28-pixel harness-only flake.
 
 - **Engine: 190/190 translation units compile** under clang on macOS, plus
   the 19-file `opus_x64_runtime` layer. `libopus_engine.a` builds.
 - **`WORD1` links** (native arm64) against the SDL2 backend + weak stub
   layer.
+- **Formal `.app` packaging is available:** the `package_macos` target creates
+  an ad-hoc-signed, self-contained Apple Silicon app with a macOS 13 minimum,
+  generated icon, native SDL2/SDL2_ttf libraries, and no Homebrew runtime
+  references. It
+  also creates a checksummed ZIP whose sibling `Demo Documents/` directory
+  contains five historical Word files; no demo document is stored in the app.
+  CI builds pinned SDL sources and publishes the ZIP and checksum. The packaged
+  executable completes smoke and Save/Open scenario behavior, but native SDL2
+  rasterizes 1,822 static chrome/text pixels differently from the existing
+  sdl2-compat goldens; a dedicated native-SDL visual baseline remains follow-up
+  work rather than silently blessing renderer-specific changes.
+- **Native-density Retina rendering is implemented:** headed windows opt into
+  SDL high-DPI backing surfaces. Word, input, layout metrics, screenshots, and
+  the headless oracle remain in logical coordinates, while screen GDI
+  primitives and SDL_ttf glyphs rasterize directly into the physical backing
+  pixels. This replaces the first presentation-only prototype, which merely
+  enlarged the 1x raster and left text fuzzy. A headed probe measures a
+  1024x768 logical window with a 2048x1536 render/backing surface. The backend
+  selftest asserts unchanged logical font metrics, native subpixel detail (not
+  uniform duplicated 2x2 cells), fallback scaling, and caret geometry. The
+  complete 22-scenario / 32-checkpoint 1x oracle still passes; focused forced-2x
+  menu, selection/caret, scrolling, document, and MDI runs complete with only
+  the expected renderer-pixel differences. Set `WB_PRESENT_TRACE=1` to log the
+  live backing scale.
+- **Native interaction gaps in the ribbon, resize, and scrolling are fixed:**
+  font and point-size combo popups now use the top-level window as their owner,
+  keeping their listboxes above the later-created document pane; the focused
+  harness selects Courier and applies 14 pt through the real mouse path.
+  Interactive `SDL_WINDOWEVENT_RESIZED` notifications are handled from an SDL
+  event watch during Cocoa's modal edge-drag loop, with synchronous Word
+  relayout, dirty-window paint, and presentation instead of stretching the old
+  frame until release. Wheel and trackpad deltas (including natural-scroll
+  direction and fractional accumulation) route through Word's custom vertical
+  `OpusRSB` contract at three lines per notch. macOS thumb drags emit and handle
+  `SB_THUMBTRACK`; the integration scenario captures the document while the
+  button is still held and proves the viewport has already moved.
+- **macOS application shortcuts and classic menu mnemonics are wired:** SDL's
+  left/right Command modifiers feed Word's original Ctrl-based accelerator
+  table, so Command-Z/A/C/X/V and the rest of the engine's assigned shortcuts
+  retain their normal command legality and undo behavior. Physical Control
+  remains compatible, including when both modifiers overlap. Option/Alt plus
+  a top-level `&` mnemonic opens that menu, and the next mnemonic selects its
+  popup command. Backend and engine-level regressions cover physical
+  Command-Z, real undo, Command-A/V, Option-E, and Edit's `&Copy` command.
+- **Headed macOS builds use the native application menu bar:** Word's original
+  `HMENU` remains the command/state authority, while an AppKit bridge mirrors
+  its hierarchy, enabled/check state, and Command-key equivalents into the
+  system menu bar and dispatches the same `WM_COMMAND` messages. The embedded
+  Win16 menu remains available for headless regression tests and through the
+  explicit `WB_CLASSIC_MENU=1` compatibility switch. The application-menu
+  About item now invokes Word's original About command instead of AppKit's
+  generic panel. Its complete archived dialog shows product/version/copyright,
+  conventional and expanded memory, math co-processor, and disk-space rows;
+  corrected 64-bit CAB handle offsets restore every string, and native macOS
+  VM statistics supply the live free-memory value.
+- **The complete original ruler-formatting band is restored:** the x64 template
+  had moved its Style selector, alignment, spacing, indentation, tab, and ruler
+  mode controls to x=4096 on the assumption that an optional Word 95 toolbar
+  would mirror them. Production macOS deliberately keeps that overlay off, so
+  the controls were invisible and the ruler was compressed. The original
+  Win3 positions and 28-unit height are active again, with the ruler scale
+  immediately below. A focused visual regression locks both the two-level
+  chrome and the expanded About dialog.
+- **Format Character and Format Tabs are operational and regression-tested:**
+  the reconstructed Character dialog now opens with sane Times Roman 10-point
+  defaults, presents editable font/size controls and grouped style choices,
+  and applies real engine formatting to typed and selected text. The Tabs
+  dialog no longer dereferences a missing Win16 ruler or uses placeholder SDM
+  data; Set, Clear, Clear All, alignment, leader, OK, and Cancel flow through
+  Word's original tab engine. Focus returns to the document after either
+  modal dialog.
+- **Popup teardown repaints exposed content:** hiding or destroying child and
+  popup windows invalidates the newly exposed area, combo lists repaint their
+  owner on close, and classic menus restore their saved background while
+  Word's outer update loop is suspended. Editable combos accept keyboard
+  input and radio groups now honor Win16 `WS_GROUP` boundaries.
+- **Spelling uses the native macOS service:** `NSSpellChecker` supplies word
+  detection, suggestions, learned words, and ignored words to Word's original
+  Spelling dialog and Change/Ignore/Add/Undo workflow. The focused scenario
+  corrects `teh` to `the` and verifies Command-Z restores it. Thesaurus stays
+  disabled: macOS exposes definitions but no public synonym-replacement API,
+  and the historical thesaurus DLL/data engine is absent, so the port does not
+  pretend that definitions are equivalent to Word's thesaurus operation.
+- **The bottom status line now paints and tracks its live fields:** Clang
+  treated Word's 3/4-bit field identifiers as signed, turning numeric and
+  indexed status items into negative switch values. The metadata is now
+  explicitly unsigned; Section, At, Line, Column, and toggle fields render,
+  and Column follows caret movement. The macOS fallback retains already-known
+  section/column values when printer-dependent pagination is unavailable, and
+  the driver waits for the lower-priority status update before screenshots.
+- **Headed windows accept Finder `.doc` drops:** SDL file-drop payloads are
+  canonicalized and validated, modal/unsupported/oversized drops are rejected,
+  and valid documents enter Word's ordinary `DocOpenStDof` path with normal
+  activation, focus, MRU, and Open auto-macro behavior.
+- **File Open remembers its last successful directory:** visiting a valid
+  directory survives Cancel, a successful absolute Open updates the location,
+  and a failed navigation does not displace it. Save As keeps independent
+  history. A focused regression covers navigation, cancellation, invalid
+  paths, absolute opens, and subsequent basename-only opens.
 - **WORD IS EDITING TEXT (2026-08-11).** Full boot into the main message
   loop; the `word_smoke` harness scenario types two paragraphs into the
   real engine and validates screenshots against blessed goldens
@@ -71,7 +168,7 @@ spirit; all adaptation lives at the port boundary.
   per-character `dx` advances, so whole-run SDL_ttf kerning must not be
   substituted independently of engine layout/caret geometry.
   After deliberate review/reblessing of the corrected Times pixels, a fresh
-  unblessed full harness run passes 20 Word scenarios and 32 screenshot
+  unblessed full harness run passes 22 Word scenarios and 32 screenshot
   checkpoints.
 - **Real headed selection is working in the current tree.** Physical
   Shift+Arrow modifier ordering, SDL focus loss/gain, mouse drag replay,
@@ -205,7 +302,7 @@ spirit; all adaptation lives at the port boundary.
   measured 131.6 ms median / 163.0 ms p95 (373.3 ms maximum), while a five-
   second idle sample used 0.2% CPU. Unavailable WinHelp commands fail
   harmlessly; known-unported
-  Outline/Spelling/Thesaurus/Hyphenation entry points are disabled at the
+  Outline/Thesaurus/Hyphenation entry points are disabled at the
   common command gate rather than entering partially ported code.
 - **Host clipboard interoperability is live and crash-safe.** Headed Word
   imports external macOS pasteboard text as `CF_TEXT`, and Copy exports
@@ -282,8 +379,9 @@ spirit; all adaptation lives at the port boundary.
   counts after Save and a fresh-process Open.
 - **Current regression checkpoint:** backend selftest passes, including the
   SDL focus/modifier, headed-alpha, window traversal/lookup, icon, minimized
-  state, and ruler-edge cases. The complete Word harness run passes 17
-  scenarios / 27 golden screenshot checkpoints plus inserted/reopened picture
+  state, live resize, combo popup stacking/selection, wheel routing, and
+  ruler-edge cases. The complete Word harness run passes 22
+  scenarios / 32 golden screenshot checkpoints plus inserted/reopened picture
   pixel assertions, including document wrapping,
   formatting and scrolling, keyboard and mouse
   selection, selection/caret geometry, Copy/Cut/Paste through Word's real
@@ -488,8 +586,15 @@ spirit; all adaptation lives at the port boundary.
   quick-save only after that work;
   replace remaining boot/UI stubs (notably resource decoding); and
   continue real-headed soak testing for long-session hangs,
-  crashes, and input latency. Outline, spelling, thesaurus, and hyphenation
-  remain deliberately unavailable.
+  crashes, and input latency. Outline, thesaurus, and hyphenation remain
+  deliberately unavailable. Spelling uses macOS `NSSpellChecker` through
+  Word's original scan, suggestion, Ignore, Change, Add, and Undo workflow.
+
+  The weak K&R fallbacks in `win32_stubs2.c` are not an active menu or
+  clipboard collision: `word_backend` is force-loaded before the stub archive,
+  the final executable resolves the strong implementations, and focused menu
+  plus Copy/Cut/Paste scenarios pass. Do not remove those fallbacks as a menu
+  fix without evidence from the final linked image or an exercised-stub log.
 
 ## How to build & run
 
@@ -504,6 +609,14 @@ cmake --build build/macos --target WORD1 -j8
 # run headless (no window; software framebuffer only)
 WORD_HEADLESS=1 ./build/macos/WORD1
 # WB_TRACE=1 adds backend window/GDI trace lines to stderr.
+
+# reproducible release app + ZIP (requires dylibbundler):
+bash src/port/macos/package/build_dependencies.sh build/macos-deps
+cmake -S src/port/macos -B build/macos-release \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$PWD/build/macos-deps"
+cmake --build build/macos-release --target package_macos --parallel 3
+# outputs: dist/Microsoft Word 1.1a.app and dist/WORD1-macos-arm64.zip
 
 # engine compile probe (190/190):
 python3 src/port/macos/check_engine_compile.py

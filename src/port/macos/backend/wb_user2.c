@@ -202,8 +202,12 @@ BOOL ScrollDC(HDC hdc, int dx, int dy, const RECT *scroll, const RECT *clip,
     if (!WBClipScrollSource(&area, &limit, dx, dy)) {
         return TRUE;
     }
-    WBSurfaceScroll(dc->target, (int)area.left, (int)area.top,
-                    (int)area.right, (int)area.bottom, dx, dy);
+    {
+        int scale = WBRenderScale(dc);
+        WBSurfaceScroll(dc->target, (int)area.left * scale,
+                        (int)area.top * scale, (int)area.right * scale,
+                        (int)area.bottom * scale, dx * scale, dy * scale);
+    }
     if (update_rect != NULL) {
         /* Exposed strip (union approximated by the larger of the two
          * strips; single-rect model). Reported in logical coords. */
@@ -267,8 +271,11 @@ BOOL ScrollWindow(HWND hwnd, int dx, int dy, const RECT *scroll,
     if (!WBClipScrollSource(&area, &limit, dx, dy)) {
         return TRUE;
     }
-    WBSurfaceScroll(WBScreen(), (int)area.left, (int)area.top,
-                    (int)area.right, (int)area.bottom, dx, dy);
+    WBSurfaceScroll(WBScreen(), (int)area.left * g_wb.render_scale,
+                    (int)area.top * g_wb.render_scale,
+                    (int)area.right * g_wb.render_scale,
+                    (int)area.bottom * g_wb.render_scale,
+                    dx * g_wb.render_scale, dy * g_wb.render_scale);
     /* Invalidate the exposed strip(s), in client coordinates. */
     if (dy != 0) {
         expose = area;

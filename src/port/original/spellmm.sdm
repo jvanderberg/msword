@@ -1,2 +1,7 @@
 #pragma once
-static DLG_CONST DLT dltSpellerMM = { 0 };
+
+extern int FDlgSpellerMM(DLM, TMC, WORD, WORD, WORD);
+DLG_CONST DLT dltSpellerMM = {
+    { 8, 24, 174, 121 }, IDDSpellerMM, tmcSplMMIgnore, FDlgSpellerMM,
+    11, bdrSysMenu, { 0 }
+};

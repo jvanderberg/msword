@@ -29,9 +29,88 @@ typedef struct WBMenu {
     WBMenuItem *items;
 } WBMenu;
 
+int WBUseNativeMenu(void) {
+    const char *classic = getenv("WB_CLASSIC_MENU");
+    return g_wb.initialized && !g_wb.headless &&
+           !(classic != NULL && classic[0] == '1');
+}
+
 static WBMenu *WBMenuFromHandle(HMENU h) {
     WBMenu *m = (WBMenu *)WBHandleDecode((void *)h);
     return (m != NULL && m->magic == WB_MENU_MAGIC) ? m : NULL;
+}
+
+/* Read-only bridge surface used by wb_native_menu.m. Keeping AppKit out of
+ * this file leaves HMENU as the single source of menu semantics. */
+int WBMenuNativeCount(void *menu) {
+    WBMenu *m = (WBMenu *)menu;
+    return m != NULL && m->magic == WB_MENU_MAGIC ? m->count : 0;
+}
+
+const char *WBMenuNativeText(void *menu, int index) {
+    WBMenu *m = (WBMenu *)menu;
+    return m != NULL && m->magic == WB_MENU_MAGIC && index >= 0 &&
+                   index < m->count
+               ? m->items[index].text
+               : "";
+}
+
+unsigned WBMenuNativeFlags(void *menu, int index) {
+    WBMenu *m = (WBMenu *)menu;
+    return m != NULL && m->magic == WB_MENU_MAGIC && index >= 0 &&
+                   index < m->count
+               ? m->items[index].flags
+               : MF_DISABLED;
+}
+
+unsigned WBMenuNativeCommand(void *menu, int index) {
+    WBMenu *m = (WBMenu *)menu;
+    return m != NULL && m->magic == WB_MENU_MAGIC && index >= 0 &&
+                   index < m->count
+               ? m->items[index].id
+               : 0;
+}
+
+void *WBMenuNativeSubmenu(void *menu, int index) {
+    WBMenu *m = (WBMenu *)menu;
+    return m != NULL && m->magic == WB_MENU_MAGIC && index >= 0 &&
+                   index < m->count
+               ? m->items[index].submenu
+               : NULL;
+}
+
+void WBMenuNativePrepare(void *owner, void *root, void *popup,
+                         int top_index) {
+    WBWindow *w = (WBWindow *)owner;
+    WBMenu *bar = (WBMenu *)root;
+    WBMenu *sub = (WBMenu *)popup;
+    if (w == NULL || w->magic != WB_MAGIC_WINDOW || w->wndproc == NULL ||
+        bar == NULL || bar->magic != WB_MENU_MAGIC || sub == NULL ||
+        sub->magic != WB_MENU_MAGIC) {
+        return;
+    }
+    w->wndproc((HWND)WBHandleEncode((void *)w), WM_INITMENU,
+               (WPARAM)WBHandleEncode((void *)bar), 0);
+    w->wndproc((HWND)WBHandleEncode((void *)w), WM_INITMENUPOPUP,
+               (WPARAM)WBHandleEncode((void *)sub),
+               MAKELPARAM(top_index < 0 ? 0 : top_index, 0));
+}
+
+void WBMenuNativeInvoke(void *owner, unsigned command) {
+    WBWindow *w = (WBWindow *)owner;
+    if (w != NULL && w->magic == WB_MAGIC_WINDOW && command != 0) {
+        if (w->wndproc != NULL) {
+            w->wndproc((HWND)WBHandleEncode((void *)w), WM_MENUSELECT,
+                       MAKEWPARAM(0, 0xffff), 0);
+        }
+        WBPostMessage(w, WM_COMMAND, (WPARAM)command, 0);
+    }
+}
+
+void WBMenuNativeClose(void *owner) {
+    WBWindow *w = (WBWindow *)owner;
+    if (w != NULL && w->magic == WB_MAGIC_WINDOW)
+        WBPostMessage(w, WM_CLOSE, 0, 0);
 }
 
 /* Internal resolver for other backend files (wb_window.c CreateWindow). */
@@ -118,6 +197,7 @@ BOOL AppendMenuA(HMENU h, UINT flags, UINT_PTR id, LPCSTR text) {
         item->id = (UINT)id;
     }
     WBMenuCopyTextA(item, text, flags);
+    WBMacNativeMenuSync();
     return TRUE;
 }
 
@@ -142,6 +222,7 @@ BOOL InsertMenuA(HMENU h, UINT position, UINT flags, UINT_PTR id,
         item->id = (UINT)id;
     }
     WBMenuCopyTextA(item, text, flags);
+    WBMacNativeMenuSync();
     return TRUE;
 }
 
@@ -171,6 +252,7 @@ BOOL ModifyMenuA(HMENU h, UINT position, UINT flags, UINT_PTR id,
         item->submenu = NULL;
     }
     WBMenuCopyTextA(item, text, flags);
+    WBMacNativeMenuSync();
     return TRUE;
 }
 
@@ -184,6 +266,7 @@ BOOL DeleteMenu(HMENU h, UINT position, UINT flags) {
             (size_t)(owner->count - (item - owner->items) - 1) *
                 sizeof(*item));
     owner->count--;
+    WBMacNativeMenuSync();
     return TRUE;
 }
 
@@ -197,6 +280,7 @@ BOOL RemoveMenu(HMENU h, UINT position, UINT flags) {
             (size_t)(owner->count - (item - owner->items) - 1) *
                 sizeof(*item));
     owner->count--;
+    WBMacNativeMenuSync();
     return TRUE;
 }
 
@@ -238,6 +322,7 @@ DWORD CheckMenuItem(HMENU h, UINT id, UINT flags) {
         return (DWORD)-1;
     previous = item->flags & MF_CHECKED;
     item->flags = (item->flags & ~MF_CHECKED) | (flags & MF_CHECKED);
+    WBMacNativeMenuSync();
     return previous;
 }
 
@@ -250,6 +335,7 @@ BOOL EnableMenuItem(HMENU h, UINT id, UINT flags) {
     previous = (BOOL)(item->flags & (MF_GRAYED | MF_DISABLED));
     item->flags = (item->flags & ~(MF_GRAYED | MF_DISABLED)) |
                   (flags & (MF_GRAYED | MF_DISABLED));
+    WBMacNativeMenuSync();
     return previous;
 }
 
@@ -286,6 +372,7 @@ static void WBMenuFillDev(WBDC *dc, int left, int top, int right, int bottom,
                           COLORREF color) {
     RECT dev, clip, out;
     SDL_Rect r;
+    int scale = WBRenderScale(dc);
     dev.left = left;
     dev.top = top;
     dev.right = right;
@@ -295,10 +382,10 @@ static void WBMenuFillDev(WBDC *dc, int left, int top, int right, int bottom,
     clip.right = dc->s.clip.x + dc->s.clip.w;
     clip.bottom = dc->s.clip.y + dc->s.clip.h;
     if (WBRectIntersect(&out, &dev, &clip)) {
-        r.x = (int)out.left;
-        r.y = (int)out.top;
-        r.w = (int)(out.right - out.left);
-        r.h = (int)(out.bottom - out.top);
+        r.x = (int)out.left * scale;
+        r.y = (int)out.top * scale;
+        r.w = (int)(out.right - out.left) * scale;
+        r.h = (int)(out.bottom - out.top) * scale;
         SDL_FillRect(dc->target, &r, WBMapColor(dc->target, color));
     }
 }
@@ -349,6 +436,11 @@ static void WBMenuBarReinvertIfTracking(WBWindow *w);
 void WBDrawMenuBarForWindow(WBWindow *w) {
     WBDC *dc;
     int x, i;
+    if (WBUseNativeMenu()) {
+        /* AppKit owns presentation; model mutations and menu-open callbacks
+         * synchronize it. EndPaint calls this frequently, so do no work. */
+        return;
+    }
     if (w == NULL || w->menu == NULL || w->menu->count == 0 ||
         !WBWindowVisible(w)) {
         return;
@@ -423,6 +515,10 @@ BOOL SetMenu(HWND hwnd, HMENU hmenu) {
         return FALSE;
     }
     w->menu = WBMenuFromHandle(hmenu); /* NULL detaches the menu */
+    if (WBUseNativeMenu()) {
+        WBMacNativeMenuSet(w, w->menu);
+        return TRUE;
+    }
     WBDrawMenuBarForWindow(w);
     return TRUE;
 }
@@ -572,11 +668,13 @@ static void WBMenuBarReinvertIfTracking(WBWindow *w) {
     }
 }
 
-static void WBMenuPopupClose(void) {
+static void WBMenuPopupClose(int expose) {
+    RECT exposed = g_track.popup_rect;
+    int had_popup = g_track.popup != NULL;
     if (g_track.saved != NULL) {
         SDL_Rect dst;
-        dst.x = (int)g_track.popup_rect.left;
-        dst.y = (int)g_track.popup_rect.top;
+        dst.x = (int)g_track.popup_rect.left * g_wb.render_scale;
+        dst.y = (int)g_track.popup_rect.top * g_wb.render_scale;
         dst.w = g_track.saved->w;
         dst.h = g_track.saved->h;
         SDL_BlitSurface(g_track.saved, NULL, g_wb.screen, &dst);
@@ -584,13 +682,23 @@ static void WBMenuPopupClose(void) {
         g_track.saved = NULL;
         g_wb.present_dirty = 1;
     }
+    /* The saved pixels are only an instantaneous close result. Word may
+     * repaint or scroll beneath a tracked menu, making that snapshot stale;
+     * rebuild the exposed layers through normal WM_PAINT as well. */
+    if (had_popup && expose) {
+        WBExposeRect(&exposed);
+    }
     g_track.popup = NULL;
     g_track.hot = -1;
 }
 
 void WBMenuTrackCancel(void) {
     if (!g_track.active) return;
-    WBMenuPopupClose();
+    /* Classic tracked menus suspend Word's outer UI updates, so their saved
+     * framebuffer is authoritative.  Repainting every intersected layer here
+     * can disturb unrelated ruler pixels outside the popup; real child/popup
+     * windows use WBExposeRect on destroy and do require live exposure. */
+    WBMenuPopupClose(0);
     g_track.active = 0;
     g_track.init_sent = 0;
     /* Repaint the bar to clear the inverted cell. */
@@ -611,7 +719,9 @@ static void WBMenuPopupOpen(int bar_index) {
         WBMenuTrackCancel();
         return;
     }
-    WBMenuPopupClose(); /* switching between bar items */
+    /* Switching restores the exact saved pixels and immediately draws the
+     * replacement menu; only a final close needs an exposure repaint. */
+    WBMenuPopupClose(0);
     bi = &w->menu->items[bar_index];
     g_track.bar_index = bar_index;
     if (bi->submenu == NULL) {
@@ -680,13 +790,14 @@ static void WBMenuPopupOpen(int bar_index) {
     g_track.popup = popup;
     g_track.hot = -1;
     g_track.saved = SDL_CreateRGBSurfaceWithFormat(
-        0, width, height, 32, g_wb.screen->format->format);
+        0, width * g_wb.render_scale, height * g_wb.render_scale, 32,
+        g_wb.screen->format->format);
     if (g_track.saved != NULL) {
         SDL_Rect src;
-        src.x = (int)g_track.popup_rect.left;
-        src.y = (int)g_track.popup_rect.top;
-        src.w = width;
-        src.h = height;
+        src.x = (int)g_track.popup_rect.left * g_wb.render_scale;
+        src.y = (int)g_track.popup_rect.top * g_wb.render_scale;
+        src.w = width * g_wb.render_scale;
+        src.h = height * g_wb.render_scale;
         SDL_BlitSurface(g_wb.screen, &src, g_track.saved, NULL);
     }
     WBMenuBarInvertCell();
@@ -933,6 +1044,9 @@ static void WBMenuKeyboardOpen(int index, int hot_from_end) {
 void WBMenuKeyboardActivate(WBWindow *w, int ch) {
     int i;
     if (w == NULL || w->menu == NULL || w->menu->count == 0) return;
+    /* Native macOS menus use the system's Control-F2 keyboard navigation.
+     * Do not draw the hidden framebuffer tracker for Option+mnemonics. */
+    if (WBUseNativeMenu()) return;
     if (g_track.active) WBMenuTrackCancel();
     g_track.active = 1;
     g_track.owner = w;

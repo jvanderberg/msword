@@ -1,0 +1,5 @@
+# Documents included beside the application in "Demo Documents".
+# Keep this list synchronized with the fresh-process acceptance scenario.
+src/OpusProg/README.DOC
+src/port/macos/package/demo/Picture Gallery.doc
+src/port/macos/package/demo/Picture Layout.doc

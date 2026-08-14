@@ -308,6 +308,17 @@ int *pdypTopMargin, *pdypBottomMargin, *pdypInch;
 	return fTrue;
 }
 
+/* Read-only semantic probe for the focused ruler mode.  This keeps the
+   harness assertion on Microsoft's live RSD rather than on button pixels. */
+int OpusRulerKindSnapshot()
+{
+	struct RSD **hrsd;
+	if (hmwdCur == hNil || (*hmwdCur)->hwndRuler == NULL)
+		return -1;
+	hrsd = HrsdFromHwndRuler((*hmwdCur)->hwndRuler);
+	return hrsd == hNil ? -1 : (*hrsd)->rk;
+}
+
 /* Drive Page View by pixels so wheel/trackpad input can move continuously
    through the inter-page gap instead of being reduced to scrollbar clicks. */
 int OpusScrollWin95ContinuousPages(hwnd, dypScroll)

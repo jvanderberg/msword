@@ -1712,6 +1712,9 @@ int dqThumb; /* new position */
 
 			}
 		break;
+#ifdef OPUS_MACOS
+	case SB_THUMBTRACK:
+#endif
 	case SB_THUMBPOSITION:
 		Profile(vpfi == pfiScroll ? StartProf(30) : 0);
 		if (pwwd->fPageView)
@@ -1772,6 +1775,9 @@ scroll) */
 	case SB_PAGEDOWN:
 		fLeft = fTrue;
 		break;
+#ifdef OPUS_MACOS
+	case SB_THUMBTRACK:
+#endif
 	case SB_THUMBPOSITION:
 		if (pwwd->fPageView)
 			{

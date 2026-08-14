@@ -45,6 +45,9 @@ def _capture(scenario, label):
 def run(scenario):
     d = scenario.driver
 
+    # Startup may expose the editor before Word's lower-priority status-line
+    # cache has completed its first pass.
+    d.wait_idle()
     before = _capture(scenario, "pre-dialog")
 
     d.click(*FILE_MENU)
@@ -59,7 +62,9 @@ def run(scenario):
     # The caret timer is intentionally independent of modal-dialog lifetime.
     # Permit only its exact two-pixel insertion rectangle to change; any
     # dialog/chrome/document residue remains a hard pixel failure.
-    caret_rect = (23, 69, 25, 84)
+    # The restored paragraph/ruler toolbar moves the document origin down by
+    # 20 pixels from the archived one-row-toolbar geometry.
+    caret_rect = (23, 88, 25, 103)
     caret_only = (bbox is not None and
                   bbox[0] >= caret_rect[0] and bbox[1] >= caret_rect[1] and
                   bbox[2] <= caret_rect[2] and bbox[3] <= caret_rect[3])

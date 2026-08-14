@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <mach/mach.h>
+#include <sys/sysctl.h>
 #include <windows.h>
 
 #define WEAK __attribute__((weak))
@@ -309,7 +311,33 @@ STUB0(GetTextColor)
 STUB0(GetTextFace)
 STUB0(GetUpdateRect)
 STUB0(GlobalCompact)
-STUB0(GlobalMemoryStatusEx)
+WEAK BOOL GlobalMemoryStatusEx(LPMEMORYSTATUSEX status) {
+    uint64_t total = 0;
+    size_t total_size = sizeof(total);
+    vm_size_t page_size = 0;
+    vm_statistics64_data_t vm = {0};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (status == NULL || status->dwLength < sizeof(*status) ||
+        sysctlbyname("hw.memsize", &total, &total_size, NULL, 0) != 0 ||
+        host_page_size(mach_host_self(), &page_size) != KERN_SUCCESS ||
+        host_statistics64(mach_host_self(), HOST_VM_INFO64,
+                          (host_info64_t)&vm, &count) != KERN_SUCCESS) {
+        return FALSE;
+    }
+    const uint64_t available =
+        (uint64_t)(vm.free_count + vm.inactive_count) * page_size;
+    status->ullTotalPhys = total;
+    status->ullAvailPhys = available;
+    status->ullTotalPageFile = total;
+    status->ullAvailPageFile = available;
+    status->ullTotalVirtual = total;
+    status->ullAvailVirtual = available;
+    status->ullAvailExtendedVirtual = 0;
+    status->dwMemoryLoad = total == 0 ? 0 :
+        (DWORD)(((total - (available < total ? available : total)) * 100) /
+                total);
+    return TRUE;
+}
 STUB0(GrayString)
 STUB0(InSendMessage)
 STUB0(InvertRgn)

@@ -8,6 +8,10 @@ Run with:
 def run(scenario):
     d = scenario.driver
 
+    # The live status line is populated by the first idle pass.  Wait for that
+    # pass before recording the startup oracle, just as the menu/dialog
+    # scenarios do before their first capture.
+    d.wait_idle()
     scenario.check_screen("startup")
 
     d.type_text("The quick brown fox jumps over the lazy dog")

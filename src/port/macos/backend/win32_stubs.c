@@ -1078,18 +1078,20 @@ WEAK DWORD GetProfileStringA(LPCSTR section, LPCSTR key, LPCSTR fallback,
         }
     }
     /* Default printer: Word reads "[windows] device=" at startup
-     * (FGetPrinterFromProfile) and treats an empty answer as "no printer",
-     * which makes disp1.c warn "Printer dc alloc failure" and sets
-     * fPrintEmerg. Handing back a device line makes the backend's
-     * CreateIC/CreateDC produce a screen-compatible printer DC and the
-     * warning goes away — BUT Word then formats text against the printer
-     * font metrics (WYSIWYG fit-to-printer), which shifts document glyph
-     * spacing a few pixels vs the blessed word_smoke goldens. Opt-in via
-     * WB_PRINTER_DEVICE=1 (or a custom "Name,Driver,Port" line) until the
-     * goldens are re-blessed with a printer attached. */
+     * (FGetPrinterFromProfile) and treats an empty answer as "no printer".
+     * That disables pagination and consequently leaves Page/At/Line blank
+     * on the original status line. A headed macOS app always has a usable
+     * virtual page through Core Printing, so advertise a screen-compatible
+     * PostScript device by default. Keep deterministic headless rendering on
+     * the historical no-printer profile unless a focused scenario opts in
+     * with WB_PRINTER_DEVICE=1 (or supplies Name,Driver,Port). */
     if (!found_in_ini && section != NULL && key != NULL &&
         strcasecmp(section, "windows") == 0 && strcasecmp(key, "device") == 0) {
         const char *dev = getenv("WB_PRINTER_DEVICE");
+        const char *headless = getenv("WORD_HEADLESS");
+        if (dev == NULL && !(headless != NULL && headless[0] == '1')) {
+            dev = "PostScript Printer,PSCRIPT,LPT1:";
+        }
         if (dev != NULL && dev[0] != '\0') {
             if (strchr(dev, ',') == NULL) {
                 dev = "PostScript Printer,PSCRIPT,LPT1:";

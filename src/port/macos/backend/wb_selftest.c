@@ -4,6 +4,7 @@
  */
 
 #include <execinfo.h>
+#include <limits.h>
 #include <signal.h>
 #include <unistd.h>
 static void STCrash(int sig) {
@@ -20,6 +21,7 @@ static void STCrash(int sig) {
 #include <windows.h>
 
 #include "wb_internal.h"
+#include "wb_spell.h"
 
 /* Not (yet) declared in the shim windows.h; implemented in the backend. */
 BOOL PatBlt(HDC hdc, int x, int y, int w, int h, DWORD rop);
@@ -32,6 +34,22 @@ BOOL ScrollDC(HDC hdc, int dx, int dy, const RECT *scroll, const RECT *clip,
               HRGN update_rgn, RECT *update_rect);
 int GetObject(HGDIOBJ object, int size, LPVOID out);
 
+/* The real engine supplies this optional driver-state extension. Keep the
+ * standalone backend link independent of engine objects. */
+int OpusStatusLineSnapshot(int *values, int count) {
+    if (values != NULL && count > 0) {
+        memset(values, 0, (size_t)count * sizeof(*values));
+    }
+    return 0;
+}
+
+int OpusStatusLineSettled(void) {
+    return 1;
+}
+
+void OpusStatusLineInputChanged(void) {
+}
+
 static int g_paint_count;
 static int g_focus_gain_count;
 static int g_focus_loss_count;
@@ -40,6 +58,9 @@ static int g_activate_loss_count;
 static int g_shift_down_count;
 static int g_shift_up_count;
 static int g_right_saw_shift;
+static int g_ctrl_down_count;
+static int g_ctrl_up_count;
+static int g_z_saw_ctrl;
 static WPARAM g_last_mouse_state;
 static HWND g_enum_expected[3];
 static int g_enum_seen[3];
@@ -51,6 +72,13 @@ static int g_edit_change_count;
 static int g_move_count;
 static int g_size_count;
 static int g_show_count;
+static int g_combo_selchange_count;
+static int g_combo_selendok_count;
+static int g_vscroll_count;
+static int g_vscroll_code;
+static HWND g_vscroll_source;
+static int g_drop_open_count;
+static char g_drop_open_path[PATH_MAX];
 
 static LRESULT CALLBACK HookOne(int code, WPARAM wp, LPARAM lp) {
     (void)code;
@@ -82,6 +110,12 @@ static BOOL CALLBACK StopAfterOneChild(HWND hwnd, LPARAM lp) {
 }
 
 static LRESULT SelftestWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_OPUS_OPEN_DROPPED_FILE) {
+        g_drop_open_count++;
+        snprintf(g_drop_open_path, sizeof(g_drop_open_path), "%s",
+                 (const char *)(LONG_PTR)lp);
+        return 1;
+    }
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
@@ -108,18 +142,34 @@ static LRESULT SelftestWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_shift_down_count++;
     } else if (msg == WM_KEYUP && wp == VK_SHIFT) {
         g_shift_up_count++;
+    } else if (msg == WM_KEYDOWN && wp == VK_CONTROL) {
+        g_ctrl_down_count++;
+    } else if (msg == WM_KEYUP && wp == VK_CONTROL) {
+        g_ctrl_up_count++;
+    } else if (msg == WM_KEYDOWN && wp == 'Z') {
+        g_z_saw_ctrl = GetKeyState(VK_CONTROL) < 0;
     } else if (msg == WM_KEYDOWN && wp == VK_RIGHT) {
         g_right_saw_shift = GetKeyState(VK_SHIFT) < 0;
     } else if (msg == WM_LBUTTONDOWN || msg == WM_MOUSEMOVE) {
         g_last_mouse_state = wp;
     } else if (msg == WM_COMMAND && HIWORD(wp) == EN_CHANGE) {
         g_edit_change_count++;
+    } else if (msg == WM_COMMAND && LOWORD(wp) == 901 &&
+               HIWORD(wp) == CBN_SELCHANGE) {
+        g_combo_selchange_count++;
+    } else if (msg == WM_COMMAND && LOWORD(wp) == 901 &&
+               HIWORD(wp) == CBN_SELENDOK) {
+        g_combo_selendok_count++;
     } else if (msg == WM_MOVE) {
         g_move_count++;
     } else if (msg == WM_SIZE) {
         g_size_count++;
     } else if (msg == WM_SHOWWINDOW) {
         g_show_count++;
+    } else if (msg == WM_VSCROLL) {
+        g_vscroll_count++;
+        g_vscroll_code = LOWORD(wp);
+        g_vscroll_source = (HWND)(LONG_PTR)lp;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
@@ -156,6 +206,18 @@ static void SendSDLFocus(Uint8 kind) {
     DrainMessages();
 }
 
+static void SendSDLResize(Uint8 kind, int width, int height) {
+    SDL_Event event;
+    memset(&event, 0, sizeof(event));
+    event.type = SDL_WINDOWEVENT;
+    event.window.type = SDL_WINDOWEVENT;
+    event.window.event = kind;
+    event.window.data1 = width;
+    event.window.data2 = height;
+    WBHandleSDLEvent(&event);
+    DrainMessages();
+}
+
 static void SendSDLMouse(Uint32 type, int x, int y, Uint8 button) {
     SDL_Event event;
     memset(&event, 0, sizeof(event));
@@ -170,6 +232,20 @@ static void SendSDLMouse(Uint32 type, int x, int y, Uint8 button) {
         event.button.x = x;
         event.button.y = y;
     }
+    WBHandleSDLEvent(&event);
+    DrainMessages();
+}
+
+static void SendSDLWheel(int y, Uint32 direction) {
+    SDL_Event event;
+    memset(&event, 0, sizeof(event));
+    event.type = SDL_MOUSEWHEEL;
+    event.wheel.type = SDL_MOUSEWHEEL;
+    event.wheel.y = y;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+    event.wheel.preciseY = (float)y;
+#endif
+    event.wheel.direction = direction;
     WBHandleSDLEvent(&event);
     DrainMessages();
 }
@@ -193,6 +269,29 @@ int main(void) {
     TEXTMETRICA tm;
 
     setenv("WORD_HEADLESS", "1", 1);
+
+    /* The native checker is deterministic with an explicit en_US language.
+     * Exercise its legacy result codes, packed suggestions, and per-run
+     * ignore/change cache without modifying the user's learned-word list. */
+    {
+        char replacement[64];
+        char suggestions[2048];
+        WBSpellSessionBegin();
+        if (WBSpellLookup("the", replacement, sizeof(replacement)) != 1 ||
+            WBSpellLookup("qzxwplm", replacement, sizeof(replacement)) != 0)
+            return Fail("NSSpellChecker lookup bridge");
+        if (WBSpellSuggestions("teh", suggestions, sizeof(suggestions)) <= 1 ||
+            strstr(suggestions, "the") == NULL)
+            return Fail("NSSpellChecker suggestion bridge");
+        if (!WBSpellCache(2, "qzxwplm", NULL) ||
+            WBSpellLookup("qzxwplm", replacement, sizeof(replacement)) != 2)
+            return Fail("NSSpellChecker ignore cache");
+        if (!WBSpellCache(4, "teh", "the") ||
+            WBSpellLookup("teh", replacement, sizeof(replacement)) != 4 ||
+            strcmp(replacement, "the") != 0)
+            return Fail("NSSpellChecker replacement cache");
+        WBSpellSessionEnd();
+    }
 
     /* GetTempFileName must advance even if the caller removes the file it
      * just created.  The Word 95 staging layer does exactly that before
@@ -261,6 +360,157 @@ int main(void) {
         return Fail("CreateWindowExA");
     }
 
+    /* Finder document drops arrive as owned SDL strings. The backend accepts
+     * an existing .doc case-insensitively, canonicalizes it, activates Word,
+     * and synchronously enters the same app-level open path as File Open.
+     * Unsupported extensions must neither dispatch nor disturb the document. */
+    {
+        char doc_path[] = "/tmp/wb-drop-XXXXXX.DOC";
+        char txt_path[] = "/tmp/wb-drop-XXXXXX.txt";
+        char canonical[PATH_MAX];
+        SDL_Event event;
+        int doc_fd = mkstemps(doc_path, 4);
+        int txt_fd = mkstemps(txt_path, 4);
+        int was_headless = g_wb.headless;
+        if (doc_fd < 0 || txt_fd < 0 ||
+            write(doc_fd, "DOC", 3) != 3 || write(txt_fd, "TXT", 3) != 3 ||
+            realpath(doc_path, canonical) == NULL) {
+            if (doc_fd >= 0) close(doc_fd);
+            if (txt_fd >= 0) close(txt_fd);
+            unlink(doc_path);
+            unlink(txt_path);
+            return Fail("drop-file fixtures");
+        }
+        close(doc_fd);
+        close(txt_fd);
+        memset(&event, 0, sizeof(event));
+        event.type = SDL_DROPFILE;
+        event.drop.type = SDL_DROPFILE;
+        event.drop.file = SDL_strdup(doc_path);
+        g_wb.headless = 0; /* exercise the headed-only SDL event gate */
+        WBHandleSDLEvent(&event);
+        if (g_drop_open_count != 1 ||
+            strcmp(g_drop_open_path, canonical) != 0 ||
+            GetActiveWindow() != hwnd || GetFocus() != hwnd) {
+            g_wb.headless = was_headless;
+            unlink(doc_path);
+            unlink(txt_path);
+            return Fail("supported SDL document drop dispatch");
+        }
+        memset(&event, 0, sizeof(event));
+        event.type = SDL_DROPFILE;
+        event.drop.type = SDL_DROPFILE;
+        event.drop.file = SDL_strdup(txt_path);
+        WBHandleSDLEvent(&event);
+        g_wb.headless = was_headless;
+        unlink(doc_path);
+        unlink(txt_path);
+        if (g_drop_open_count != 1) {
+            return Fail("unsupported SDL document drop rejection");
+        }
+        /* Keep this fixture from contributing focus transitions to the
+         * dedicated SDL focus-loss accounting checks below. */
+        SetFocus(NULL);
+        g_focus_gain_count = 0;
+        g_focus_loss_count = 0;
+    }
+
+    /* Combo dropdowns are owned popups.  A later-created document child may
+     * cover the screen area below the closed field, but it must not occlude
+     * the popup list.  Select the second row through the SDL mouse path and
+     * verify both the stored selection and the Win32 notification sequence. */
+    {
+        HWND ribbon = CreateWindowExA(0, "OpusApp", "combo ribbon",
+                                      WS_CHILD | WS_VISIBLE, 0, 80, 640, 24,
+                                      hwnd, (HMENU)(INT_PTR)900, NULL, NULL);
+        HWND combo = CreateWindowExA(0, "COMBOBOX", "",
+                                     WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
+                                     10, 0, 120, 100, ribbon,
+                                     (HMENU)(INT_PTR)901, NULL, NULL);
+        HWND document = CreateWindowExA(0, "OpusApp", "document cover",
+                                        WS_CHILD | WS_VISIBLE, 0, 101,
+                                        640, 300, hwnd,
+                                        (HMENU)(INT_PTR)902, NULL, NULL);
+        POINT item = {20, 128};
+        HWND popup;
+        char class_name[32] = {0};
+        SDL_Surface *screen;
+        Uint32 covered_before, popup_pixel, uncovered_after;
+        int sample_x, sample_y;
+        if (ribbon == NULL || combo == NULL || document == NULL ||
+            SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"First") != 0 ||
+            SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"Second") != 1) {
+            return Fail("combo dropdown setup");
+        }
+        /* Establish a non-white backing pixel under the dropdown. Closing
+         * the popup must expose/repaint this exact pixel, not retain any of
+         * the list's white interior or border in the framebuffer. */
+        UpdateWindow(document);
+        screen = WBScreen();
+        sample_x = 115 * g_wb.render_scale;
+        sample_y = 128 * g_wb.render_scale;
+        covered_before = *(((Uint32 *)((Uint8 *)screen->pixels +
+                                        (size_t)sample_y * screen->pitch)) +
+                           sample_x);
+        SendSDLMouse(SDL_MOUSEBUTTONDOWN, 20, 85, SDL_BUTTON_LEFT);
+        SendSDLMouse(SDL_MOUSEBUTTONUP, 20, 85, SDL_BUTTON_LEFT);
+        popup = WindowFromPoint(item);
+        popup_pixel = *(((Uint32 *)((Uint8 *)screen->pixels +
+                                    (size_t)sample_y * screen->pitch)) +
+                       sample_x);
+        if (popup == NULL ||
+            GetClassNameA(popup, class_name, (int)sizeof(class_name)) == 0 ||
+            strcmp(class_name, "LISTBOX") != 0 ||
+            popup_pixel == covered_before) {
+            return Fail("combo dropdown remains above document pane");
+        }
+        SendSDLMouse(SDL_MOUSEBUTTONDOWN, item.x, item.y, SDL_BUTTON_LEFT);
+        SendSDLMouse(SDL_MOUSEBUTTONUP, item.x, item.y, SDL_BUTTON_LEFT);
+        uncovered_after = *(((Uint32 *)((Uint8 *)screen->pixels +
+                                        (size_t)sample_y * screen->pitch)) +
+                           sample_x);
+        if (SendMessageA(combo, CB_GETCURSEL, 0, 0) != 1 ||
+            g_combo_selchange_count != 1 || g_combo_selendok_count != 1) {
+            return Fail("combo dropdown mouse selection notifications");
+        }
+        if (uncovered_after != covered_before) {
+            return Fail("combo dropdown left pixels after close");
+        }
+        DestroyWindow(document);
+        DestroyWindow(ribbon);
+    }
+
+    /* Word's document window uses custom OpusRSB children rather than
+     * understanding WM_MOUSEWHEEL itself. */
+    {
+        WNDCLASSEXA scroll_class;
+        HWND scroll;
+        memset(&scroll_class, 0, sizeof(scroll_class));
+        scroll_class.lpfnWndProc = DefWindowProcA;
+        scroll_class.lpszClassName = "OpusRSB";
+        if (!RegisterClassExA(&scroll_class)) {
+            return Fail("register wheel-routing scrollbar class");
+        }
+        scroll = CreateWindowExA(0, "OpusRSB", "", WS_CHILD | WS_VISIBLE |
+                                 SBS_VERT, 620, 0, 20, 400, hwnd, NULL,
+                                 NULL, NULL);
+        if (scroll == NULL) {
+            return Fail("create wheel-routing scrollbar");
+        }
+        SendSDLMouse(SDL_MOUSEMOTION, 100, 100, 0);
+        SendSDLWheel(-1, SDL_MOUSEWHEEL_NORMAL);
+        if (g_vscroll_count != 3 || g_vscroll_code != SB_LINEDOWN ||
+            g_vscroll_source != scroll) {
+            return Fail("SDL wheel did not route through OpusRSB");
+        }
+        g_vscroll_count = 0;
+        SendSDLWheel(1, SDL_MOUSEWHEEL_FLIPPED);
+        if (g_vscroll_count != 3 || g_vscroll_code != SB_LINEDOWN) {
+            return Fail("flipped SDL wheel direction was not normalized");
+        }
+        DestroyWindow(scroll);
+    }
+
     if (SetWindowsHook(WH_MSGFILTER, (FARPROC)HookOne) != NULL) {
         return Fail("first SetWindowsHook did not return null predecessor");
     }
@@ -295,6 +545,33 @@ int main(void) {
     if (child1 == NULL || child2 == NULL || grandchild == NULL ||
         owned == NULL) {
         return Fail("window traversal fixtures");
+    }
+    /* SDL_WINDOWEVENT_RESIZED is the interactive edge-drag notification;
+     * SIZE_CHANGED may not arrive until release on macOS.  Exercise both
+     * through the same layout/framebuffer path, temporarily lifting the
+     * headless guard and restoring the golden dimensions afterwards. */
+    {
+        int sizes = g_size_count;
+        g_wb.headless = 0;
+        SendSDLResize(SDL_WINDOWEVENT_RESIZED, 1100, 800);
+        if (g_wb.screen_w != 1100 || g_wb.screen_h != 800 ||
+            g_wb.screen->w != 1100 * g_wb.render_scale ||
+            g_wb.screen->h != 800 * g_wb.render_scale ||
+            g_size_count <= sizes) {
+            return Fail("interactive SDL resize did not relayout live");
+        }
+        sizes = g_size_count;
+        SendSDLResize(SDL_WINDOWEVENT_SIZE_CHANGED, 1100, 800);
+        if (g_size_count != sizes) {
+            return Fail("duplicate SDL resize relaid out unchanged geometry");
+        }
+        SendSDLResize(SDL_WINDOWEVENT_RESIZED, 1024, 768);
+        g_wb.headless = 1;
+        if (g_wb.screen_w != 1024 || g_wb.screen_h != 768 ||
+            g_wb.screen->w != 1024 * g_wb.render_scale ||
+            g_wb.screen->h != 768 * g_wb.render_scale) {
+            return Fail("interactive SDL resize did not restore framebuffer");
+        }
     }
     {
         RECT update;
@@ -481,6 +758,24 @@ int main(void) {
                 return Fail("destroyed sibling exposure repaint");
             }
         }
+        {
+            HWND cover = CreateWindowExA(0, "OpusApp", "hidden-cover",
+                                         WS_CHILD | WS_VISIBLE,
+                                         500, 400, 80, 40, hwnd,
+                                         (HMENU)(INT_PTR)115, NULL, NULL);
+            HDC cover_dc;
+            if (cover == NULL) return Fail("hide exposure fixture");
+            cover_dc = GetDC(cover);
+            FillRect(cover_dc, &client,
+                     (HBRUSH)GetStockObject(WHITE_BRUSH));
+            ReleaseDC(cover, cover_dc);
+            if (!ShowWindow(cover, SW_HIDE) || !UpdateWindow(lower) ||
+                *(((Uint32 *)((Uint8 *)screen->pixels +
+                              415 * screen->pitch)) + 515) != gray) {
+                return Fail("hidden sibling exposure repaint");
+            }
+            DestroyWindow(cover);
+        }
         DestroyWindow(lower);
         DestroyWindow(upper);
     }
@@ -592,6 +887,17 @@ int main(void) {
     SDL_SetModState(KMOD_NONE);
     if (GetKeyState(VK_SHIFT) < 0 || g_shift_up_count != 2) {
         return Fail("SDL Shift up did not clear queued key state");
+    }
+    /* macOS Command is Word's application accelerator modifier.  Exercise
+     * the physical SDL path (not merely the JSON driver's logical Ctrl)
+     * and prove the modifier reaches the queue before Command-Z. */
+    SendSDLKey(SDL_KEYDOWN, SDLK_LGUI, KMOD_LGUI);
+    SendSDLKey(SDL_KEYDOWN, SDLK_z, KMOD_LGUI);
+    SendSDLKey(SDL_KEYUP, SDLK_z, KMOD_LGUI);
+    SendSDLKey(SDL_KEYUP, SDLK_LGUI, KMOD_NONE);
+    if (!g_z_saw_ctrl || g_ctrl_down_count != 1 || g_ctrl_up_count != 1 ||
+        GetKeyState(VK_CONTROL) < 0) {
+        return Fail("SDL Command-Z did not map to queued Ctrl-Z");
     }
     SendSDLMouse(SDL_MOUSEBUTTONDOWN, 100, 100, SDL_BUTTON_LEFT);
     if ((g_last_mouse_state & MK_SHIFT) != 0 ||
@@ -846,20 +1152,59 @@ int main(void) {
         strcpy(lf.lfFaceName, "Arial");
         arial = CreateFontIndirectA(&lf);
         old_font = SelectObject(hdc, times);
+        if (DeleteObject(times)) {
+            return Fail("DeleteObject accepted selected font");
+        }
         if (!GetTextMetricsA(hdc, &times_tm) ||
             times_tm.tmHeight != times_tm.tmAscent + times_tm.tmDescent ||
             times_tm.tmHeight < 10 ||
             !GetTextExtentPoint32A(hdc, "iiiWWW", 6, &times_size)) {
             return Fail("Times font metrics");
         }
+        {
+            int saved = SaveDC(hdc);
+            SelectObject(hdc, arial);
+            if (saved == 0 || DeleteObject(times) || !RestoreDC(hdc, saved)) {
+                return Fail("DeleteObject accepted font in saved DC state");
+            }
+        }
         SelectObject(hdc, arial);
+        if (DeleteObject(arial)) {
+            return Fail("DeleteObject accepted selected replacement font");
+        }
         if (!GetTextExtentPoint32A(hdc, "iiiWWW", 6, &arial_size) ||
             times_size.cx == arial_size.cx) {
             return Fail("logical font family mapping");
         }
         SelectObject(hdc, old_font);
-        DeleteObject(times);
-        DeleteObject(arial);
+        if (!DeleteObject(times) || !DeleteObject(arial)) {
+            return Fail("DeleteObject rejected deselected fonts");
+        }
+    }
+    {
+        LOGFONTA lf;
+        int height;
+        memset(&lf, 0, sizeof(lf));
+        lf.lfWeight = FW_NORMAL;
+        strcpy(lf.lfFaceName, "Tms Rmn");
+        /* Cross the font cache's initial capacity.  Each variant must remain
+         * owned and reusable; the old fixed 32-entry cache leaked every
+         * overflow font and eventually made TTF_OpenFont fail. */
+        for (height = 6; height < 54; ++height) {
+            HFONT font;
+            HGDIOBJ previous;
+            lf.lfHeight = -height;
+            font = CreateFontIndirectA(&lf);
+            previous = SelectObject(hdc, font);
+            if (font == NULL || previous == NULL ||
+                !GetTextMetricsA(hdc, &tm) || tm.tmHeight <= 0) {
+                return Fail("growing font cache");
+            }
+            SelectObject(hdc, previous);
+            if (!DeleteObject(font)) {
+                return Fail("font-cache probe cleanup");
+            }
+        }
     }
 
     /* Memory DC round trip: draw into a bitmap, BitBlt to the screen. */
@@ -880,6 +1225,148 @@ int main(void) {
 
     if (!WBScreenshot("/tmp/wb_selftest.bmp")) {
         return Fail("WBScreenshot");
+    }
+
+    /* A 1x/headless framebuffer can still be presented to a larger target;
+     * this covers fallback/non-Retina scaling and caret geometry. */
+    {
+        SDL_Surface *source = WBScreen();
+        SDL_Surface *retina = SDL_CreateRGBSurfaceWithFormat(
+            0, source->w * 2, source->h * 2, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Surface *retina_caret = SDL_CreateRGBSurfaceWithFormat(
+            0, source->w * 2, source->h * 2, 32, SDL_PIXELFORMAT_RGBA32);
+        const int sample_x = 700, sample_y = 500;
+        const int caret_x = 710, caret_y = 510;
+        Uint32 marker = SDL_MapRGB(source->format, 17, 83, 219);
+        Uint32 before;
+        int dx, dy;
+        if (retina == NULL || retina_caret == NULL) {
+            if (retina != NULL) SDL_FreeSurface(retina);
+            if (retina_caret != NULL) SDL_FreeSurface(retina_caret);
+            return Fail("Retina presentation surface allocation");
+        }
+        before = *(((Uint32 *)((Uint8 *)source->pixels +
+                               (size_t)sample_y * source->pitch)) + sample_x);
+        *(((Uint32 *)((Uint8 *)source->pixels +
+                      (size_t)sample_y * source->pitch)) + sample_x) = marker;
+        if (!WBPresentToSurface(retina, 0) ||
+            source->w != 1024 || source->h != 768) {
+            SDL_FreeSurface(retina);
+            SDL_FreeSurface(retina_caret);
+            return Fail("Retina logical framebuffer stability");
+        }
+        for (dy = 0; dy < 2; ++dy) {
+            for (dx = 0; dx < 2; ++dx) {
+                Uint32 actual =
+                    *(((Uint32 *)((Uint8 *)retina->pixels +
+                                  (size_t)(sample_y * 2 + dy) * retina->pitch)) +
+                      sample_x * 2 + dx);
+                if (actual != marker) {
+                    SDL_FreeSurface(retina);
+                    SDL_FreeSurface(retina_caret);
+                    return Fail("Retina 2x framebuffer presentation");
+                }
+            }
+        }
+        *(((Uint32 *)((Uint8 *)source->pixels +
+                      (size_t)sample_y * source->pitch)) + sample_x) = before;
+
+        g_wb.caret.hwnd = NULL;
+        g_wb.caret.x = caret_x;
+        g_wb.caret.y = caret_y;
+        g_wb.caret.w = 2;
+        g_wb.caret.h = 4;
+        g_wb.caret.exists = 1;
+        g_wb.caret.shown = 1;
+        if (!WBPresentToSurface(retina_caret, 1)) {
+            SDL_FreeSurface(retina);
+            SDL_FreeSurface(retina_caret);
+            return Fail("Retina caret presentation");
+        }
+        for (dy = 0; dy < 8; ++dy) {
+            for (dx = 0; dx < 4; ++dx) {
+                Uint32 base =
+                    *(((Uint32 *)((Uint8 *)retina->pixels +
+                                  (size_t)(caret_y * 2 + dy) * retina->pitch)) +
+                      caret_x * 2 + dx);
+                Uint32 actual =
+                    *(((Uint32 *)((Uint8 *)retina_caret->pixels +
+                                  (size_t)(caret_y * 2 + dy) *
+                                      retina_caret->pitch)) +
+                      caret_x * 2 + dx);
+                Uint32 inverted = (~base & ~retina->format->Amask) |
+                                  (base & retina->format->Amask);
+                if (actual != inverted) {
+                    SDL_FreeSurface(retina);
+                    SDL_FreeSurface(retina_caret);
+                    return Fail("Retina 2x caret geometry");
+                }
+            }
+        }
+        DestroyCaret();
+        SDL_FreeSurface(retina);
+        SDL_FreeSurface(retina_caret);
+    }
+
+    /* A real Retina screen DC rasterizes glyphs at native density instead
+     * of expanding each logical pixel into a uniform 2x2 block. Metrics stay
+     * logical so layout/pagination do not change. */
+    {
+        SDL_Surface *hi = SDL_CreateRGBSurfaceWithFormat(
+            0, 256, 96, 32, SDL_PIXELFORMAT_RGBA32);
+        WBDC dc;
+        SIZE before, after;
+        int old_scale = g_wb.render_scale;
+        int x, y, native_detail = 0;
+        if (hi == NULL) return Fail("Retina native text surface allocation");
+        memset(&dc, 0, sizeof(dc));
+        dc.magic = WB_MAGIC_DC;
+        dc.is_screen = 1;
+        dc.target = hi;
+        dc.s.font = WBObjFromHandle(GetStockObject(SYSTEM_FONT));
+        dc.s.text_color = RGB(0, 0, 0);
+        dc.s.bk_color = RGB(255, 255, 255);
+        dc.s.bk_mode = TRANSPARENT;
+        dc.s.clip.x = 0;
+        dc.s.clip.y = 0;
+        dc.s.clip.w = 128;
+        dc.s.clip.h = 48;
+        SDL_FillRect(hi, NULL, SDL_MapRGB(hi->format, 255, 255, 255));
+        g_wb.render_scale = 1;
+        if (!WBMeasureText(&dc, "Retina", 6, &before)) {
+            SDL_FreeSurface(hi);
+            g_wb.render_scale = old_scale;
+            return Fail("Retina logical text metrics setup");
+        }
+        g_wb.render_scale = 2;
+        if (!WBMeasureText(&dc, "Retina", 6, &after) ||
+            before.cx != after.cx || before.cy != after.cy) {
+            SDL_FreeSurface(hi);
+            g_wb.render_scale = old_scale;
+            return Fail("Retina changed logical text metrics");
+        }
+        WBDrawTextRun(&dc, 2, 2, "Retina", 6, NULL, 0);
+        for (y = 0; y + 1 < hi->h && !native_detail; y += 2) {
+            for (x = 0; x + 1 < hi->w; x += 2) {
+                Uint32 p00 = *(((Uint32 *)((Uint8 *)hi->pixels +
+                                            (size_t)y * hi->pitch)) + x);
+                Uint32 p10 = *(((Uint32 *)((Uint8 *)hi->pixels +
+                                            (size_t)y * hi->pitch)) + x + 1);
+                Uint32 p01 = *(((Uint32 *)((Uint8 *)hi->pixels +
+                                            (size_t)(y + 1) * hi->pitch)) + x);
+                Uint32 p11 = *(((Uint32 *)((Uint8 *)hi->pixels +
+                                            (size_t)(y + 1) * hi->pitch)) + x + 1);
+                if (p00 != p10 || p00 != p01 || p00 != p11) {
+                    native_detail = 1;
+                    break;
+                }
+            }
+        }
+        SDL_FreeSurface(hi);
+        g_wb.render_scale = old_scale;
+        if (!native_detail) {
+            return Fail("Retina text is only a stretched 1x raster");
+        }
     }
 
     /* Assert non-uniform pixels in the framebuffer. */

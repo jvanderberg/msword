@@ -54,7 +54,7 @@ def _open_authentic(driver):
 def _capture_document(driver, name):
     path = ARTIFACTS_DIR / "word_authentic_doc_canary" / f"{name}.bmp"
     driver.screenshot(path)
-    image = Image.open(path).convert("RGB").crop((20, 64, 995, 730)).copy()
+    image = Image.open(path).convert("RGB").crop((20, 84, 995, 730)).copy()
     path.unlink()
     ink = sum(1 for red, green, blue in image.getdata()
               if red < 80 and green < 80 and blue < 80)
@@ -216,11 +216,11 @@ def run(scenario):
         # well as the keyboard extension path above. These coordinates span
         # the opening title line in the stable document viewport.
         canary.send_batch([
-            {"cmd": "mouse", "x": 28, "y": 75, "button": "left",
+            {"cmd": "mouse", "x": 28, "y": 95, "button": "left",
              "action": "down"},
-            {"cmd": "mouse", "x": 140, "y": 75, "button": "left",
+            {"cmd": "mouse", "x": 140, "y": 95, "button": "left",
              "action": "move"},
-            {"cmd": "mouse", "x": 140, "y": 75, "button": "left",
+            {"cmd": "mouse", "x": 140, "y": 95, "button": "left",
              "action": "up"},
         ])
         canary.wait_idle()

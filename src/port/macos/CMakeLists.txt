@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.25)
-project(MicrosoftWordMacPort C CXX)
+
+set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "")
+set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "")
+
+project(MicrosoftWordMacPort C CXX OBJC)
 
 # Standalone project for the macOS port. Configure with:
 #   cmake -S src/port/macos -B build/macos
@@ -45,12 +49,14 @@ add_library(word_backend STATIC
     backend/wb_text.c
     backend/wb_input.c
     backend/wb_menu.c
+    backend/wb_native_menu.m
     backend/wb_lowmem.c
     backend/wb_user2.c
     backend/wb_hooks.c
     backend/wb_controls.c
     backend/wb_dialog.c
     backend/wb_commdlg.c
+    backend/wb_spell.m
 )
 target_include_directories(word_backend PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/win32shim/include"
@@ -58,7 +64,11 @@ target_include_directories(word_backend PUBLIC
     "${CMAKE_CURRENT_BINARY_DIR}"
 )
 target_link_libraries(word_backend PUBLIC word_driver SDL2::SDL2
-    SDL2_ttf::SDL2_ttf)
+    SDL2_ttf::SDL2_ttf "-framework AppKit")
+set_source_files_properties(backend/wb_native_menu.m PROPERTIES
+    COMPILE_FLAGS "-fobjc-arc")
+set_source_files_properties(backend/wb_spell.m PROPERTIES
+    COMPILE_FLAGS "-fobjc-arc")
 set_property(TARGET word_backend PROPERTY C_STANDARD 11)
 
 add_executable(word_backend_selftest backend/wb_selftest.c)
@@ -207,3 +217,35 @@ target_link_libraries(WORD1 PRIVATE
     "-framework ImageIO"
 )
 add_dependencies(WORD1 opus_engine word_backend word_backend_stubs)
+
+# ---- Reproducible macOS application and release archive ----------------
+set(WORD_MACOS_APP_NAME "Microsoft Word 1.1a")
+set(WORD_MACOS_PACKAGE_OUTPUT_DIR "${MSWORD_ROOT}/dist" CACHE PATH
+    "Directory for the packaged macOS app and release ZIP")
+configure_file(
+    package/Info.plist.in
+    "${CMAKE_CURRENT_BINARY_DIR}/package/Info.plist"
+    @ONLY
+)
+add_custom_target(package_macos
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/package/package_macos.sh"
+        "${MSWORD_ROOT}"
+        "$<TARGET_FILE:WORD1>"
+        "${CMAKE_CURRENT_BINARY_DIR}/package/Info.plist"
+        "${WORD_MACOS_PACKAGE_OUTPUT_DIR}"
+        "$<TARGET_FILE:SDL2::SDL2>"
+        "$<TARGET_FILE:SDL2_ttf::SDL2_ttf>"
+    DEPENDS
+        WORD1
+        package/package_macos.sh
+        package/Info.plist.in
+        package/README.txt
+        "${MSWORD_ROOT}/src/port/icons/ICON2_1.ico"
+        "${MSWORD_ROOT}/src/OpusProg/README.DOC"
+        "${MSWORD_ROOT}/src/OpusProg/techref.doc"
+        "${MSWORD_ROOT}/src/OpusEtAl/cashmere/doc/fldtypes.doc"
+        "${MSWORD_ROOT}/src/OpusEtAl/cashmere/doc/mathdemo.doc"
+        "${MSWORD_ROOT}/src/OpusEtAl/cashmere/doc/srchtest.doc"
+    USES_TERMINAL
+    VERBATIM
+)

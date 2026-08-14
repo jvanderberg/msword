@@ -245,6 +245,14 @@ class WordDriver:
         """Force a complete repaint of the focused application view."""
         self.send({"cmd": "repaint"})
 
+    def native_menu(self) -> dict:
+        """Return the live AppKit main-menu structure (headed runs only)."""
+        return self.send({"cmd": "native_menu", "action": "snapshot"})
+
+    def invoke_native_menu(self, path: str) -> None:
+        """Invoke an AppKit menu item such as ``Edit/Undo`` by title."""
+        self.send({"cmd": "native_menu", "action": "invoke", "text": path})
+
     def wait_idle(self) -> None:
         self.send({"cmd": "wait_idle"})
 
@@ -258,6 +266,10 @@ class WordDriver:
               action: str = "click") -> None:
         self.send({"cmd": "mouse", "x": x, "y": y, "button": button,
                    "action": action})
+
+    def wheel(self, notches: int) -> None:
+        """Send signed vertical wheel notches at the current pointer."""
+        self.send({"cmd": "mouse", "y": notches, "action": "wheel"})
 
     def screenshot(self, path: str | Path) -> Path:
         path = Path(path).absolute()

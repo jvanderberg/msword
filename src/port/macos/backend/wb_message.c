@@ -102,6 +102,7 @@ LRESULT DispatchMessageA(const MSG *msg) {
 LRESULT DispatchMessage(const MSG *msg) { return DispatchMessageA(msg); }
 
 BOOL TranslateMessage(const MSG *msg) {
+    extern void OpusStatusLineInputChanged(void) __attribute__((weak_import));
     /* SDL_TEXTINPUT already delivers WM_CHAR for printable input; here we
      * only synthesize WM_CHAR for keys SDL does not report as text. */
     if (msg == NULL || msg->message != WM_KEYDOWN) {
@@ -109,12 +110,18 @@ BOOL TranslateMessage(const MSG *msg) {
     }
     switch (msg->wParam) {
     case VK_RETURN:
+        if (OpusStatusLineInputChanged != NULL)
+            OpusStatusLineInputChanged();
         PostMessageA(msg->hwnd, WM_CHAR, '\r', msg->lParam);
         return TRUE;
     case VK_BACK:
+        if (OpusStatusLineInputChanged != NULL)
+            OpusStatusLineInputChanged();
         PostMessageA(msg->hwnd, WM_CHAR, '\b', msg->lParam);
         return TRUE;
     case VK_TAB:
+        if (OpusStatusLineInputChanged != NULL)
+            OpusStatusLineInputChanged();
         PostMessageA(msg->hwnd, WM_CHAR, '\t', msg->lParam);
         return TRUE;
     case VK_ESCAPE:
@@ -288,7 +295,64 @@ static void WBCheckTimers(void) {
 
 /* ---- present ------------------------------------------------------------ */
 
+int WBPresentToSurface(SDL_Surface *destination, int draw_caret) {
+    SDL_Rect destination_rect;
+    int destination_w, destination_h;
+
+    if (g_wb.screen == NULL || destination == NULL ||
+        g_wb.screen_w <= 0 || g_wb.screen_h <= 0) {
+        return 0;
+    }
+    destination_w = destination->w;
+    destination_h = destination->h;
+    destination_rect.x = 0;
+    destination_rect.y = 0;
+    destination_rect.w = destination_w;
+    destination_rect.h = destination_h;
+    if (SDL_BlitScaled(g_wb.screen, NULL, destination,
+                       &destination_rect) != 0) {
+        return 0;
+    }
+
+    /* The caret is presentation-only and therefore must be transformed into
+     * backing-pixel coordinates separately from Word's framebuffer. Mapping
+     * both rectangle edges avoids gaps or zero-width carets at odd scales. */
+    if (draw_caret && g_wb.caret.exists && g_wb.caret.shown) {
+        int logical_x = g_wb.caret.x;
+        int logical_y = g_wb.caret.y;
+        int x0, y0, x1, y1, x, y;
+        if (g_wb.caret.hwnd != NULL) {
+            logical_x += (int)g_wb.caret.hwnd->rect.left;
+            logical_y += (int)g_wb.caret.hwnd->rect.top;
+        }
+        x0 = logical_x * destination_w / g_wb.screen_w;
+        y0 = logical_y * destination_h / g_wb.screen_h;
+        x1 = (logical_x + g_wb.caret.w) * destination_w / g_wb.screen_w;
+        y1 = (logical_y + g_wb.caret.h) * destination_h / g_wb.screen_h;
+        if (x1 <= x0) x1 = x0 + 1;
+        if (y1 <= y0) y1 = y0 + 1;
+        SDL_LockSurface(destination);
+        for (y = y0; y < y1; ++y) {
+            for (x = x0; x < x1; ++x) {
+                if (x >= 0 && y >= 0 && x < destination_w &&
+                    y < destination_h) {
+                    Uint32 *pixel =
+                        (Uint32 *)((Uint8 *)destination->pixels +
+                                   (size_t)y * destination->pitch) + x;
+                    Uint32 old = *pixel;
+                    *pixel = (~old & ~destination->format->Amask) |
+                             (old & destination->format->Amask);
+                }
+            }
+        }
+        SDL_UnlockSurface(destination);
+    }
+    return 1;
+}
+
 void WBPresent(void) {
+    static int traced_logical_w = -1, traced_logical_h = -1;
+    static int traced_backing_w = -1, traced_backing_h = -1;
     WBEnsureInit();
     if (g_wb.window == NULL || g_wb.screen == NULL) {
         g_wb.present_dirty = 0;
@@ -297,32 +361,25 @@ void WBPresent(void) {
     {
         SDL_Surface *ws = SDL_GetWindowSurface(g_wb.window);
         if (ws != NULL) {
-            SDL_BlitSurface(g_wb.screen, NULL, ws, NULL);
-            /* Caret: inverted blinking rect composited into the window
-             * surface only (never into the framebuffer/screenshots). */
-            if (g_wb.caret.exists && g_wb.caret.shown &&
-                ((SDL_GetTicks() / 530) & 1) == 0) {
-                int bx = g_wb.caret.x, by = g_wb.caret.y, x, y;
-                if (g_wb.caret.hwnd != NULL) {
-                    bx += (int)g_wb.caret.hwnd->rect.left;
-                    by += (int)g_wb.caret.hwnd->rect.top;
-                }
-                SDL_LockSurface(ws);
-                for (y = by; y < by + g_wb.caret.h; ++y) {
-                    for (x = bx; x < bx + g_wb.caret.w; ++x) {
-                        if (x >= 0 && y >= 0 && x < ws->w && y < ws->h) {
-                            Uint32 *p =
-                                (Uint32 *)((Uint8 *)ws->pixels +
-                                           (size_t)y * ws->pitch) + x;
-                            Uint32 old = *p;
-                            *p = (~old & ~ws->format->Amask) |
-                                 (old & ws->format->Amask);
-                        }
-                    }
-                }
-                SDL_UnlockSurface(ws);
+            const char *trace = getenv("WB_PRESENT_TRACE");
+            if (trace != NULL && trace[0] != '\0' && trace[0] != '0' &&
+                (traced_logical_w != g_wb.screen_w ||
+                 traced_logical_h != g_wb.screen_h ||
+                 traced_backing_w != ws->w || traced_backing_h != ws->h)) {
+                fprintf(stderr,
+                        "[present] logical=%dx%d backing=%dx%d scale=%.2fx%.2f\n",
+                        g_wb.screen_w, g_wb.screen_h, ws->w, ws->h,
+                        (double)ws->w / (double)g_wb.screen_w,
+                        (double)ws->h / (double)g_wb.screen_h);
+                traced_logical_w = g_wb.screen_w;
+                traced_logical_h = g_wb.screen_h;
+                traced_backing_w = ws->w;
+                traced_backing_h = ws->h;
             }
-            SDL_UpdateWindowSurface(g_wb.window);
+            int caret_phase = ((SDL_GetTicks() / 530) & 1) == 0;
+            if (WBPresentToSurface(ws, caret_phase)) {
+                SDL_UpdateWindowSurface(g_wb.window);
+            }
         }
     }
     g_wb.present_dirty = 0;

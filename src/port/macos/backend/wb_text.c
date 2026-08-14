@@ -24,15 +24,14 @@ DWORD SetMapperFlags(HDC hdc, DWORD flags) {
 
 #define WBH(p) ((HWND)WBHandleEncode((void *)(p)))
 
-#define WB_FONT_CACHE_MAX 32
-
 typedef struct WBFontCacheEntry {
     int size, bold, italic, family;
     TTF_Font *font;
 } WBFontCacheEntry;
 
-static WBFontCacheEntry g_font_cache[WB_FONT_CACHE_MAX];
+static WBFontCacheEntry *g_font_cache;
 static int g_font_cache_count;
+static int g_font_cache_capacity;
 static int g_ttf_ready;
 
 enum {
@@ -140,7 +139,19 @@ static TTF_Font *WBOpenFont(int size, int bold, int italic, int family) {
     TTF_SetFontStyle(f, native_style ? TTF_STYLE_NORMAL :
                             ((bold ? TTF_STYLE_BOLD : 0) |
                              (italic ? TTF_STYLE_ITALIC : 0)));
-    if (g_font_cache_count < WB_FONT_CACHE_MAX) {
+    if (g_font_cache_count == g_font_cache_capacity) {
+        int capacity = g_font_cache_capacity == 0 ? 32
+                                                  : g_font_cache_capacity * 2;
+        WBFontCacheEntry *grown = (WBFontCacheEntry *)realloc(
+            g_font_cache, (size_t)capacity * sizeof(*grown));
+        if (grown == NULL) {
+            TTF_CloseFont(f);
+            return NULL;
+        }
+        g_font_cache = grown;
+        g_font_cache_capacity = capacity;
+    }
+    {
         WBFontCacheEntry *e = &g_font_cache[g_font_cache_count++];
         e->size = size;
         e->bold = bold;
@@ -158,7 +169,7 @@ static int WBFaceIsFixed(const char *face) {
                             strncasecmp(face, "LinePrinter", 11) == 0);
 }
 
-TTF_Font *WBResolveFont(const WBGdiObj *font_obj) {
+static TTF_Font *WBResolveFontAtScale(const WBGdiObj *font_obj, int scale) {
     int size = 12, bold = 0, italic = 0, fixed = 0;
     const char *face = NULL;
     if (font_obj != NULL && font_obj->type == WB_OBJ_FONT) {
@@ -170,7 +181,13 @@ TTF_Font *WBResolveFont(const WBGdiObj *font_obj) {
         fixed = WBFaceIsFixed(lf->lfFaceName);
         face = lf->lfFaceName;
     }
-    return WBOpenFont(size, bold, italic, WBFontFamily(face, fixed));
+    if (scale < 1) scale = 1;
+    return WBOpenFont(size * scale, bold, italic,
+                      WBFontFamily(face, fixed));
+}
+
+TTF_Font *WBResolveFont(const WBGdiObj *font_obj) {
+    return WBResolveFontAtScale(font_obj, 1);
 }
 
 /* ---- font object creation ---------------------------------------------- */
@@ -248,6 +265,34 @@ HFONT CreateFont(int height, int width, int escapement, int orientation,
 
 /* ---- rendering ---------------------------------------------------------- */
 
+static int WBAnsiTextToUtf8(const char *source, int count, char *destination,
+                            int capacity) {
+    static const unsigned short cp1252[32] = {
+        0x20ac, 0x003f, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+        0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x003f, 0x017d, 0x003f,
+        0x003f, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+        0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x003f, 0x017e, 0x0178
+    };
+    int input, output = 0;
+    for (input = 0; input < count && output + 1 < capacity; ++input) {
+        unsigned codepoint = (unsigned char)source[input];
+        if (codepoint >= 0x80 && codepoint < 0xa0)
+            codepoint = cp1252[codepoint - 0x80];
+        if (codepoint < 0x80) {
+            destination[output++] = (char)codepoint;
+        } else if (codepoint < 0x800 && output + 2 < capacity) {
+            destination[output++] = (char)(0xc0 | (codepoint >> 6));
+            destination[output++] = (char)(0x80 | (codepoint & 0x3f));
+        } else if (output + 3 < capacity) {
+            destination[output++] = (char)(0xe0 | (codepoint >> 12));
+            destination[output++] = (char)(0x80 | ((codepoint >> 6) & 0x3f));
+            destination[output++] = (char)(0x80 | (codepoint & 0x3f));
+        }
+    }
+    destination[output] = '\0';
+    return output;
+}
+
 void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
                    const RECT *opaque_rect, UINT eto_options) {
     char buf[2048];
@@ -255,6 +300,7 @@ void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
     SDL_Color fg;
     SDL_Surface *glyphs;
     SDL_Rect dst, saved_clip;
+    int scale;
 
     if (dc == NULL || utf8 == NULL || nbytes == 0) {
         if (opaque_rect == NULL || dc == NULL) {
@@ -264,9 +310,8 @@ void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
     if (nbytes < 0) {
         nbytes = (int)strlen(utf8);
     }
-    if (nbytes >= (int)sizeof(buf)) {
-        nbytes = (int)sizeof(buf) - 1;
-    }
+    if (nbytes >= (int)sizeof(buf) / 3)
+        nbytes = (int)sizeof(buf) / 3 - 1;
     if (getenv("WB_TRACE_TEXT") != NULL && utf8 != NULL && nbytes > 0) {
         fprintf(stderr, "[trace] TextRun hwnd=%p cls=%s org=%d,%d xy=%d,%d \"%.*s\"\n",
                 (void *)dc->hwnd,
@@ -290,20 +335,21 @@ void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
         clip.right = dc->s.clip.x + dc->s.clip.w;
         clip.bottom = dc->s.clip.y + dc->s.clip.h;
         if (WBRectIntersect(&out, &dev, &clip)) {
-            r.x = (int)out.left;
-            r.y = (int)out.top;
-            r.w = (int)(out.right - out.left);
-            r.h = (int)(out.bottom - out.top);
+            scale = WBRenderScale(dc);
+            r.x = (int)out.left * scale;
+            r.y = (int)out.top * scale;
+            r.w = (int)(out.right - out.left) * scale;
+            r.h = (int)(out.bottom - out.top) * scale;
             SDL_FillRect(dc->target, &r, bg);
         }
     }
     if (nbytes <= 0) {
         return;
     }
-    memcpy(buf, utf8, (size_t)nbytes);
-    buf[nbytes] = '\0';
+    WBAnsiTextToUtf8(utf8, nbytes, buf, (int)sizeof(buf));
 
-    font = WBResolveFont(dc->s.font);
+    scale = WBRenderScale(dc);
+    font = WBResolveFontAtScale(dc->s.font, scale);
     if (font == NULL) {
         return;
     }
@@ -315,20 +361,21 @@ void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
     if (glyphs == NULL) {
         return;
     }
-    dst.x = x + dc->s.org_x;
-    dst.y = y + dc->s.org_y;
+    dst.x = (x + dc->s.org_x) * scale;
+    dst.y = (y + dc->s.org_y) * scale;
     dst.w = glyphs->w;
     dst.h = glyphs->h;
 
     SDL_GetClipRect(dc->target, &saved_clip);
     {
-        SDL_Rect clip = dc->s.clip;
+        SDL_Rect clip = {dc->s.clip.x * scale, dc->s.clip.y * scale,
+                         dc->s.clip.w * scale, dc->s.clip.h * scale};
         if ((eto_options & ETO_CLIPPED) && opaque_rect != NULL) {
             SDL_Rect r;
-            r.x = (int)opaque_rect->left + dc->s.org_x;
-            r.y = (int)opaque_rect->top + dc->s.org_y;
-            r.w = (int)(opaque_rect->right - opaque_rect->left);
-            r.h = (int)(opaque_rect->bottom - opaque_rect->top);
+            r.x = ((int)opaque_rect->left + dc->s.org_x) * scale;
+            r.y = ((int)opaque_rect->top + dc->s.org_y) * scale;
+            r.w = (int)(opaque_rect->right - opaque_rect->left) * scale;
+            r.h = (int)(opaque_rect->bottom - opaque_rect->top) * scale;
             SDL_IntersectRect(&clip, &r, &clip);
         }
         SDL_SetClipRect(dc->target, &clip);
@@ -354,11 +401,9 @@ int WBMeasureText(WBDC *dc, const char *utf8, int nbytes, SIZE *out) {
     if (nbytes < 0) {
         nbytes = (int)strlen(utf8);
     }
-    if (nbytes >= (int)sizeof(buf)) {
-        nbytes = (int)sizeof(buf) - 1;
-    }
-    memcpy(buf, utf8, (size_t)nbytes);
-    buf[nbytes] = '\0';
+    if (nbytes >= (int)sizeof(buf) / 3)
+        nbytes = (int)sizeof(buf) / 3 - 1;
+    WBAnsiTextToUtf8(utf8, nbytes, buf, (int)sizeof(buf));
     font = WBResolveFont(dc->s.font);
     if (font == NULL) {
         return 0;

@@ -62,7 +62,11 @@ class Scenario:
             actual_png, golden,
             diff_path=actual_dir / f"{checkpoint}.diff.png",
             max_diff_pixels=self.max_diff_pixels,
-            per_channel_tolerance=self.tolerance)
+            per_channel_tolerance=self.tolerance,
+            # The status footer has its own semantic/ink regression scenario.
+            # Exclude it from unrelated document/dialog goldens so Word's
+            # idle-time footer repaint cannot make those oracles flaky.
+            ignore_boxes=((0, 744, 100000, 100000),))
         outcome = CheckOutcome(checkpoint, result)
         self.outcomes.append(outcome)
         return outcome

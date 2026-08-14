@@ -1,4 +1,4 @@
-"""Known-unported feature commands stay disabled and cannot crash WORD1."""
+"""Remaining unported feature commands stay disabled and cannot crash."""
 
 VIEW_MENU = (92, 9)
 UTILITIES_MENU = (236, 9)
@@ -16,7 +16,6 @@ def run(scenario):
     driver = scenario.driver
 
     _try_disabled(driver, VIEW_MENU, 27)       # Outline
-    _try_disabled(driver, UTILITIES_MENU, 27)  # Spelling
     _try_disabled(driver, UTILITIES_MENU, 46)  # Thesaurus
 
     driver.type_text("Editing remains responsive")

@@ -12,15 +12,18 @@
  * Commands:
  *   {"cmd":"ping"}
  *   {"cmd":"screenshot","path":"/tmp/shot.bmp"}
- *   {"cmd":"key","key":"a","mods":"ctrl+shift","action":"press"}
+ *   {"cmd":"key","key":"a","mods":"cmd+shift","action":"press"}
  *   {"cmd":"text","text":"Hello, world"}
  *   {"cmd":"mouse","x":100,"y":200,"action":"click","button":"left"}
+ *   {"cmd":"mouse","y":-1,"action":"wheel"}  (signed wheel notches)
  *   {"cmd":"state"}   (cpFirst/cpLim/fIns/fOn/fHidden/xpFirst/xpLim,
  *                       insertion xw/yw/dyp, docCpMac, and focusClass)
  *   {"cmd":"props","cp":42} (character/paragraph properties at CP)
  *   {"cmd":"char","cp":42} (raw document character at CP)
  *   {"cmd":"exec","bcm":1355} (allowlisted engine formatting command)
  *   {"cmd":"repaint"} (invalidate and synchronously repaint the focused view)
+ *   {"cmd":"native_menu","action":"snapshot"}
+ *   {"cmd":"native_menu","action":"invoke","text":"Edit/Undo"}
  *   {"cmd":"wait_idle"}
  *   {"cmd":"quit"}
  *
@@ -46,6 +49,7 @@ typedef enum WordDriverCmd {
     WORD_DRIVER_CHAR,
     WORD_DRIVER_EXEC,
     WORD_DRIVER_REPAINT,
+    WORD_DRIVER_NATIVE_MENU,
     WORD_DRIVER_WAIT_IDLE,
     WORD_DRIVER_QUIT,
     WORD_DRIVER_UNKNOWN
@@ -58,8 +62,8 @@ typedef struct WordDriverEvent {
     int cp;             /* document position for semantic property queries */
     int bcm;            /* allowlisted engine command for semantic scenarios */
     char key[64];      /* key name: "a", "return", "left", "f1", ... */
-    char mods[64];     /* "+"-separated: "ctrl+shift" */
-    char action[16];   /* key: press|down|up; mouse: click|down|up|move|dblclick */
+    char mods[64];     /* "+"-separated: "cmd+shift", "ctrl", or "alt" */
+    char action[16];   /* key press/down/up; mouse click/down/up/move/wheel/... */
     char button[16];   /* left|right|middle */
     char text[1024];   /* UTF-8 text for "text" command */
     char path[1024];   /* output path for "screenshot" */

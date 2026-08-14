@@ -751,6 +751,9 @@ LPollMouse:
 			{
 			if (ZpFromPt(ptMouse) != ZpFromPt(ptInvert))
 				{
+#ifdef OPUS_MACOS
+				int spsTrack;
+#endif
 				RSBInvertForTrack( hwnd, hdc, &rc, izpp ); /* invert off */
 				zppT.zpMin = max( grpzpp.zppAboveThumb.zpMin,
 						min( ZpFromPt(ptMouse) - dzpAway,
@@ -759,6 +762,19 @@ LPollMouse:
 				RSBZppToRc( hwnd, &zppT, &rc );
 				RSBInvertForTrack( hwnd, hdc, &rc, izpp ); /* invert on */
 				ptInvert = ptMouse;
+#ifdef OPUS_MACOS
+				/* The original control deferred document movement until mouse-up.
+				 * Native macOS scrollbars are expected to track continuously. */
+				spsTrack = UMultDiv(
+						ZpFromPt(rc.ptTopLeft) -
+							grpzpp.zppAboveThumb.zpMin,
+						spsLim,
+						grpzpp.zppBelowThumb.zpMac -
+							grpzpp.zppAboveThumb.zpMin - dzpThumb);
+				SendMessage(hwndParent, msg,
+						MAKEWPARAM(SB_THUMBTRACK, spsTrack),
+						(LPARAM)hwnd);
+#endif
 				}
 			}
 		RSBInvertForTrack( hwnd, hdc, &rc, izpp ); /* invert off */

@@ -272,16 +272,32 @@ CMB * pcmb;
 	if up or else jcLeft.
 	*/
 
+	/* On the flat port the icon-bar wRef is not a stable source for this
+	   transient default during command dispatch.  The dialog's existing-tab
+	   state is already authoritative; use the historical left-tab fallback
+	   for an empty set instead of dereferencing the ruler handle. */
+#ifndef OPUS_X64
 	if (hmwdCur != hNil && (*hmwdCur)->hwndRuler != hNil)
 		{
 		struct RSD **hrsd;
 
 		hrsd = (struct RSD **)WRefFromHwndIb((*hmwdCur)->hwndRuler);
-		vptdsd->tbdCur.jc = 
-				(*hrsd)->jcTabCur;
+		/* The macOS USER bridge can expose the ruler window before its
+		   icon-bar reference has been installed.  The original Win16 code
+		   assumed these happened atomically and dereferenced a nil wRef,
+		   crashing Format > Tabs.  Falling back to the normal left tab is
+		   also the historical no-ruler default. */
+		if (hrsd != hNil && *hrsd != NULL)
+			vptdsd->tbdCur.jc = (*hrsd)->jcTabCur;
+		else if (!fNotEmpty)
+			vptdsd->tbdCur.jc = jcLeft;
 		}
 	else if (!fNotEmpty)
 		vptdsd->tbdCur.jc = jcLeft;
+#else
+	if (!fNotEmpty)
+		vptdsd->tbdCur.jc = jcLeft;
+#endif
 
 	if (pcmb->fDefaults)
 		{

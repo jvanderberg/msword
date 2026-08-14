@@ -30,6 +30,10 @@ int OpusModernOdtToTextFile(const char*, const char*);
 int OpusModernRtfFileToDocx(const char*, const char*);
 int OpusModernRtfFileToOdt(const char*, const char*);
 int OpusSaveDocumentAsDocx(int, const char*);
+const char* WBCommonDialogLastOpenDirectory(void);
+void WBCommonDialogRememberOpenedPath(const char*);
+std::uint16_t WListTabs(std::uint16_t, char*, int, std::uint16_t,
+                        std::uint16_t, std::uint16_t);
 }
 
 extern "C" void OpusX64TraceRibbon(const char*, int, int, int, int,
@@ -327,9 +331,12 @@ constexpr Word kIddNewDoc = 2;
 constexpr Word kIddOpen = 3;
 constexpr Word kIddSaveAs = 4;
 constexpr Word kIddCharacter = 16;
+constexpr Word kIddTabs = 27;
 constexpr Word kIddApplyStyle = 23;
 constexpr Word kIddDefineStyle = 24;
 constexpr Word kIddAbout = 44;
+constexpr Word kIddSpeller = 58;
+constexpr Word kIddSpellerMM = 59;
 constexpr Word kIddInsertPicture = 75;
 constexpr Word kCxtRibbonIconBar = 0x8005;
 constexpr Word kCxtRulerIconBar = 0x8006;
@@ -339,6 +346,41 @@ constexpr Tmc kTmcUserMin = 0x0400;
 constexpr Tmc kTmcCharacterName = kTmcUserMin;
 constexpr Tmc kTmcCharacterSize = kTmcUserMin + 2;
 constexpr Tmc kTmcCharacterColor = kTmcUserMin + 4;
+constexpr Tmc kTmcSplStart = kTmcUserMin;
+constexpr Tmc kTmcSplOptions = kTmcUserMin + 1;
+constexpr Tmc kTmcSplWord = kTmcUserMin + 2;
+constexpr Tmc kTmcSplCheck = kTmcUserMin + 3;
+constexpr Tmc kTmcSplRemove = kTmcUserMin + 4;
+constexpr Tmc kTmcSplMDict = kTmcUserMin + 5;
+constexpr Tmc kTmcSplADict = kTmcUserMin + 6;
+constexpr Tmc kTmcSplIgnoreCaps = kTmcUserMin + 8;
+constexpr Tmc kTmcSplAutoSugg = kTmcUserMin + 9;
+constexpr Tmc kTmcSplMMErr = kTmcUserMin;
+constexpr Tmc kTmcSplMMWord = kTmcUserMin + 1;
+constexpr Tmc kTmcSplMMChangeTo = kTmcUserMin + 2;
+constexpr Tmc kTmcSplMMSuggList = kTmcUserMin + 3;
+constexpr Tmc kTmcSplMMIgnore = kTmcUserMin + 4;
+constexpr Tmc kTmcSplMMSuggest = kTmcUserMin + 5;
+constexpr Tmc kTmcSplMMChange = kTmcUserMin + 6;
+constexpr Tmc kTmcSplMMAdd = kTmcUserMin + 7;
+constexpr Tmc kTmcSplMMAddTo = kTmcUserMin + 8;
+constexpr Tmc kTmcSplMMIgnoreCaps = kTmcUserMin + 9;
+constexpr Tmc kTmcSplMMAutoSugg = kTmcUserMin + 10;
+constexpr Tmc kTmcTabsPosition = kTmcUserMin;
+constexpr Tmc kTmcTabsAlignment = kTmcUserMin + 1;
+constexpr Tmc kTmcTabsLeft = kTmcUserMin + 2;
+constexpr Tmc kTmcTabsCenter = kTmcUserMin + 3;
+constexpr Tmc kTmcTabsRight = kTmcUserMin + 4;
+constexpr Tmc kTmcTabsDecimal = kTmcUserMin + 5;
+constexpr Tmc kTmcTabsLeader = kTmcUserMin + 6;
+constexpr Tmc kTmcTabsNoFill = kTmcUserMin + 7;
+constexpr Tmc kTmcTabsDot = kTmcUserMin + 8;
+constexpr Tmc kTmcTabsMinus = kTmcUserMin + 9;
+constexpr Tmc kTmcTabsUnderscore = kTmcUserMin + 10;
+constexpr Tmc kTmcTabsClearList = kTmcUserMin + 11;
+constexpr Tmc kTmcTabsSet = kTmcUserMin + 12;
+constexpr Tmc kTmcTabsClear = kTmcUserMin + 13;
+constexpr Tmc kTmcTabsReset = kTmcUserMin + 14;
 constexpr Tmc kTmcApplyStyle = kTmcUserMin;
 constexpr Tmc kTmcApplyDefine = kTmcUserMin + 2;
 constexpr Tmc kTmcApplyBanter = kTmcUserMin + 3;
@@ -390,6 +432,20 @@ constexpr std::size_t kOpenReadOnlyOffset = 20;
 constexpr Word kNewTypeIag = 1;
 constexpr std::size_t kNewCabBytes = 24;
 constexpr std::size_t kNewDotOffset = 16;
+/* CABABOUT contains seven handle-sized arguments.  SDM's iag values are
+   word offsets, not ordinal field numbers; on the flat 64-bit port each
+   successive string therefore advances by four WORDs. */
+constexpr Word kAboutAppIag = 1;
+constexpr Word kAboutVersionIag = kAboutAppIag + sizeof(void*) / sizeof(Word);
+constexpr Word kAboutCopyrightIag =
+    kAboutVersionIag + sizeof(void*) / sizeof(Word);
+constexpr Word kAboutMemoryIag =
+    kAboutCopyrightIag + sizeof(void*) / sizeof(Word);
+constexpr Word kAboutExpandedMemoryIag =
+    kAboutMemoryIag + sizeof(void*) / sizeof(Word);
+constexpr Word kAboutMathIag =
+    kAboutExpandedMemoryIag + sizeof(void*) / sizeof(Word);
+constexpr Word kAboutDiskIag = kAboutMathIag + sizeof(void*) / sizeof(Word);
 
 using NativeDialogProc = int (*)(Word, Tmc, Word, Word, Word);
 
@@ -480,7 +536,9 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
         (dialog.hid == kIddOpen || dialog.hid == kIddNewDoc ||
          dialog.hid == kIddSaveAs || dialog.hid == kIddAbout ||
          dialog.hid == kIddInsertPicture ||
-         dialog.hid == kIddCharacter || dialog.hid == kIddApplyStyle ||
+         dialog.hid == kIddSpeller || dialog.hid == kIddSpellerMM ||
+         dialog.hid == kIddCharacter || dialog.hid == kIddTabs ||
+         dialog.hid == kIddApplyStyle ||
          dialog.hid == kIddDefineStyle)) {
         if (ensure_native_dialog_class() == 0) {
             return nullptr;
@@ -531,6 +589,9 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
             case kIddCharacter:
                 caption = "Character";
                 break;
+            case kIddTabs:
+                caption = "Tabs";
+                break;
             case kIddApplyStyle:
                 caption = "Apply Style";
                 break;
@@ -542,6 +603,10 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
                 break;
             case kIddInsertPicture:
                 caption = "Insert Picture";
+                break;
+            case kIddSpeller:
+            case kIddSpellerMM:
+                caption = "Spelling";
                 break;
         }
         return CreateWindowExA(
@@ -593,13 +658,26 @@ HWND create_native_control(DialogState& dialog, const Tmc tmc,
     auto& state = dialog.controls[tmc];
     state.rectangle = rectangle;
     state.text = caption == nullptr ? "" : caption;
+    int control_height = (std::max)(1, scaled_y(rectangle.dy));
+    /* A Win16 CBS_DROPDOWN rectangle includes storage for its list.  The
+       backend implements that list as a separate popup, so allowing the
+       child window to retain the full template height makes its invisible
+       lower portion occlude and erase neighboring dialog controls. */
+    if (_stricmp(window_class, "COMBOBOX") == 0) {
+        /* The ribbon/ruler parents are only 21 logical pixels high with the
+           classic metrics.  Their combo starts at y=2, so the generic 20px
+           closed field loses its lower border to WS_CLIPCHILDREN. */
+        control_height =
+            (dialog.hid == kCxtRibbonIconBar ||
+             dialog.hid == kCxtRulerIconBar) ? 19 : 20;
+    }
     state.window = CreateWindowExA(
         0, window_class, state.text.c_str(),
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | control_style,
         scaled_x(rectangle.x) + dialog_client_dx(dialog.window),
         scaled_y(rectangle.y) + dialog_client_dy(dialog.window),
         (std::max)(1, scaled_x(rectangle.dx)),
-        (std::max)(1, scaled_y(rectangle.dy)), dialog.window,
+        control_height, dialog.window,
         reinterpret_cast<HMENU>(static_cast<std::uintptr_t>(tmc)),
         GetModuleHandleW(nullptr), nullptr);
     if (state.window != nullptr) {
@@ -1081,9 +1159,9 @@ void materialize_about_template(DialogState& dialog) {
         create_untracked_control(dialog, "STATIC", text.c_str(), rec,
                                  alignment);
     };
-    static_from_cab(1, {4, 5, 192, 9}, SS_CENTER);
-    static_from_cab(2, {4, 22, 192, 9}, SS_CENTER);
-    static_from_cab(3, {4, 34, 192, 9}, SS_CENTER);
+    static_from_cab(kAboutAppIag, {4, 5, 192, 9}, SS_CENTER);
+    static_from_cab(kAboutVersionIag, {4, 22, 192, 9}, SS_CENTER);
+    static_from_cab(kAboutCopyrightIag, {4, 34, 192, 9}, SS_CENTER);
     create_native_control(dialog, kTmcOk, "BUTTON", "OK",
                           {84, 48, 34, 14},
                           WS_TABSTOP | BS_DEFPUSHBUTTON);
@@ -1097,10 +1175,10 @@ void materialize_about_template(DialogState& dialog) {
                              {5, 92, 110, 9}, SS_RIGHT);
     create_untracked_control(dialog, "STATIC", "Disk Space:",
                              {5, 101, 110, 9}, SS_RIGHT);
-    static_from_cab(4, {120, 74, 76, 9}, SS_LEFT);
-    static_from_cab(5, {120, 83, 76, 9}, SS_LEFT);
-    static_from_cab(6, {120, 92, 76, 9}, SS_LEFT);
-    static_from_cab(7, {120, 101, 76, 9}, SS_LEFT);
+    static_from_cab(kAboutMemoryIag, {120, 74, 76, 9}, SS_LEFT);
+    static_from_cab(kAboutExpandedMemoryIag, {120, 83, 76, 9}, SS_LEFT);
+    static_from_cab(kAboutMathIag, {120, 92, 76, 9}, SS_LEFT);
+    static_from_cab(kAboutDiskIag, {120, 101, 76, 9}, SS_LEFT);
     dialog.caption = "About Microsoft Word";
     dialog.native_modal = true;
 }
@@ -1455,6 +1533,8 @@ OriginalListBinding original_list_binding(const DialogState& dialog,
         if (tmc == kTmcCharacterColor) {
             return {g_list_character_color, 0};
         }
+    } else if (dialog.hid == kIddTabs && tmc == kTmcTabsPosition) {
+        return {WListTabs, 0};
     } else if (dialog.hid == kIddApplyStyle && tmc == kTmcApplyStyle) {
         return {g_list_styles, 0};
     } else if (dialog.hid == kIddDefineStyle &&
@@ -1553,21 +1633,20 @@ struct CabCharacterNative {
     Word simple_words;
     Word handle_words;
     Word sab;
-    Word alignment;
-    int ftc;
-    int hps;
-    int color;
-    int bold;
-    int italic;
-    int small_caps;
-    int hidden;
-    int underline;
-    int word_underline;
-    int double_underline;
-    int position;
-    int position_amount;
-    int spacing;
-    int spacing_amount;
+    std::int16_t ftc;
+    std::int16_t hps;
+    std::int16_t color;
+    std::int16_t bold;
+    std::int16_t italic;
+    std::int16_t small_caps;
+    std::int16_t hidden;
+    std::int16_t underline;
+    std::int16_t word_underline;
+    std::int16_t double_underline;
+    std::int16_t position;
+    std::int16_t position_amount;
+    std::int16_t spacing;
+    std::int16_t spacing_amount;
 };
 
 CabCharacterNative* character_cab(DialogState& dialog) {
@@ -1591,6 +1670,23 @@ void read_character_cab(DialogState& dialog) {
     auto* cab = character_cab(dialog);
     if (cab == nullptr) {
         return;
+    }
+    /* The archived command metadata describes Win16 `int` fields and asks
+       the command dispatcher for 29 simple words.  The regenerated x64 CAB
+       correctly stores fourteen 16-bit simple values; normalize cwSimple so
+       the action phase does not walk past mpiagspntChp and synthesize bogus
+       sprms from the unused tail of the oversized allocation. */
+    cab->simple_words = 14;
+    if (getenv("WB_TRACE_SDM") != nullptr) {
+        std::fprintf(stderr,
+                     "[sdm] character cab bytes=%zu ftc=%d hps=%d color=%d "
+                     "b/i/sc/h=%d/%d/%d/%d ul/wul/dul=%d/%d/%d "
+                     "pos=%d:%d spacing=%d:%d\n",
+                     OpusCbOfH(dialog.cab), cab->ftc, cab->hps, cab->color,
+                     cab->bold, cab->italic, cab->small_caps, cab->hidden,
+                     cab->underline, cab->word_underline,
+                     cab->double_underline, cab->position,
+                     cab->position_amount, cab->spacing, cab->spacing_amount);
     }
     char font_name[LF_FACESIZE] = {};
     if (g_font_name_from_value != nullptr) {
@@ -1700,6 +1796,151 @@ void sync_character_cab(DialogState& dialog) {
     }
 }
 
+struct CabTabsNative {
+    Word simple_words;
+    Word handle_words;
+    Word sab;
+    Word alignment_padding;
+    void** position;
+    std::int16_t alignment;
+    std::int16_t leader;
+};
+
+CabTabsNative* tabs_cab(DialogState& dialog) {
+    if (dialog.cab == nullptr || *dialog.cab == nullptr ||
+        OpusCbOfH(dialog.cab) < sizeof(CabTabsNative)) {
+        return nullptr;
+    }
+    return static_cast<CabTabsNative*>(*dialog.cab);
+}
+
+void set_tabs_group_value(DialogState& dialog, const Tmc group,
+                          const Word value) {
+    dialog.controls[group].value = value;
+    const Tmc first = group == kTmcTabsAlignment ? kTmcTabsLeft
+                                                 : kTmcTabsNoFill;
+    for (Word index = 0; index < 4; ++index) {
+        auto& button = dialog.controls[static_cast<Tmc>(first + index)];
+        button.value = index == value;
+        if (button.window != nullptr && IsWindow(button.window)) {
+            SendMessageA(button.window, BM_SETCHECK,
+                         index == value ? BST_CHECKED : BST_UNCHECKED, 0);
+        }
+    }
+}
+
+void read_tabs_cab(DialogState& dialog) {
+    char position[64] = {};
+    if (dialog.cab != nullptr) {
+        GetCabSz(dialog.cab, position, static_cast<Word>(sizeof(position)), 1);
+    }
+    auto& edit = dialog.controls[kTmcTabsPosition];
+    edit.text = position;
+    if (edit.window != nullptr) {
+        SetWindowTextA(edit.window, edit.text.c_str());
+    }
+    if (auto* cab = tabs_cab(dialog); cab != nullptr) {
+        const Word alignment = cab->alignment >= 0 && cab->alignment < 4
+                                   ? static_cast<Word>(cab->alignment)
+                                   : 0;
+        const Word leader = cab->leader >= 0 && cab->leader < 4
+                                ? static_cast<Word>(cab->leader)
+                                : 0;
+        set_tabs_group_value(dialog, kTmcTabsAlignment, alignment);
+        set_tabs_group_value(dialog, kTmcTabsLeader, leader);
+    }
+}
+
+void sync_tabs_cab(DialogState& dialog) {
+    auto& edit = dialog.controls[kTmcTabsPosition];
+    if (edit.window != nullptr && IsWindow(edit.window)) {
+        const int length = GetWindowTextLengthA(edit.window);
+        std::vector<char> buffer(static_cast<std::size_t>(length) + 1);
+        GetWindowTextA(edit.window, buffer.data(),
+                       static_cast<int>(buffer.size()));
+        edit.text = buffer.data();
+    }
+    if (dialog.cab != nullptr) {
+        FSetCabSz(dialog.cab, edit.text.c_str(), 1);
+    }
+    if (auto* cab = tabs_cab(dialog); cab != nullptr) {
+        cab->alignment = static_cast<std::int16_t>(
+            dialog.controls[kTmcTabsAlignment].value);
+        cab->leader = static_cast<std::int16_t>(
+            dialog.controls[kTmcTabsLeader].value);
+    }
+}
+
+void materialize_tabs_template(DialogState& dialog) {
+    if (dialog.hid != kIddTabs || dialog.window == nullptr) {
+        return;
+    }
+    create_static_text(dialog, "&Tab Position:", {4, 4, 58, 9});
+    create_native_control(dialog, kTmcTabsPosition, "COMBOBOX", "",
+                          {5, 14, 50, 54},
+                          WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN |
+                              CBS_AUTOHSCROLL);
+
+    create_untracked_control(dialog, "BUTTON", "Alignment", {62, 10, 44, 57},
+                             BS_GROUPBOX);
+    const struct {
+        Tmc tmc;
+        const char* caption;
+        Rec rec;
+    } alignment_buttons[] = {
+        {kTmcTabsLeft, "&Left", {66, 22, 36, 10}},
+        {kTmcTabsCenter, "&Center", {66, 32, 38, 10}},
+        {kTmcTabsRight, "&Right", {66, 42, 36, 10}},
+        {kTmcTabsDecimal, "&Decimal", {66, 52, 38, 10}},
+    };
+    for (std::size_t index = 0; index < std::size(alignment_buttons);
+         ++index) {
+        const auto& item = alignment_buttons[index];
+        create_native_control(dialog, item.tmc, "BUTTON", item.caption,
+                              item.rec,
+                              WS_TABSTOP | (index == 0 ? WS_GROUP : 0) |
+                                  BS_AUTORADIOBUTTON);
+    }
+
+    create_untracked_control(dialog, "BUTTON", "Leader", {110, 10, 41, 57},
+                             BS_GROUPBOX);
+    const struct {
+        Tmc tmc;
+        const char* caption;
+        Rec rec;
+    } leader_buttons[] = {
+        {kTmcTabsNoFill, "&1 None", {115, 22, 35, 10}},
+        {kTmcTabsDot, "&2 ...", {115, 32, 31, 10}},
+        {kTmcTabsMinus, "&3 ---", {115, 42, 32, 10}},
+        {kTmcTabsUnderscore, "&4 ___", {115, 52, 35, 10}},
+    };
+    for (std::size_t index = 0; index < std::size(leader_buttons); ++index) {
+        const auto& item = leader_buttons[index];
+        create_native_control(dialog, item.tmc, "BUTTON", item.caption,
+                              item.rec,
+                              WS_TABSTOP | (index == 0 ? WS_GROUP : 0) |
+                                  BS_AUTORADIOBUTTON);
+    }
+
+    create_static_text(dialog, "To be cleared:", {5, 69, 57, 9});
+    create_native_control(dialog, kTmcTabsClearList, "STATIC", "",
+                          {65, 69, 88, 18}, SS_LEFT);
+    create_native_control(dialog, kTmcOk, "BUTTON", "OK", {157, 6, 40, 14},
+                          WS_TABSTOP | WS_GROUP | BS_DEFPUSHBUTTON);
+    create_native_control(dialog, kTmcCancel, "BUTTON", "Cancel",
+                          {157, 22, 40, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcTabsSet, "BUTTON", "&Set",
+                          {157, 38, 40, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcTabsClear, "BUTTON", "Cl&ear",
+                          {157, 54, 40, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcTabsReset, "BUTTON", "Clear &All",
+                          {156, 70, 42, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    dialog.caption = "Tabs";
+    dialog.native_modal = true;
+    populate_original_list(dialog, kTmcTabsPosition);
+    read_tabs_cab(dialog);
+}
+
 void materialize_character_template(DialogState& dialog) {
     if (dialog.hid != kIddCharacter || dialog.window == nullptr) {
         return;
@@ -1777,6 +2018,73 @@ void materialize_character_template(DialogState& dialog) {
     populate_original_list(dialog, kTmcCharacterSize);
     populate_original_list(dialog, kTmcCharacterColor);
     read_character_cab(dialog);
+}
+
+void materialize_spelling_template(DialogState& dialog) {
+    if (dialog.hid == kIddSpeller && dialog.window != nullptr) {
+        create_untracked_control(dialog, "BUTTON", "&Word", {5, 14, 95, 43},
+                                 BS_GROUPBOX);
+        create_static_text(dialog, "Check Spelling", {5, 4, 57, 10});
+        create_native_control(dialog, kTmcSplWord, "EDIT", "",
+                              {9, 27, 87, 12},
+                              WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL);
+        create_native_control(dialog, kTmcSplCheck, "BUTTON", "&Check",
+                              {8, 41, 43, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+        create_native_control(dialog, kTmcSplRemove, "BUTTON", "&Delete",
+                              {54, 41, 43, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+        create_native_control(dialog, kTmcSplStart, "BUTTON", "&Start",
+                              {107, 11, 44, 14},
+                              WS_TABSTOP | BS_DEFPUSHBUTTON);
+        create_native_control(dialog, kTmcCancel, "BUTTON", "Cancel",
+                              {107, 28, 44, 14},
+                              WS_TABSTOP | BS_PUSHBUTTON);
+        create_native_control(dialog, kTmcSplOptions, "BUTTON", "&Options >>",
+                              {106, 44, 47, 14},
+                              WS_TABSTOP | BS_PUSHBUTTON);
+        dialog.caption = "Spelling";
+        dialog.native_modal = true;
+        return;
+    }
+    if (dialog.hid != kIddSpellerMM || dialog.window == nullptr) return;
+
+    create_untracked_control(dialog, "BUTTON", "", {5, 1, 125, 24},
+                             BS_GROUPBOX);
+    create_native_control(dialog, kTmcSplMMErr, "STATIC",
+                          "Not in Dictionary:", {8, 6, 120, 9}, SS_LEFT);
+    create_native_control(dialog, kTmcSplMMWord, "STATIC", "",
+                          {8, 15, 120, 9}, SS_LEFT);
+    create_static_text(dialog, "Change &To:", {5, 26, 42, 9});
+    create_native_control(dialog, kTmcSplMMChangeTo, "EDIT", "",
+                          {5, 36, 124, 12},
+                          WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL);
+    create_static_text(dialog, "S&uggestions:", {5, 48, 49, 9});
+    create_native_control(dialog, kTmcSplMMSuggList, "LISTBOX", "",
+                          {5, 59, 88, 40},
+                          WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY |
+                              LBS_NOINTEGRALHEIGHT);
+    create_native_control(dialog, kTmcSplMMIgnore, "BUTTON", "&Ignore",
+                          {134, 5, 36, 14},
+                          WS_TABSTOP | BS_DEFPUSHBUTTON);
+    create_native_control(dialog, kTmcCancel, "BUTTON", "Cancel",
+                          {134, 21, 36, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcSplMMSuggest, "BUTTON", "&Suggest",
+                          {134, 36, 36, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcSplMMChange, "BUTTON", "&Change",
+                          {96, 57, 34, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcSplMMAdd, "BUTTON", "&Add",
+                          {134, 57, 36, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_static_text(dialog, "Add To &Dictionary:", {97, 73, 73, 9});
+    create_native_control(dialog, kTmcSplMMAddTo, "COMBOBOX", "",
+                          {97, 83, 72, 48},
+                          WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST);
+    create_native_control(dialog, kTmcSplMMIgnoreCaps, "BUTTON",
+                          "Ig&nore All CAPS", {6, 104, 87, 12},
+                          WS_TABSTOP | BS_AUTOCHECKBOX);
+    create_native_control(dialog, kTmcSplMMAutoSugg, "BUTTON",
+                          "A&lways Suggest", {97, 104, 67, 12},
+                          WS_TABSTOP | BS_AUTOCHECKBOX);
+    dialog.caption = "Spelling";
+    dialog.native_modal = true;
 }
 
 void materialize_apply_style_template(DialogState& dialog) {
@@ -1939,7 +2247,8 @@ bool invoke_dialog_proc(DialogState& dialog, const Word message,
 }
 
 void ensure_icon_bar_commands_active(DialogState& dialog, const Tmc tmc) {
-    if (dialog.hid != kCxtRibbonIconBar || dialog.commands_active) {
+    if ((dialog.hid != kCxtRibbonIconBar &&
+         dialog.hid != kCxtRulerIconBar) || dialog.commands_active) {
         return;
     }
     dialog.commands_active = true;
@@ -1948,7 +2257,8 @@ void ensure_icon_bar_commands_active(DialogState& dialog, const Tmc tmc) {
 }
 
 void commit_ribbon_list_selection(DialogState& dialog, const Tmc tmc) {
-    if (dialog.hid != kCxtRibbonIconBar || !dialog.commands_active) {
+    if ((dialog.hid != kCxtRibbonIconBar &&
+         dialog.hid != kCxtRulerIconBar) || !dialog.commands_active) {
         return;
     }
     /* The Win16 SDM/icon-bar loop applied a combo selection when its dialog
@@ -2076,6 +2386,8 @@ void finish_native_dialog(DialogState& dialog, const Tmc result) {
         sync_style_cab(dialog, kTmcDefineStyle);
     } else if (dialog.hid == kIddCharacter) {
         sync_character_cab(dialog);
+    } else if (dialog.hid == kIddTabs) {
+        sync_tabs_cab(dialog);
     } else if (dialog.hid == kIddInsertPicture) {
         auto& edit = dialog.controls[kTmcInsertPictureFileName];
         if (edit.window != nullptr) {
@@ -2209,6 +2521,16 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
                 invoke_dialog_proc(*dialog, kDlmKillDialogFocus, tmc);
                 dialog->commands_active = false;
             }
+            /* Escape and an outside click close the backend popup without a
+               CBN_SELENDOK.  The Win16 icon-bar dialog still ended its
+               modeless focus session and returned keyboard input to the
+               document.  Without the matching DialogClick callback the
+               hidden Style/Font/Points combo remains the Win32 focus window
+               and captures every subsequent keystroke. */
+            if (dialog->hid == kCxtRibbonIconBar ||
+                dialog->hid == kCxtRulerIconBar) {
+                invoke_dialog_proc(*dialog, kDlmDialogClick, tmc);
+            }
             return;
         }
         if (notification == CBN_DROPDOWN) {
@@ -2217,6 +2539,9 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
         }
         if (notification == CBN_EDITCHANGE) {
             ensure_icon_bar_commands_active(*dialog, tmc);
+            if (dialog->hid == kIddTabs && tmc == kTmcTabsPosition) {
+                sync_tabs_cab(*dialog);
+            }
             refresh_font_control_value(*dialog, tmc, found->second, true);
             OpusX64TraceRibbon("combo-edit", notification, tmc,
                                found->second.value,
@@ -2229,8 +2554,11 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
             const LRESULT selection =
                 SendMessageA(found->second.window, CB_GETCURSEL, 0, 0);
             if (selection != CB_ERR) {
-                dialog->controls[static_cast<Tmc>(tmc + 1)].value =
-                    static_cast<Word>(selection);
+                if (!(dialog->hid == kIddTabs &&
+                      tmc == kTmcTabsPosition)) {
+                    dialog->controls[static_cast<Tmc>(tmc + 1)].value =
+                        static_cast<Word>(selection);
+                }
                 found->second.value = static_cast<Word>(selection);
                 found->second.text = selected_list_text(found->second);
                 refresh_font_control_value(*dialog, tmc, found->second,
@@ -2240,6 +2568,10 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
                                    static_cast<int>(selection), 0, 0, 0);
                 SetWindowTextA(found->second.window,
                                found->second.text.c_str());
+                if (dialog->hid == kIddTabs &&
+                    tmc == kTmcTabsPosition) {
+                    sync_tabs_cab(*dialog);
+                }
                 invoke_dialog_proc(*dialog, kDlmClick,
                                    static_cast<Tmc>(tmc + 1));
                 invoke_dialog_proc(*dialog, kDlmChange, tmc);
@@ -2286,6 +2618,30 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
         invoke_dialog_proc(*dialog, kDlmChange, tmc);
         return;
     }
+    if ((dialog->hid == kIddSpeller && tmc == kTmcSplWord &&
+         notification == EN_CHANGE) ||
+        (dialog->hid == kIddSpellerMM && tmc == kTmcSplMMChangeTo &&
+         notification == EN_CHANGE)) {
+        const int length = GetWindowTextLengthA(found->second.window);
+        std::vector<char> text(static_cast<std::size_t>(length) + 1);
+        GetWindowTextA(found->second.window, text.data(),
+                       static_cast<int>(text.size()));
+        found->second.text = text.data();
+        invoke_dialog_proc(*dialog, kDlmChange, tmc);
+        return;
+    }
+    if (dialog->hid == kIddSpellerMM && tmc == kTmcSplMMSuggList &&
+        (notification == LBN_SELCHANGE || notification == LBN_DBLCLK)) {
+        const LRESULT selection = SendMessageA(found->second.window,
+                                                LB_GETCURSEL, 0, 0);
+        if (selection != LB_ERR)
+            found->second.value = static_cast<Word>(selection);
+        invoke_dialog_proc(*dialog,
+                           notification == LBN_DBLCLK ? kDlmDblClk
+                                                     : kDlmClick,
+                           tmc, found->second.value);
+        return;
+    }
     if (dialog->hid == kIddSaveAs && tmc == kTmcSaveFile &&
         notification == EN_CHANGE) {
         invoke_dialog_proc(*dialog, kDlmChange, tmc);
@@ -2328,7 +2684,28 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
         return;
     }
     if (notification == BN_CLICKED) {
-        if (dialog->hid == kIddNewDoc &&
+        if ((dialog->hid == kIddSpeller && tmc == kTmcSplStart) ||
+            (dialog->hid == kIddSpellerMM &&
+             (tmc == kTmcSplMMIgnore || tmc == kTmcSplMMChange ||
+              tmc == kTmcSplMMAdd))) {
+            invoke_dialog_proc(*dialog, kDlmClick, tmc);
+            dialog = find_dialog(handle);
+            if (dialog != nullptr && !dialog->dying)
+                finish_native_dialog(*dialog, tmc);
+        } else if (dialog->hid == kIddTabs &&
+            tmc >= kTmcTabsLeft && tmc <= kTmcTabsDecimal) {
+            set_tabs_group_value(*dialog, kTmcTabsAlignment,
+                                 static_cast<Word>(tmc - kTmcTabsLeft));
+            sync_tabs_cab(*dialog);
+            invoke_dialog_proc(*dialog, kDlmClick, tmc);
+        } else if (dialog->hid == kIddTabs &&
+                   tmc >= kTmcTabsNoFill &&
+                   tmc <= kTmcTabsUnderscore) {
+            set_tabs_group_value(*dialog, kTmcTabsLeader,
+                                 static_cast<Word>(tmc - kTmcTabsNoFill));
+            sync_tabs_cab(*dialog);
+            invoke_dialog_proc(*dialog, kDlmClick, tmc);
+        } else if (dialog->hid == kIddNewDoc &&
             (tmc == kTmcRNewDoc || tmc == kTmcRNewDot)) {
             const bool new_template = tmc == kTmcRNewDot;
             dialog->controls[kTmcNewDot].value = new_template;
@@ -2342,6 +2719,9 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
                     tmc == kTmcSummary)) {
             finish_native_dialog(*dialog, tmc);
         } else {
+            if (dialog->hid == kIddTabs) {
+                sync_tabs_cab(*dialog);
+            }
             const Word new_value = found == dialog->controls.end()
                                        ? 0
                                        : found->second.value;
@@ -2423,8 +2803,12 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
         file_dialog.nFilterIndex = 1;
         file_dialog.lpstrFile = file_buffer.data();
         file_dialog.nMaxFile = static_cast<DWORD>(file_buffer.size());
-        file_dialog.lpstrInitialDir = dialog.current_directory.empty() ?
-            nullptr : dialog.current_directory.c_str();
+        const char* remembered_open_directory = opening ?
+            WBCommonDialogLastOpenDirectory() : nullptr;
+        file_dialog.lpstrInitialDir = remembered_open_directory != nullptr ?
+            remembered_open_directory :
+            (dialog.current_directory.empty() ? nullptr :
+                                                dialog.current_directory.c_str());
         file_dialog.lpstrTitle = opening ? "Open" : "Save As";
         file_dialog.lpstrDefExt = default_extension.c_str();
         file_dialog.Flags = OFN_EXPLORER | OFN_ENABLESIZING |
@@ -2546,6 +2930,10 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
                             "Word could not open the selected file.",
                         "Open", MB_OK | MB_ICONEXCLAMATION);
             continue;
+        }
+
+        if (opening) {
+            WBCommonDialogRememberOpenedPath(selected_path.c_str());
         }
 
         establish_open_directory(dialog, selected_path);
@@ -2924,6 +3312,13 @@ Hdlg HdlgStartDlg(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
         dialog.hid = (*dialog_template)->hid;
         dialog.focus = (*dialog_template)->tmc_sel_init;
     }
+    if (getenv("WB_TRACE_SDM") != nullptr) {
+        std::fprintf(stderr, "[sdm] start hid=%x modal=%d cab-bytes=%zu\n",
+                     dialog.hid,
+                     initializer != nullptr &&
+                         (initializer->flags & 0x00000001u) != 0,
+                     dialog.cab == nullptr ? 0 : OpusCbOfH(dialog.cab));
+    }
     if (initializer != nullptr) {
         dialog.reference = initializer->reference;
         dialog.visible = true;
@@ -2941,6 +3336,8 @@ Hdlg HdlgStartDlg(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
     materialize_save_as_template(g_dialogs.at(handle));
     materialize_about_template(g_dialogs.at(handle));
     materialize_character_template(g_dialogs.at(handle));
+    materialize_spelling_template(g_dialogs.at(handle));
+    materialize_tabs_template(g_dialogs.at(handle));
     materialize_apply_style_template(g_dialogs.at(handle));
     materialize_define_style_template(g_dialogs.at(handle));
     return handle;
@@ -2977,8 +3374,10 @@ Tmc TmcDoDlgDli(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
 
     Tmc result = kTmcCancel;
     HWND owner = nullptr;
+    HWND restore_focus_window = nullptr;
     bool restore_owner = false;
     if (dialog->modal && dialog->native_modal && dialog->window != nullptr) {
+        restore_focus_window = GetFocus();
         owner = GetWindow(dialog->window, GW_OWNER);
         restore_owner = owner != nullptr && IsWindow(owner) &&
                         IsWindowEnabled(owner) != 0;
@@ -3037,6 +3436,10 @@ Tmc TmcDoDlgDli(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
     if (restore_owner && owner != nullptr && IsWindow(owner)) {
         EnableWindow(owner, true);
         SetActiveWindow(owner);
+        if (restore_focus_window != nullptr &&
+            IsWindow(restore_focus_window)) {
+            SetFocus(restore_focus_window);
+        }
     }
     g_current_dialog = find_dialog(previous_current) == nullptr
                            ? 0
@@ -3160,6 +3563,12 @@ int FSetDlgSab(Word sab) {
 Word SabGetDlg() { return g_dialog.sab; }
 
 void SetTmcVal_sdm21(Tmc tmc, Word value) {
+    const Tmc value_tmc = static_cast<Tmc>(tmc & ~0x8000u);
+    if (g_dialog.hid == kIddTabs &&
+        (value_tmc == kTmcTabsAlignment || value_tmc == kTmcTabsLeader)) {
+        set_tabs_group_value(g_dialog, value_tmc, value);
+        return;
+    }
     auto& state = control(tmc);
     state.value = value;
     if (state.window != nullptr && IsWindow(state.window)) {
@@ -3175,6 +3584,10 @@ void SetTmcVal_sdm21(Tmc tmc, Word value) {
 }
 Word ValGetTmc(Tmc tmc) {
     const Tmc value_tmc = static_cast<Tmc>(tmc & ~0x8000u);
+    if (g_dialog.hid == kIddTabs &&
+        (value_tmc == kTmcTabsAlignment || value_tmc == kTmcTabsLeader)) {
+        return g_dialog.controls[value_tmc].value;
+    }
     const auto found = g_dialog.controls.find(value_tmc);
     if (found == g_dialog.controls.end()) {
         return 0;

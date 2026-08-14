@@ -467,6 +467,9 @@ BOOL DeleteObject(HGDIOBJ object) {
     if (o->stock) {
         return TRUE;
     }
+    if (WBGdiObjectIsSelected(o)) {
+        return FALSE;
+    }
     if (o->type == WB_OBJ_BRUSH && o->pattern != NULL) {
         if (o->pattern->surface != NULL) {
             SDL_FreeSurface(o->pattern->surface);
@@ -822,13 +825,18 @@ static inline Uint32 WBRop2(int rop2, Uint32 src, Uint32 dst) {
 /* Plot one device-space pixel honoring clip + rop2. */
 static void WBPlot(WBDC *dc, int x, int y, Uint32 color) {
     SDL_Surface *s = dc->target;
-    Uint32 *p;
-    if (!WBClipContains(&dc->s.clip, x, y) || x < 0 || y < 0 || x >= s->w ||
-        y >= s->h) {
+    int scale = WBRenderScale(dc);
+    int px, py;
+    if (!WBClipContains(&dc->s.clip, x, y) || x < 0 || y < 0 ||
+        x >= s->w / scale || y >= s->h / scale) {
         return;
     }
-    p = WBPixelPtr(s, x, y);
-    *p = WBRop2(dc->s.rop2, color, *p);
+    for (py = y * scale; py < (y + 1) * scale; ++py) {
+        for (px = x * scale; px < (x + 1) * scale; ++px) {
+            Uint32 *p = WBPixelPtr(s, px, py);
+            *p = WBRop2(dc->s.rop2, color, *p);
+        }
+    }
 }
 
 /* Fill rect (device coords) with a fixed transform of dest/pattern/color.
@@ -836,6 +844,7 @@ static void WBPlot(WBDC *dc, int x, int y, Uint32 color) {
 static void WBFillOp(WBDC *dc, int x0, int y0, int w, int h, Uint32 color,
                      int op, const WBGdiObj *pattern) {
     SDL_Surface *s = dc->target;
+    int scale = WBRenderScale(dc);
     int x1 = x0 + w, y1 = y0 + h, x, y;
     if (x0 < dc->s.clip.x) x0 = dc->s.clip.x;
     if (y0 < dc->s.clip.y) y0 = dc->s.clip.y;
@@ -843,8 +852,8 @@ static void WBFillOp(WBDC *dc, int x0, int y0, int w, int h, Uint32 color,
     if (y1 > dc->s.clip.y + dc->s.clip.h) y1 = dc->s.clip.y + dc->s.clip.h;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
-    if (x1 > s->w) x1 = s->w;
-    if (y1 > s->h) y1 = s->h;
+    if (x1 > s->w / scale) x1 = s->w / scale;
+    if (y1 > s->h / scale) y1 = s->h / scale;
     if (x0 >= x1 || y0 >= y1) {
         return;
     }
@@ -857,44 +866,36 @@ static void WBFillOp(WBDC *dc, int x0, int y0, int w, int h, Uint32 color,
                 x0, y0, x1, y1, (unsigned)color);
     }
     if (op == 0 && pattern == NULL) {
-        SDL_Rect r = {x0, y0, x1 - x0, y1 - y0};
+        SDL_Rect r = {x0 * scale, y0 * scale,
+                      (x1 - x0) * scale, (y1 - y0) * scale};
         SDL_FillRect(s, &r, color);
         return;
     }
     for (y = y0; y < y1; ++y) {
-        Uint32 *row = WBPixelPtr(s, 0, y);
         for (x = x0; x < x1; ++x) {
             Uint32 src = color;
-            Uint32 old, out;
+            int px, py;
             if (pattern != NULL && pattern->surface != NULL) {
                 SDL_Surface *ps = pattern->surface;
                 src = *WBPixelPtr(ps, x % ps->w, y % ps->h);
             }
-            old = row[x];
-            out = old;
-            switch (op) {
-            case 0:
-                row[x] = src;
-                break;
-            case 1:
-                out = ~old;
-                break;
-            case 2:
-                out = old ^ src;
-                break;
-            case 3:
-                out = old & src;
-                break;
-            case 4:
-                out = old | src;
-                break;
-            }
-            /* Win32 ROPs operate on display color, not an alpha channel.
-             * Flipping alpha made DSTINVERT visible in framebuffer captures
-             * but transparent during SDL's headed surface blit. */
-            if (op != 0) {
-                row[x] = (out & ~s->format->Amask) |
-                         (old & s->format->Amask);
+            for (py = y * scale; py < (y + 1) * scale; ++py) {
+                Uint32 *row = WBPixelPtr(s, 0, py);
+                for (px = x * scale; px < (x + 1) * scale; ++px) {
+                    Uint32 old = row[px], out = old;
+                    switch (op) {
+                    case 0: row[px] = src; break;
+                    case 1: out = ~old; break;
+                    case 2: out = old ^ src; break;
+                    case 3: out = old & src; break;
+                    case 4: out = old | src; break;
+                    }
+                    /* ROPs operate on display color, not alpha. */
+                    if (op != 0) {
+                        row[px] = (out & ~s->format->Amask) |
+                                  (old & s->format->Amask);
+                    }
+                }
             }
         }
     }
@@ -1267,6 +1268,8 @@ static void WBBlitRop(WBDC *dst, int dx, int dy, int w, int h, WBDC *src,
     SDL_Surface *d = dst->target;
     SDL_Surface *s = src != NULL ? src->target : NULL;
     const WBGdiObj *brush = dst->s.brush;
+    int ds = WBRenderScale(dst);
+    int ss = WBRenderScale(src);
     int x, y;
     if (s == NULL) {
         return;
@@ -1278,20 +1281,18 @@ static void WBBlitRop(WBDC *dst, int dx, int dy, int w, int h, WBDC *src,
             (ty < dst->s.clip.y || ty >= dst->s.clip.y + dst->s.clip.h)) {
             continue;
         }
-        if (ty < 0 || ty >= d->h || syy < 0 || syy >= s->h) {
+        if (ty < 0 || ty >= d->h / ds || syy < 0 || syy >= s->h / ss) {
             continue;
         }
         for (x = 0; x < w; ++x) {
             int tx = dx + x;
             int sxx = sx + (sw == w ? x : (int)((long long)x * sw / (w > 0 ? w : 1)));
-            Uint32 sp, pp, old_dp, out, *dp;
-            if (tx < 0 || tx >= d->w || sxx < 0 || sxx >= s->w ||
+            Uint32 pp;
+            int px, py;
+            if (tx < 0 || tx >= d->w / ds || sxx < 0 || sxx >= s->w / ss ||
                 !WBClipContains(&dst->s.clip, tx, ty)) {
                 continue;
             }
-            sp = *WBPixelPtr(s, sxx, syy);
-            dp = WBPixelPtr(d, tx, ty);
-            old_dp = *dp;
             pp = brush != NULL ? WBMapColor(d, brush->color) : 0;
             if (brush != NULL && brush->pattern != NULL &&
                 brush->pattern->surface != NULL) {
@@ -1302,41 +1303,34 @@ static void WBBlitRop(WBDC *dst, int dx, int dy, int w, int h, WBDC *src,
                 if (py < 0) py += ps->h;
                 pp = *WBPixelPtr(ps, px, py);
             }
-            switch (rop) {
-            case SRCCOPY:
-                *dp = sp;
-                break;
-            case SRCAND:
-                *dp &= sp;
-                break;
-            case SRCPAINT:
-                *dp |= sp;
-                break;
-            case SRCINVERT:
-                *dp ^= sp;
-                break;
-            case NOTSRCCOPY:
-                *dp = ~sp;
-                break;
-            case SRCERASE:
-                *dp = sp & ~*dp;
-                break;
-            case MERGEPAINT:
-                *dp |= ~sp;
-                break;
-            case 0x00960169: /* ROP_DPSxx: D xor P xor S */
-                out = old_dp ^ pp ^ sp;
-                *dp = (out & ~d->format->Amask) |
-                      (old_dp & d->format->Amask);
-                break;
-            case 0x00690145: /* ROP_PDSxxn: not (P xor D xor S) */
-                out = ~(pp ^ old_dp ^ sp);
-                *dp = (out & ~d->format->Amask) |
-                      (old_dp & d->format->Amask);
-                break;
-            default:
-                *dp = sp;
-                break;
+            for (py = ty * ds; py < (ty + 1) * ds; ++py) {
+                for (px = tx * ds; px < (tx + 1) * ds; ++px) {
+                    Uint32 *dp = WBPixelPtr(d, px, py);
+                    Uint32 sp = *WBPixelPtr(
+                        s, sxx * ss + (px - tx * ds) * ss / ds,
+                        syy * ss + (py - ty * ds) * ss / ds);
+                    Uint32 old_dp = *dp, out;
+                    switch (rop) {
+                    case SRCCOPY: *dp = sp; break;
+                    case SRCAND: *dp &= sp; break;
+                    case SRCPAINT: *dp |= sp; break;
+                    case SRCINVERT: *dp ^= sp; break;
+                    case NOTSRCCOPY: *dp = ~sp; break;
+                    case SRCERASE: *dp = sp & ~*dp; break;
+                    case MERGEPAINT: *dp |= ~sp; break;
+                    case 0x00960169:
+                        out = old_dp ^ pp ^ sp;
+                        *dp = (out & ~d->format->Amask) |
+                              (old_dp & d->format->Amask);
+                        break;
+                    case 0x00690145:
+                        out = ~(pp ^ old_dp ^ sp);
+                        *dp = (out & ~d->format->Amask) |
+                              (old_dp & d->format->Amask);
+                        break;
+                    default: *dp = sp; break;
+                    }
+                }
             }
         }
     }

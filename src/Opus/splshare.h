@@ -62,7 +62,11 @@
 					includes terminator */
 					
 struct GHD {
+#ifdef OPUS_X64
+	HANDLE ghsz;
+#else
 	unsigned ghsz;
+#endif
 	int ichMac;
 	int ichMax;
 	};
