@@ -265,7 +265,14 @@ typedef struct _cabx	/* generic CAB */
 /* Limit on the size of EL frames on the stack, at the time an ELX is
 * called.
 */
+#ifdef OPUS_X64
+/* Native compiler frames and the ABI dispatch bridge are much larger than
+ * the original 16-bit interpreter's frames.  Keep a meaningful recursion
+ * guard without rejecting ordinary built-in calls. */
+#define cbElStackUsage		(256 * 1024)
+#else
 #define cbElStackUsage		2048
+#endif
 
 
 /* ---------------------------------------------------------------------- */
@@ -665,6 +672,15 @@ ELV ElvEnumerateVar(int, int, char *, ELG *, ELM *, VOID **);
 
 SD SdCopySz(char *);
 SD SdCopySt(char *);
+#ifdef OPUS_X64
+SD SdFromCch(unsigned);
+SD SdCopyLpchCch(char *, unsigned);
+SD SdDupSd(SD);
+SD SdConcat(SD, SD);
+AD AdCreate(int, int, AS *);
+VOID FreeAd(AD);
+VOID FreeStringsAd(AD);
+#endif
 
 VOID RtError(RERR);
 

@@ -563,7 +563,7 @@ char ** hstFilename;
 /* Converts an sd to either all uppercase or all lowercase. */
 /* Called by ElSdUcase and ElSdLcase. */
 /* %%Function:SdChgCaseHpsd %%Owner:bradch */
-SdChgCaseHpsd(hpsd, fUpper)
+SD SdChgCaseHpsd(hpsd, fUpper)
 SD huge * hpsd;
 BOOL fUpper;	/* If true, translates to Uppercase, otherwise to Lowercase */
 {

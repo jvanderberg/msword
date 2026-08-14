@@ -1002,6 +1002,9 @@ NoMatch:
 /* Returns the no of chars in sz if successful else zero. */
 
 /* %%Function:CchPackSzPnum %%Owner:krishnam %%reviewed: 7/8/89 */
+#ifdef OPUS_X64
+extern CHAR *PchSkipSpacesPch();
+#endif
 CchPackSzPnum(sz, pnum)
 CHAR * sz;
 NUM * pnum;

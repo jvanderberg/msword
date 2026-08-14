@@ -2233,7 +2233,12 @@ BOOL fSuper;
 	CMB cmb;
 	ELDI **heldi;
 
+#ifdef OPUS_X64
+	if (Global(wStackStart) > (uintptr_t)&elx &&
+			Global(wStackStart) - (uintptr_t)&elx > cbElStackUsage)
+#else
 	if (Global(wStackStart) - (WORD)&elx > cbElStackUsage)
+#endif
 		{
 		/* Error: Insufficient stack space to call ELX */
 		RtError(rerrOutOfMemory);
@@ -3399,7 +3404,8 @@ AS *rgas;
 
 
 /* %%Function:FreeAd %%Owner:bradch */
-FreeAd(ad)
+VOID FreeAd(ad)
+AD ad;
 {
 	if (ad != 0)
 		{
@@ -3412,7 +3418,7 @@ FreeAd(ad)
 
 
 /* %%Function:FreeStringsAd %%Owner:bradch */
-FreeStringsAd(ad)
+VOID FreeStringsAd(ad)
 /* Frees all the SD's in an array of SD's.
 */
 AD ad;

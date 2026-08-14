@@ -204,7 +204,11 @@ struct ELLD
 		* we jump instead (saving the stack) to the ElGlobal(env).
 		*/
 	ENV envError;
+#ifdef OPUS_X64
+	uintptr_t wStackStart;		/* native address for stack-space checking */
+#else
 	WORD wStackStart;		/* for stack-space checking */
+#endif
 
 	/* EXEC data.
 		*/
@@ -346,4 +350,3 @@ extern WORD pstackTop;
 #ifdef OPUS
 #include "cmb.h"
 #endif /* OPUS */
-
