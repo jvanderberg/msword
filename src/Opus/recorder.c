@@ -1173,7 +1173,6 @@ int cch;
 	CP cpM1, cp;
 	char papx [cchPapxMax+1];
 	extern struct CA caPara;
-
 	if (vfRecorderOOM)
 		return;
 

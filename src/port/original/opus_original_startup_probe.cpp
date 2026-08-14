@@ -29,12 +29,16 @@ extern "C" unsigned short WListStyles(unsigned short, char*, int,
 extern "C" unsigned short Look1WListEntbl(unsigned short, char*, int,
                                             unsigned short, unsigned short,
                                             unsigned short);
+extern "C" unsigned short WListMacros(unsigned short, char*, int,
+                                         unsigned short, unsigned short,
+                                         unsigned short);
 extern "C" int OpusX64FtcFromFontName(const char*);
 extern "C" int OpusX64HpsFromFontSize(const char*);
 extern "C" void OpusX64FontNameFromFtc(int, char*, int);
 extern "C" void OpusRegisterOriginalDialogCallbacks(
     OpusOriginalListProc, OpusOriginalListProc, OpusOriginalListProc,
-    OpusOriginalListProc, OpusFontValueProc, OpusFontValueProc,
+    OpusOriginalListProc, OpusOriginalListProc, OpusFontValueProc,
+    OpusFontValueProc,
     OpusFontNameFromValueProc);
 
 namespace {
@@ -400,6 +404,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous,
        callbacks still own every font, point-size, color, and style list. */
     OpusRegisterOriginalDialogCallbacks(WListFontName, WListFontSize,
                                         WListStyles, Look1WListEntbl,
+                                        WListMacros,
                                         OpusX64FtcFromFontName,
                                         OpusX64HpsFromFontSize,
                                         OpusX64FontNameFromFtc);

@@ -58,6 +58,7 @@ DEBUGASSERTSZ            /* WIN - bogus macro for assert string */
 #endif /* PROTOTYPE */
 
 extern SY * PsyGetSyFromBcmElg();
+extern char ** HstCreate();
 
 extern int vgrfMenuCmdsAreDirty;
 extern vrerr;
@@ -2627,7 +2628,7 @@ CHAR * st;
 			{
 			if (pmei->docEdit == doc)
 				{
-				int docDot = DocDotMother(pmei->elg);
+				int docDot = pmei->elg;
 				Assert(PdodDoc(doc)->udt == udtMacroEdit);
 				if (docDot == docGlobalDot)
 					CopyCsSt(stGlobal, st);

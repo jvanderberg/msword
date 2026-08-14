@@ -34,12 +34,13 @@ typedef unsigned short (*WBListProcT)();
 typedef int (*WBFontValueT)(const char *);
 typedef void (*WBFontNameFromValueT)();
 extern void OpusRegisterOriginalDialogCallbacks(
-    WBListProcT, WBListProcT, WBListProcT, WBListProcT, WBFontValueT,
-    WBFontValueT, WBFontNameFromValueT);
+    WBListProcT, WBListProcT, WBListProcT, WBListProcT, WBListProcT,
+    WBFontValueT, WBFontValueT, WBFontNameFromValueT);
 extern unsigned short WListFontName();
 extern unsigned short WListFontSize();
 extern unsigned short WListStyles();
 extern unsigned short Look1WListEntbl();
+extern unsigned short WListMacros();
 extern int OpusX64FtcFromFontName(const char *);
 extern int OpusX64HpsFromFontSize(const char *);
 extern void OpusX64FontNameFromFtc();
@@ -63,6 +64,7 @@ int main(int argc, char **argv) {
 
     OpusRegisterOriginalDialogCallbacks(WListFontName, WListFontSize,
                                         WListStyles, Look1WListEntbl,
+                                        WListMacros,
                                         OpusX64FtcFromFontName,
                                         OpusX64HpsFromFontSize,
                                         OpusX64FontNameFromFtc);

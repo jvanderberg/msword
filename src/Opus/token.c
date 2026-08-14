@@ -882,8 +882,8 @@ LLineTooLong:
 		Assert(cch <= 255);
 
 		/* Set ib (dcp) */
-		*((int *) (pbRealStart + 2)) = 
-				(int) (tok.cpLine - cpFirst);
+		*((WORD *) (pbRealStart + 2)) =
+				(WORD) (tok.cpLine - cpFirst);
 
 		/* Insert line in token buffer */
 		if (ibTokens + cch > cbTokens)
@@ -1725,4 +1725,3 @@ char ** hst;
 
 
 #endif /* DEBUG */
-

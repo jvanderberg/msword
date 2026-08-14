@@ -82,7 +82,11 @@ struct PROC
 /* Macros for accessing the Name Table.  HpNtab can be used any
 * time; NtabVar should only be used when sbCur is Global(sbNtab).
 */
+#ifdef OPUS_X64
+#define NtabVar(var)	(((struct NTAB *)HpOfSbIb(SbCur(), 0))->var)
+#else
 #define NtabVar(var)	(((struct NTAB *)0)->var)
+#endif
 #define HpNtab(var)	((int huge *)HpOfSbIb(Global(sbNtab), &NtabVar(var)))
 
 /* ------------------------ FRAME STACK RECORDS ---------------------- */
@@ -130,4 +134,3 @@ VOID BeginPproc(struct PROC *);
 VOID EndProcedure(), EndAllProcedures();
 struct VAR *PvarBeginTemps();
 VOID EndTemps(struct VAR *);
-

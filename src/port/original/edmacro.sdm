@@ -1,4 +1,8 @@
 #pragma once
 
-/* Compile-stage template boundary for Opus/dlg/edmacro.des. */
-static DLG_CONST DLT dltEdMacro = { 0 };
+/* Regenerated from Opus/dlg/edmacro.des. */
+extern BOOL FDlgEdMacro(DLM, TMC, WORD, WORD, WORD);
+static DLG_CONST DLT dltEdMacro = {
+    { 51, 26, 149, 156 }, IDDEdMacro, tmcEdMacroList, FDlgEdMacro,
+    14, bdrSysMenu, { 0 }
+};

@@ -1643,10 +1643,17 @@ LONG      lParam;
 					bcm = bcmGrowFont;
 				else if (bcm == 237)
 					bcm = bcmShrinkFont;
+				else if (bcm == 4439)
+					bcm = imiMacro;
+				else if (bcm == 4470)
+					bcm = bcmRecorder;
+				else if (bcm == 4504)
+					bcm = bcmEditMacro;
 				if (bcm != bcmParaLeft && bcm != bcmParaCenter &&
 					bcm != bcmParaRight && bcm != bcmIndent &&
 					bcm != bcmUnIndent && bcm != bcmGrowFont &&
-					bcm != bcmShrinkFont)
+					bcm != bcmShrinkFont && bcm != imiMacro &&
+					bcm != bcmRecorder && bcm != bcmEditMacro)
 					return (LRESULT)0;
 				return (LRESULT)(CmdExecBcmKc(bcm, kcNil) == cmdOK);
 				}

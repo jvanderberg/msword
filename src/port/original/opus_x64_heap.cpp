@@ -196,6 +196,14 @@ extern "C" HP OpusHpOfSbIbImpl(const SB segment, const uintptr_t offset) {
     if (segment == sbDds) {
         return reinterpret_cast<HP>(offset);
     }
+    /* The original interpreter stored 16-bit offsets in segmented heaps.
+       PpvAllocCb now returns a native movable-handle address, and a number
+       of authentic call sites still pass that value through HpOfSbIb before
+       dereferencing it.  Preserve real small offsets, but do not add a
+       segment base to an already-flat 64-bit address. */
+    if (offset > static_cast<uintptr_t>(UINT32_MAX)) {
+        return reinterpret_cast<HP>(offset);
+    }
     if (segment >= kSegmentSlots) {
         return reinterpret_cast<HP>(static_cast<uintptr_t>(segment) + offset);
     }

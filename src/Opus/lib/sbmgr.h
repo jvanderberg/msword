@@ -98,8 +98,10 @@ extern WORD PASCAL pid16Emm;		/* EMM handle  */
 #endif /* !MAC */
 extern SB PASCAL sbMac;
 
+#ifndef OPUS_X64
 #define LpOfHp(hp)	LpConvHp(hp)
 #define HpOfSbIbConst(sb,ib) ((HP)((long)(((unsigned)ib) + (((unsigned long)((unsigned)sb)) << 16))))
+#endif
 
 
 /*****************************************************************************/
@@ -233,6 +235,7 @@ sys VOID VSYS_HUGE();
 #define HIWORDX(l)	 ((WORD)(((DWORD)(l) >> 16) & 0xffff))
 #endif
 
+#ifndef OPUS_X64
 #define HpOfSbIb(sb,ib) HPUOP_HUGE(0, (SB) (sb), (IB) (ib))
 
 #ifdef MAC
@@ -242,6 +245,7 @@ sys VOID VSYS_HUGE();
 #define SbOfHp(hp) (__FNATIVE__?HIWORDX((HP)(hp)):SBUOP_HUGE(1,0xda,(HP)(hp)))
 #define IbOfHp(hp) (__FNATIVE__?LOWORDX((long)(hp)):IBUOP_HUGE(2,0xe0,0xda,(HP)(hp)))
 #endif /* MAC */
+#endif /* !OPUS_X64 */
 
 /* Limited lifetime far pointer */
 #define LpConvHp(hp) LPUOP_HUGE(2,0xe6,0x2b, (HP) (hp))
@@ -262,7 +266,9 @@ sys VOID VSYS_HUGE();
 /* Interpreter entry points for huge pointer routines. */
 
 /* BLT */
+#ifndef OPUS_X64
 #define BLTBH(hp1,hp2,cb) (__FNATIVE__?_BLTBH((HP)(hp1),(HP)(hp2),(int)(cb)):VUOP_HUGE(2,0xe6,0x21, (HP) (hp1), (HP) (hp2), (unsigned) (cb)))
+#endif
 
 /* Pack / unpack / 3 byte pointers */
 #define UNPACKH(pUh,hpPh) (__FNATIVE__?_UNPACKH((UH NEAR *)(pUh),(HP)(hpPh)):VUOP_HUGE(2,0xe6,0x28, (UH NEAR *) (pUh), (PH HUGE *) (hpPh)))
@@ -361,4 +367,3 @@ STD_API(BOOL)	FRestoreSbState(void);				/* OPTIONAL */
 /* -- set the value of the EMM handle (do before CbInitEmm call). */
 
 /*****************************************************************************/
-

@@ -1,6 +1,8 @@
 #include "opus_x64_compat.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdarg>
 #include <cstdint>
 #include <cstring>
 #include <shellapi.h>
@@ -14,6 +16,19 @@
 #endif
 
 namespace {
+
+char* AdaptCompilerString(char* text, va_list arguments) noexcept {
+    const int counted = va_arg(arguments, int);
+    if (!counted || text == nullptr) return text;
+
+    thread_local char buffers[16][256];
+    thread_local unsigned next_buffer = 0;
+    char* const result = buffers[next_buffer++ % 16];
+    const std::size_t length = (std::min)(std::strlen(text), sizeof(buffers[0]) - 1);
+    result[0] = static_cast<char>(length);
+    std::memcpy(result + 1, text, length);
+    return result;
+}
 
 DWORD PackSignedPair(const LONG first, const LONG second) noexcept {
     return MAKELONG(static_cast<SHORT>(first), static_cast<SHORT>(second));
@@ -185,11 +200,19 @@ void CopyRgbLcb(const void* source, void* destination, long byte_count) {
 }
 
 char* PchString(char* text, ...) {
-    return text;
+    va_list arguments;
+    va_start(arguments, text);
+    char* const result = AdaptCompilerString(text, arguments);
+    va_end(arguments);
+    return result;
 }
 
 char* LpchString(char* text, ...) {
-    return text;
+    va_list arguments;
+    va_start(arguments, text);
+    char* const result = AdaptCompilerString(text, arguments);
+    va_end(arguments);
+    return result;
 }
 
 WORD pstackTop = 0;

@@ -56,7 +56,7 @@ BOOL FInitSym()
 			return FALSE;
 		
 		*HpFrame(ibMax) = cb;
-		*HpFrame(ibMac) = &FrameVar(rgb);
+		*HpFrame(ibMac) = IbOfHp(&FrameVar(rgb));
 		*HpFrame(pfhLast) = pfhNil;	/* no frames defined yet */
 		}
 	Global(pfhCurFrame) = pfhNil;
@@ -136,11 +136,13 @@ SB sbNtab;
 	for (ipsy = 0; ipsy < cwHash; ipsy += 1)
 		{
 		for (psy = NtabVar(rgpsyHash)[ipsy]; psy != 0; 
-			psy = psy->psyNext)
+			psy = ((struct SY huge *)HpOfSbIb(sbNtab, psy))->psyNext)
 			{
-			if (psy->syt == sytDkd && psy->pdkd->fFreeLib)
+			struct SY huge *hpsy = HpOfSbIb(sbNtab, psy);
+			if (hpsy->syt == sytDkd &&
+					((DKD huge *)HpOfSbIb(sbNtab, hpsy->pdkd))->fFreeLib)
 				{
-				hLib = psy->pdkd->hLib;
+				hLib = ((DKD huge *)HpOfSbIb(sbNtab, hpsy->pdkd))->hLib;
 				Assert(hLib != NULL);
 				ResetSbCur();
 				FreeLibrary(hLib);
@@ -170,6 +172,7 @@ BOOL fLabel;
 	char *pch;
 	char far *lpchWanted = (char far *)st;
 	struct SY *psyNew, **ppsyCur;
+	struct SY huge *hpsyNew;
 	BOOL fAppendedType;
 	unsigned chSave;
 	ELV elv;
@@ -222,7 +225,8 @@ BOOL fLabel;
 	ppsyCur = &NtabVar(rgpsyHash)[(wHash & 0x7fff) % cwHash];
 	while (*ppsyCur != 0)
 		{
-		char far *lpchFound = (char far *)((*ppsyCur)->st);
+		struct SY huge *hpsyCur = HpsyOfPsy(*ppsyCur);
+		char far *lpchFound = (char far *)(hpsyCur->st);
 
 		if (*lpchFound == cch)
 			{
@@ -253,29 +257,33 @@ BOOL fLabel;
 
 		/* Didn't find it this time.
 			*/
-		ppsyCur = &(*ppsyCur)->psyNext;
+		ppsyCur = &hpsyCur->psyNext;
 		}
 
 	/* The symbol isn't in the symbol table, so we will create it.
 		*/
 	psyNew = (struct SY *)NtabVar(ibMac);
 
-	if ((NtabVar(ibMac) = (unsigned)psyNew + CbOfSy(cch + 1)) >
+	if ((NtabVar(ibMac) = (unsigned)(uintptr_t)psyNew + CbOfSy(cch + 1)) >
 		NtabVar(ibMax))
 		{
+		IB ibPpsyCur = IbOfHp(ppsyCur);
 		ResetSbCur();					/* \SB/ */
 		GrowSb(Global(sbNtab));
 		SetSbCur(Global(sbNtab));			/* /SB\ */
+		ppsyCur = HpOfSbIb(Global(sbNtab), ibPpsyCur);
 		}
 
 	/* Initialize the new SY, and link it into the hash chain.
 		*/
-	(*ppsyCur = psyNew)->psyNext = (struct SY *)0;
-	psyNew->plabFirst = (struct LAB *)0;
-	psyNew->syt = sytNil;
-	psyNew->elv = elv;
-	psyNew->pvarArray = psyNew->pvarScalar = (struct VAR *)0;
-	BLTBX(lpchWanted, LpOfHp(HpOfSbIb(SbCur(), psyNew->st)),
+	*ppsyCur = psyNew;
+	hpsyNew = HpsyOfPsy(psyNew);
+	hpsyNew->psyNext = (struct SY *)0;
+	hpsyNew->plabFirst = (struct LAB *)0;
+	hpsyNew->syt = sytNil;
+	hpsyNew->elv = elv;
+	hpsyNew->pvarArray = hpsyNew->pvarScalar = (struct VAR *)0;
+	BLTBX(lpchWanted, LpOfHp(&hpsyNew->st),
 			cch + 1);
 
 	ResetSbCur();						/* \SB/ */
@@ -495,6 +503,7 @@ int carg;
 	case sytNil:
 		{
 		struct PROC *pproc;
+		struct PROC huge *hpproc;
 
 		if (carg < 0)			/* create a new one? */
 			return (struct PROC *)0;	/* no */
@@ -502,19 +511,19 @@ int carg;
 		/* Create a new PROC record.
 			*/
 		hpsy->syt = sytProc;
-		hpsy->pproc = pproc = *HpNtab(ibMac);
+		hpsy->pproc = pproc = (struct PROC *)(uintptr_t)*HpNtab(ibMac);
 
-		if ((*HpNtab(ibMac) = (unsigned)pproc + CbOfProcCarg(carg)) >
+		if ((*HpNtab(ibMac) = (unsigned)(uintptr_t)pproc + CbOfProcCarg(carg)) >
 			*HpNtab(ibMax))
 			{
 			GrowSb(Global(sbNtab));
 			}
 
-		SetSbCur(Global(sbNtab));
-		pproc->carg = carg;
-		pproc->lib = libNil;	/* indicate "not yet defined" */
-		pproc->psy = psy;
-		ResetSbCur();
+		hpproc = HpprocOfPproc(pproc);
+		hpproc->carg = carg;
+		hpproc->lib = libNil;	/* indicate "not yet defined" */
+		hpproc->psy = psy;
+		hpsy = HpsyOfPsy(psy);
 		}
 		/* fall through */
 	case sytProc:
@@ -662,6 +671,7 @@ struct PROC *pproc;
 {
 	struct FH *pfhPrev = Global(pfhCurFrame);
 	struct FH *pfhNew;
+	struct FH huge *hpfhNew;
 	ELG elg;
 	ELM elm;
 
@@ -679,19 +689,21 @@ struct PROC *pproc;
 
 	SetSbCur(sbFrame);
 
-	pfhNew = FrameVar(ibMac);
-	pfhNew->pfhPrev = pfhPrev;
-	pfhNew->pproc = pproc;
-	pfhNew->penv = (ENV *)0;
+	pfhNew = (struct FH *)(uintptr_t)FrameVar(ibMac);
+	hpfhNew = HpfhFromPfh(pfhNew);
+	hpfhNew->pfhPrev = pfhPrev;
+	hpfhNew->pproc = pproc;
+	hpfhNew->penv = (ENV *)0;
 	if (pproc == 0)
 		{	/* -- first frame created in this module -- */
-		pfhNew->elg = elg;
-		pfhNew->elm = elm;
+		hpfhNew->elg = elg;
+		hpfhNew->elm = elm;
 		}
 	else
 		{	/* -- inherit (elg, elm) from previous frame -- */
-		pfhNew->elg = pfhPrev->elg;
-		pfhNew->elm = pfhPrev->elm;
+		struct FH huge *hpfhPrev = HpfhFromPfh(pfhPrev);
+		hpfhNew->elg = hpfhPrev->elg;
+		hpfhNew->elm = hpfhPrev->elm;
 		}
 
 	FrameVar(ibMac) += sizeof(struct FH);
@@ -1009,7 +1021,7 @@ BOOL fOkCreate;
 		NtabVar(elm) = elm;
 		NtabVar(sbNext) = 0;
 		NtabVar(ibMax) = cbHash + cbSymQuantum;
-		NtabVar(ibMac) = &NtabVar(rgb);
+		NtabVar(ibMac) = IbOfHp(&NtabVar(rgb));
 		NtabVar(libScan) = 0L;
 		NtabVar(pprocScan) = (struct PROC *)0;
 		for (iwHash = 0; iwHash < cwHash; iwHash++)
@@ -1051,5 +1063,3 @@ ClearUsrDlgVars()
 		pvarLim = IbOfHp(hpfhCur);
 		}
 }
-
-

@@ -50,6 +50,7 @@ VOID ExpectHeldi(), InitHprek();
 
 struct PROC *PprocFindPsy();
 char *PchRefillBuf();
+struct ELCR *PelcrGet();
 ELV ElvCallElx();
 REK huge *HprekOfRl();
 
@@ -1233,7 +1234,7 @@ ELT elt;
 
 /* (pj 3/23) takes 11% of macro start/run */
 /* %%Function:PelcrGet %%Owner:bradch */
-NATIVE PelcrGet(pchBufStart, pibBufCur, pchBufLim)
+struct ELCR *PelcrGet(pchBufStart, pibBufCur, pchBufLim)
 /* This is the low-level buffer-reading routine, which may eventually be
 * hand-coded.  It produces a pelcr, pointing somewhere into the token
 * buffer, or NULL at end of file.

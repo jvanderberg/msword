@@ -1,2 +1,8 @@
-/* Compile-only dialog-template boundary for Opus/dlg/runmacro.des. */
-static DLG_CONST DLT dltRunMacro = { 0 };
+#pragma once
+
+/* Regenerated from Opus/dlg/runmacro.des. */
+extern BOOL FDlgRunMacro(DLM, TMC, WORD, WORD, WORD);
+static DLG_CONST DLT dltRunMacro = {
+    { 68, 39, 160, 112 }, IDDRunMacro, tmcRMCombo, FDlgRunMacro,
+    8, bdrSysMenu, { 0 }
+};

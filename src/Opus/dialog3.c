@@ -1458,7 +1458,11 @@ GenLbStyleMapping()
 /* %%Function:FEnumMacros %%Owner:krishnam */
 FEnumMacros(pfn, wParam, mct)
 int (*pfn)();
+#ifdef OPUS_X64
+intptr_t wParam;
+#else
 int wParam;
+#endif
 MCT mct;
 {
 	extern HPSYT vhpsyt;
@@ -1655,5 +1659,4 @@ int doc;
 			docDot == docGlobalDot ||
 			PdodDoc(docDot)->fLockForEdit);
 }
-
 

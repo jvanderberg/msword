@@ -194,6 +194,22 @@ typedef uintptr_t* HP;
 typedef unsigned uns;
 typedef IB* HQ;
 
+/* lmem.h suppresses its prototypes in several original interpreter
+   translation units.  An implicit-int declaration truncates native movable
+   handles before they ever reach the flat-memory compatibility layer. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+void CreateHeap(SB segment);
+void** PpvAllocCb(SB segment, WORD byte_count);
+void** PpvAllocCbWW(SB segment, int byte_count);
+int FReallocPpv(SB segment, void** handle, WORD byte_count);
+void FreePpv(SB segment, void** handle);
+WORD CbSizePpv(SB segment, void** handle);
+#ifdef __cplusplus
+}
+#endif
+
 /* The segmented-memory table is unnecessary in a flat address space.  Keep
  * its startup contract so the original WinMain can progress unchanged. */
 #ifndef sbMax

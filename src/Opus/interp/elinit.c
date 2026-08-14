@@ -38,6 +38,8 @@ VOID CleanupEl();
 unsigned CbOfSsbPenv(ENV *);
 int DpbExitCoroutine();
 int ResumeCoroutine(struct SSB huge *);
+struct SY *PsyLookupSt();
+struct PROC *PprocFindPsy();
 
 
 
@@ -280,6 +282,8 @@ ELI **heli;
 	struct ELLD elld;
 	struct ELLD * pelldSav;
 	ELI huge * hpeli;
+	struct SY *psyMain;
+	struct PROC *pprocMain;
 
 	Assert(ElGlobal(heliFirst) == heli);
 
@@ -340,8 +344,9 @@ ELI **heli;
 	BeginPproc(0);
 	ReadGlobalDims();
 
-	if (EldExecutePproc(PprocFindPsy(PsyLookupSt(StCode("MAIN"),
-			FALSE)), 0, eviNil, hpNil) != eldNormalStep)
+	psyMain = PsyLookupSt(StCode("MAIN"), FALSE);
+	pprocMain = PprocFindPsy(psyMain);
+	if (EldExecutePproc(pprocMain, 0, eviNil, hpNil) != eldNormalStep)
 		{
 		Assert(FALSE);
 		}
@@ -1053,5 +1058,3 @@ ELI ** heli;
 	return HpeliOfHeli(heli)->heliNext == NULL && 
 			heli == ElGlobal(heliFirst);
 }
-
-

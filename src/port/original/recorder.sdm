@@ -1,4 +1,8 @@
 #pragma once
 
-/* Compile-stage template boundary for Opus/dlg/recorder.des. */
-static DLG_CONST DLT dltRecorder = { 0 };
+/* Regenerated from Opus/dlg/recorder.des. */
+extern BOOL FDlgRecorder(DLM, TMC, WORD, WORD, WORD);
+static DLG_CONST DLT dltRecorder = {
+    { 48, 16, 165, 98 }, IDDRecorder, tmcName, FDlgRecorder,
+    9, bdrSysMenu, { 0 }
+};

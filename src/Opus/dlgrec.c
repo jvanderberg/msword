@@ -493,7 +493,7 @@ CMB *pcmb;
 FIsRecorderSt(stName)
 char * stName;
 {
-	return (FEqNcSt(stName, (*vhcmr)->stName));
+	return vhcmr != hNil && FEqNcSt(stName, (*vhcmr)->stName);
 }
 
 

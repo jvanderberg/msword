@@ -159,8 +159,8 @@ typedef struct _string16 huge *HS16;
  * The original WORD value was an index into sbStrings' selector table. */
 typedef uintptr_t SD;
 #define sdNil ((SD)UINTPTR_MAX)
-#define CchFromSd(sd) (*(WORD *)(uintptr_t)(sd))
-#define HpchFromSd(sd) ((BYTE *)((WORD *)(uintptr_t)(sd) + 1))
+#define CchFromSd(sd) (*(WORD *)*(void **)(uintptr_t)(sd))
+#define HpchFromSd(sd) ((BYTE *)*(void **)(uintptr_t)(sd) + sizeof(WORD))
 #else
 typedef WORD SD;
 #define sdNil	0xffff
@@ -433,6 +433,9 @@ typedef WORD ELCC;
 *	CbElcr(rgchEndInt), CbElcr(rgchEndOther)
 *	};
 */
+#ifdef OPUS_X64
+#pragma pack(push, 1)
+#endif
 struct ELCR
 	{
 	BYTE elcc;
@@ -507,6 +510,9 @@ struct ELCR
 		BYTE rgchEndOther[0];
 		};
 	};
+#ifdef OPUS_X64
+#pragma pack(pop)
+#endif
 
 /* ---------------------------------------------------------------------- */
 /* Definitions for run-time interface

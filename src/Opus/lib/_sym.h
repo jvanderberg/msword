@@ -24,7 +24,11 @@ struct FH	/* Frame Header */
 
 /* Macros for accessing the frame stack (sbFrame) ...
 */
+#ifdef OPUS_X64
+#define FrameVar(var)	(((struct VARS *)HpOfSbIb(sbFrame, 0))->var)
+#else
 #define FrameVar(var)	(((struct VARS *)0)->var)
+#endif
 #define HpFrame(var)	((int huge *)HpOfSbIb(sbFrame, &FrameVar(var)))
 
 
@@ -56,4 +60,3 @@ struct KEY
 	};
 
 #define cbKeyDataMax	2048	/* just matters for initialization */
-

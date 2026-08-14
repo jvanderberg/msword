@@ -243,10 +243,15 @@ struct ELLD
 /* Define accessor macros for global variables.
 */
 #define Global(var)	(pelldGlobal->var)
+#ifdef OPUS_X64
+/* Native movable handles are already pointer-to-pointer values. */
+#define ElGlobal(var)	((*helgdGlobal)->var)
+#else
 #define ElGlobal(var)	(((struct ELGD huge *)HpOfSbIb(sbTds,		       \
 								*HpOfSbIb(sbTds,	       \
 									helgdGlobal)))\
 				->var)
+#endif
 
 #ifdef OPUS_X64
 #define HpeliOfHeli(heli) ((ELI huge *)*(void **)(heli))
@@ -341,5 +346,4 @@ extern WORD pstackTop;
 #ifdef OPUS
 #include "cmb.h"
 #endif /* OPUS */
-
 

@@ -140,6 +140,7 @@ OriginalListProc g_list_font_name = nullptr;
 OriginalListProc g_list_font_size = nullptr;
 OriginalListProc g_list_styles = nullptr;
 OriginalListProc g_list_character_color = nullptr;
+OriginalListProc g_list_macros = nullptr;
 FontValueProc g_font_name_to_value = nullptr;
 FontValueProc g_font_size_to_value = nullptr;
 FontNameFromValueProc g_font_name_from_value = nullptr;
@@ -423,12 +424,15 @@ constexpr UINT kWmCommitRibbonSelection = WM_APP + 0x352;
 constexpr Word kIddNewDoc = 2;
 constexpr Word kIddOpen = 3;
 constexpr Word kIddSaveAs = 4;
+constexpr Word kIddRunMacro = 7;
+constexpr Word kIddRecorder = 8;
 constexpr Word kIddCharacter = 16;
 constexpr Word kIddTabs = 27;
 constexpr Word kIddHeader = 41;
 constexpr Word kIddApplyStyle = 23;
 constexpr Word kIddDefineStyle = 24;
 constexpr Word kIddAbout = 44;
+constexpr Word kIddEditMacro = 45;
 constexpr Word kIddSpeller = 58;
 constexpr Word kIddSpellerMM = 59;
 constexpr Word kIddInsertPicture = 75;
@@ -437,6 +441,23 @@ constexpr Word kCxtRulerIconBar = 0x8006;
 constexpr Tmc kTmcOk = 1;
 constexpr Tmc kTmcCancel = 2;
 constexpr Tmc kTmcUserMin = 0x0400;
+constexpr Tmc kTmcMacroDescription = kTmcUserMin + 1;
+constexpr Tmc kTmcRunMacroName = kTmcUserMin + 2;
+constexpr Tmc kTmcRunMacroList = kTmcUserMin + 3;
+constexpr Tmc kTmcRunMacroShowAll = kTmcUserMin + 4;
+constexpr Tmc kTmcRecorderName = kTmcUserMin;
+constexpr Tmc kTmcRecorderContext = kTmcUserMin + 2;
+constexpr Tmc kTmcRecorderGlobal = kTmcUserMin + 3;
+constexpr Tmc kTmcRecorderTemplate = kTmcUserMin + 4;
+constexpr Tmc kTmcEditMacroName = kTmcUserMin + 2;
+constexpr Tmc kTmcEditMacroList = kTmcUserMin + 3;
+constexpr Tmc kTmcEditMacroContext = kTmcUserMin + 4;
+constexpr Tmc kTmcEditMacroGlobal = kTmcUserMin + 5;
+constexpr Tmc kTmcEditMacroTemplate = kTmcUserMin + 6;
+constexpr Tmc kTmcEditMacroShowAll = kTmcUserMin + 7;
+constexpr Tmc kTmcEditMacroDescriptionHeader = kTmcUserMin + 8;
+constexpr Tmc kTmcEditMacroDelete = kTmcUserMin + 9;
+constexpr Tmc kTmcEditMacroRename = kTmcUserMin + 10;
 constexpr Tmc kTmcCharacterName = kTmcUserMin;
 constexpr Tmc kTmcCharacterSize = kTmcUserMin + 2;
 constexpr Tmc kTmcCharacterColor = kTmcUserMin + 4;
@@ -637,6 +658,8 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
     if (dialog.modal &&
         (dialog.hid == kIddOpen || dialog.hid == kIddNewDoc ||
          dialog.hid == kIddSaveAs || dialog.hid == kIddAbout ||
+         dialog.hid == kIddRunMacro || dialog.hid == kIddRecorder ||
+         dialog.hid == kIddEditMacro ||
          dialog.hid == kIddInsertPicture ||
          dialog.hid == kIddSpeller || dialog.hid == kIddSpellerMM ||
          dialog.hid == kIddCharacter || dialog.hid == kIddTabs ||
@@ -689,6 +712,12 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
             case kIddSaveAs:
                 caption = "Save As";
                 break;
+            case kIddRunMacro:
+                caption = "Run Macro";
+                break;
+            case kIddRecorder:
+                caption = "Record Macro";
+                break;
             case kIddCharacter:
                 caption = "Character";
                 break;
@@ -706,6 +735,9 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
                 break;
             case kIddAbout:
                 caption = "About Microsoft Word";
+                break;
+            case kIddEditMacro:
+                caption = "Edit Macro";
                 break;
             case kIddInsertPicture:
                 caption = "Insert Picture";
@@ -1254,6 +1286,172 @@ std::string read_cab_string(const DialogState& dialog, const Word iag) {
     return buffer;
 }
 
+struct CabRunMacroNative {
+    Word simple_words;
+    Word handle_words;
+    Word sab;
+    char** name;
+    int show_all;
+};
+
+struct CabRecorderNative {
+    Word simple_words;
+    Word handle_words;
+    Word sab;
+    char** name;
+    char** description;
+    int context;
+};
+
+struct CabEditMacroNative {
+    Word simple_words;
+    Word handle_words;
+    Word sab;
+    char** name;
+    char** description;
+    char** new_name;
+    int context;
+    int show_all;
+};
+
+template <typename T>
+T* macro_cab(DialogState& dialog) {
+    if (dialog.cab == nullptr || *dialog.cab == nullptr ||
+        OpusCbOfH(dialog.cab) < sizeof(T)) {
+        return nullptr;
+    }
+    return static_cast<T*>(*dialog.cab);
+}
+
+void set_macro_check(DialogState& dialog, const Tmc tmc,
+                     const bool checked) {
+    auto& control = dialog.controls[tmc];
+    control.value = checked;
+    if (control.window != nullptr) {
+        SendMessageA(control.window, BM_SETCHECK,
+                     checked ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+}
+
+void materialize_run_macro_template(DialogState& dialog) {
+    if (dialog.hid != kIddRunMacro || dialog.window == nullptr) return;
+    create_static_text(dialog, "Run Macro &Name:", {5, 5, 77, 9});
+    create_native_control(dialog, kTmcRunMacroName, "EDIT", "",
+                          {5, 15, 84, 12},
+                          WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL);
+    create_native_control(dialog, kTmcRunMacroList, "LISTBOX", "",
+                          {9, 27, 92, 50},
+                          WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY |
+                              LBS_SORT | LBS_NOINTEGRALHEIGHT);
+    create_native_control(dialog, kTmcOk, "BUTTON", "Run", {114, 5, 40, 14},
+                          WS_TABSTOP | BS_DEFPUSHBUTTON);
+    create_native_control(dialog, kTmcCancel, "BUTTON", "Cancel",
+                          {114, 23, 40, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcRunMacroShowAll, "BUTTON", "Show &All",
+                          {114, 40, 42, 14},
+                          WS_TABSTOP | BS_AUTOCHECKBOX);
+    create_untracked_control(dialog, "BUTTON", "Description",
+                             {5, 76, 150, 32}, BS_GROUPBOX);
+    create_native_control(dialog, kTmcMacroDescription, "STATIC", "",
+                          {8, 86, 144, 16}, SS_LEFT);
+    dialog.caption = "Run Macro";
+    dialog.native_modal = true;
+    dialog.controls[kTmcRunMacroName].text = read_cab_string(dialog, 1);
+    SetWindowTextA(dialog.controls[kTmcRunMacroName].window,
+                   dialog.controls[kTmcRunMacroName].text.c_str());
+    if (auto* cab = macro_cab<CabRunMacroNative>(dialog); cab != nullptr)
+        set_macro_check(dialog, kTmcRunMacroShowAll, cab->show_all != 0);
+}
+
+void materialize_recorder_template(DialogState& dialog) {
+    if (dialog.hid != kIddRecorder || dialog.window == nullptr) return;
+    create_static_text(dialog, "Record Macro &Name:", {5, 5, 76, 9});
+    create_native_control(dialog, kTmcRecorderName, "EDIT", "",
+                          {5, 15, 85, 12},
+                          WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL);
+    create_untracked_control(dialog, "BUTTON", "Context", {5, 29, 85, 39},
+                             BS_GROUPBOX);
+    create_native_control(dialog, kTmcRecorderGlobal, "BUTTON", "&Global",
+                          {10, 39, 71, 12},
+                          WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON);
+    create_native_control(dialog, kTmcRecorderTemplate, "BUTTON", "&Template",
+                          {10, 52, 69, 12},
+                          WS_TABSTOP | BS_AUTORADIOBUTTON);
+    create_static_text(dialog, "&Description:", {5, 70, 48, 9});
+    create_native_control(dialog, kTmcMacroDescription, "EDIT", "",
+                          {5, 80, 155, 12},
+                          WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL);
+    create_native_control(dialog, kTmcOk, "BUTTON", "OK", {121, 5, 40, 14},
+                          WS_TABSTOP | BS_DEFPUSHBUTTON);
+    create_native_control(dialog, kTmcCancel, "BUTTON", "Cancel",
+                          {121, 21, 40, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    dialog.caption = "Record Macro";
+    dialog.native_modal = true;
+    auto& name = dialog.controls[kTmcRecorderName];
+    name.text = read_cab_string(dialog, 1);
+    SetWindowTextA(name.window, name.text.c_str());
+    auto& description = dialog.controls[kTmcMacroDescription];
+    description.text = read_cab_string(dialog, 5);
+    SetWindowTextA(description.window, description.text.c_str());
+    const auto* cab = macro_cab<CabRecorderNative>(dialog);
+    const bool use_template = cab != nullptr && cab->context != 0;
+    dialog.controls[kTmcRecorderContext].value = use_template;
+    set_macro_check(dialog, kTmcRecorderGlobal, !use_template);
+    set_macro_check(dialog, kTmcRecorderTemplate, use_template);
+}
+
+void materialize_edit_macro_template(DialogState& dialog) {
+    if (dialog.hid != kIddEditMacro || dialog.window == nullptr) return;
+    create_static_text(dialog, "Edit Macro &Name:", {5, 2, 64, 9});
+    create_native_control(dialog, kTmcEditMacroName, "EDIT", "",
+                          {5, 14, 73, 12},
+                          WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL);
+    create_native_control(dialog, kTmcEditMacroList, "LISTBOX", "",
+                          {9, 26, 81, 88},
+                          WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY |
+                              LBS_SORT | LBS_NOINTEGRALHEIGHT);
+    create_native_control(dialog, kTmcOk, "BUTTON", "Edit",
+                          {94, 4, 48, 14}, WS_TABSTOP | BS_DEFPUSHBUTTON);
+    create_native_control(dialog, kTmcCancel, "BUTTON", "Cancel",
+                          {94, 20, 48, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcEditMacroDelete, "BUTTON", "&Delete",
+                          {94, 36, 48, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcEditMacroRename, "BUTTON", "&Rename...",
+                          {94, 52, 48, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcEditMacroShowAll, "BUTTON", "Show &All",
+                          {95, 66, 48, 14}, WS_TABSTOP | BS_AUTOCHECKBOX);
+    create_untracked_control(dialog, "BUTTON", "Context", {95, 80, 47, 36},
+                             BS_GROUPBOX);
+    create_native_control(dialog, kTmcEditMacroGlobal, "BUTTON", "&Global",
+                          {97, 90, 36, 12},
+                          WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON);
+    create_native_control(dialog, kTmcEditMacroTemplate, "BUTTON", "&Template",
+                          {97, 103, 42, 12},
+                          WS_TABSTOP | BS_AUTORADIOBUTTON);
+    create_native_control(dialog, kTmcEditMacroDescriptionHeader, "STATIC",
+                          "Descr&iption:", {5, 120, 48, 9}, SS_LEFT);
+    create_native_control(dialog, kTmcMacroDescription, "EDIT", "",
+                          {5, 137, 86, 12},
+                          WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL);
+    create_native_control(dialog, kTmcUserMin, "BUTTON", "&Set",
+                          {94, 119, 48, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    dialog.caption = "Edit Macro";
+    dialog.native_modal = true;
+    auto& name = dialog.controls[kTmcEditMacroName];
+    name.text = read_cab_string(dialog, 1);
+    SetWindowTextA(name.window, name.text.c_str());
+    auto& description = dialog.controls[kTmcMacroDescription];
+    description.text = read_cab_string(dialog, 5);
+    SetWindowTextA(description.window, description.text.c_str());
+    const auto* cab = macro_cab<CabEditMacroNative>(dialog);
+    const bool use_template = cab != nullptr && cab->context != 0;
+    dialog.controls[kTmcEditMacroContext].value = use_template;
+    set_macro_check(dialog, kTmcEditMacroGlobal, !use_template);
+    set_macro_check(dialog, kTmcEditMacroTemplate, use_template);
+    if (cab != nullptr)
+        set_macro_check(dialog, kTmcEditMacroShowAll, cab->show_all != 0);
+}
+
 void materialize_about_template(DialogState& dialog) {
     if (dialog.hid != kIddAbout || dialog.window == nullptr) {
         return;
@@ -1649,6 +1847,12 @@ OriginalListBinding original_list_binding(const DialogState& dialog,
                (tmc == kTmcDefineStyle || tmc == kTmcDefineBasedOn ||
                 tmc == kTmcDefineNext)) {
         return {g_list_styles, 0};
+    } else if (dialog.hid == kIddRunMacro &&
+               tmc == kTmcRunMacroName) {
+        return {g_list_macros, kIddRunMacro};
+    } else if (dialog.hid == kIddEditMacro &&
+               tmc == kTmcEditMacroName) {
+        return {g_list_macros, kIddEditMacro};
     }
     return {};
 }
@@ -1700,6 +1904,15 @@ bool populate_original_list(DialogState& dialog, const Tmc raw_tmc) {
     state.text = edit_text;
     if (state.window != nullptr && IsWindow(state.window)) {
         SetWindowTextA(state.window, state.text.c_str());
+    }
+    /* SDM represented these as one grouped combo.  The native shim uses
+       separate edit and list windows, so mirror the callback-owned entries
+       into the visible list while retaining the typed name. */
+    if (dialog.hid == kIddRunMacro && tmc == kTmcRunMacroName) {
+        replace_list_entries(dialog, kTmcRunMacroList, state.entries);
+    } else if (dialog.hid == kIddEditMacro &&
+               tmc == kTmcEditMacroName) {
+        replace_list_entries(dialog, kTmcEditMacroList, state.entries);
     }
     return !state.entries.empty();
 }
@@ -2578,6 +2791,59 @@ void finish_native_dialog(DialogState& dialog, const Tmc result) {
         sync_tabs_cab(dialog);
     } else if (dialog.hid == kIddHeader) {
         sync_header_cab(dialog);
+    } else if (dialog.hid == kIddRunMacro) {
+        auto& name = dialog.controls[kTmcRunMacroName];
+        if (name.window != nullptr) {
+            const int length = GetWindowTextLengthA(name.window);
+            std::vector<char> text(static_cast<std::size_t>(length) + 1);
+            GetWindowTextA(name.window, text.data(),
+                           static_cast<int>(text.size()));
+            name.text = text.data();
+        }
+        if (dialog.cab != nullptr) FSetCabSz(dialog.cab, name.text.c_str(), 1);
+        if (auto* cab = macro_cab<CabRunMacroNative>(dialog); cab != nullptr) {
+            const auto& show_all = dialog.controls[kTmcRunMacroShowAll];
+            cab->show_all = show_all.window != nullptr &&
+                SendMessageA(show_all.window, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        }
+    } else if (dialog.hid == kIddRecorder) {
+        auto sync_text = [&dialog](const Tmc tmc, const Word iag) {
+            auto& state = dialog.controls[tmc];
+            if (state.window != nullptr) {
+                const int length = GetWindowTextLengthA(state.window);
+                std::vector<char> text(static_cast<std::size_t>(length) + 1);
+                GetWindowTextA(state.window, text.data(),
+                               static_cast<int>(text.size()));
+                state.text = text.data();
+            }
+            if (dialog.cab != nullptr)
+                FSetCabSz(dialog.cab, state.text.c_str(), iag);
+        };
+        sync_text(kTmcRecorderName, 1);
+        sync_text(kTmcMacroDescription, 5);
+        if (auto* cab = macro_cab<CabRecorderNative>(dialog); cab != nullptr)
+            cab->context = dialog.controls[kTmcRecorderContext].value;
+    } else if (dialog.hid == kIddEditMacro) {
+        auto sync_text = [&dialog](const Tmc tmc, const Word iag) {
+            auto& state = dialog.controls[tmc];
+            if (state.window != nullptr) {
+                const int length = GetWindowTextLengthA(state.window);
+                std::vector<char> text(static_cast<std::size_t>(length) + 1);
+                GetWindowTextA(state.window, text.data(),
+                               static_cast<int>(text.size()));
+                state.text = text.data();
+            }
+            if (dialog.cab != nullptr)
+                FSetCabSz(dialog.cab, state.text.c_str(), iag);
+        };
+        sync_text(kTmcEditMacroName, 1);
+        sync_text(kTmcMacroDescription, 5);
+        if (auto* cab = macro_cab<CabEditMacroNative>(dialog); cab != nullptr) {
+            cab->context = dialog.controls[kTmcEditMacroContext].value;
+            const auto& show_all = dialog.controls[kTmcEditMacroShowAll];
+            cab->show_all = show_all.window != nullptr &&
+                SendMessageA(show_all.window, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        }
     } else if (dialog.hid == kIddInsertPicture) {
         auto& edit = dialog.controls[kTmcInsertPictureFileName];
         if (edit.window != nullptr) {
@@ -2681,6 +2947,19 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
             GetWindowTextA(found->second.window, text.data(),
                            static_cast<int>(text.size()));
             found->second.text = text.data();
+        } else if ((dialog->hid == kIddRunMacro &&
+                    tmc == kTmcRunMacroName) ||
+                   (dialog->hid == kIddRecorder &&
+                    (tmc == kTmcRecorderName ||
+                     tmc == kTmcMacroDescription)) ||
+                   (dialog->hid == kIddEditMacro &&
+                    (tmc == kTmcEditMacroName ||
+                     tmc == kTmcMacroDescription))) {
+            const int length = GetWindowTextLengthA(found->second.window);
+            std::vector<char> text(static_cast<std::size_t>(length) + 1);
+            GetWindowTextA(found->second.window, text.data(),
+                           static_cast<int>(text.size()));
+            found->second.text = text.data();
         } else if (dialog->hid == kIddSaveAs &&
                    (tmc == kTmcSaveQuick || tmc == kTmcSaveBackup ||
                     tmc == kTmcSaveLockAnnotations)) {
@@ -2779,6 +3058,15 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
         return;
     }
 
+    if (((dialog->hid == kIddRunMacro && tmc == kTmcRunMacroName) ||
+         (dialog->hid == kIddRecorder && tmc == kTmcRecorderName) ||
+         (dialog->hid == kIddEditMacro &&
+          (tmc == kTmcEditMacroName || tmc == kTmcMacroDescription))) &&
+        notification == EN_CHANGE) {
+        invoke_dialog_proc(*dialog, kDlmChange, tmc);
+        return;
+    }
+
     if (dialog->hid == kIddNewDoc && tmc == kTmcNewType &&
         notification == EN_CHANGE) {
         invoke_dialog_proc(*dialog, kDlmChange, tmc);
@@ -2850,6 +3138,32 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
                            tmc, found->second.value);
         return;
     }
+    if (((dialog->hid == kIddRunMacro && tmc == kTmcRunMacroList) ||
+         (dialog->hid == kIddEditMacro && tmc == kTmcEditMacroList)) &&
+        (notification == LBN_SELCHANGE || notification == LBN_DBLCLK)) {
+        const LRESULT selection = SendMessageA(found->second.window,
+                                                LB_GETCURSEL, 0, 0);
+        if (selection != LB_ERR) {
+            const LRESULT length = SendMessageA(found->second.window,
+                                                 LB_GETTEXTLEN, selection, 0);
+            if (length >= 0) {
+                std::vector<char> selected(static_cast<std::size_t>(length) + 1);
+                SendMessageA(found->second.window, LB_GETTEXT, selection,
+                             reinterpret_cast<LPARAM>(selected.data()));
+                const Tmc name_tmc = dialog->hid == kIddRunMacro
+                                         ? kTmcRunMacroName
+                                         : kTmcEditMacroName;
+                auto& name = dialog->controls[name_tmc];
+                name.text = selected.data();
+                SetWindowTextA(name.window, name.text.c_str());
+                invoke_dialog_proc(*dialog, kDlmChange, name_tmc);
+            }
+        }
+        if (notification == LBN_DBLCLK && !dialog->dying) {
+            finish_native_dialog(*dialog, kTmcOk);
+        }
+        return;
+    }
     if (dialog->hid == kIddOpen && tmc == kTmcOpenFileList &&
         (notification == LBN_SELCHANGE || notification == LBN_DBLCLK)) {
         select_open_file(*dialog);
@@ -2916,6 +3230,28 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
             dialog->controls[kTmcRNewDoc].value = !new_template;
             dialog->controls[kTmcRNewDot].value = new_template;
             invoke_dialog_proc(*dialog, kDlmClick, tmc);
+        } else if (dialog->hid == kIddRecorder &&
+                   (tmc == kTmcRecorderGlobal ||
+                    tmc == kTmcRecorderTemplate)) {
+            const Word old_value =
+                dialog->controls[kTmcRecorderContext].value;
+            const Word new_value = tmc == kTmcRecorderTemplate;
+            dialog->controls[kTmcRecorderContext].value = new_value;
+            set_macro_check(*dialog, kTmcRecorderGlobal, !new_value);
+            set_macro_check(*dialog, kTmcRecorderTemplate, new_value);
+            invoke_dialog_proc(*dialog, kDlmClick, tmc, new_value,
+                               old_value);
+        } else if (dialog->hid == kIddEditMacro &&
+                   (tmc == kTmcEditMacroGlobal ||
+                    tmc == kTmcEditMacroTemplate)) {
+            const Word old_value =
+                dialog->controls[kTmcEditMacroContext].value;
+            const Word new_value = tmc == kTmcEditMacroTemplate;
+            dialog->controls[kTmcEditMacroContext].value = new_value;
+            set_macro_check(*dialog, kTmcEditMacroGlobal, !new_value);
+            set_macro_check(*dialog, kTmcEditMacroTemplate, new_value);
+            invoke_dialog_proc(*dialog, kDlmClick, tmc, new_value,
+                               old_value);
         } else if (tmc == kTmcOk || tmc == kTmcCancel ||
                    (dialog->hid == kIddOpen &&
                     tmc == kTmcOpenCatalog) ||
@@ -3473,12 +3809,14 @@ extern std::uintptr_t wRefDlgCur;
 void OpusRegisterOriginalDialogCallbacks(
     OriginalListProc list_font_name, OriginalListProc list_font_size,
     OriginalListProc list_styles, OriginalListProc list_character_color,
-    FontValueProc font_name_to_value, FontValueProc font_size_to_value,
+    OriginalListProc list_macros, FontValueProc font_name_to_value,
+    FontValueProc font_size_to_value,
     FontNameFromValueProc font_name_from_value) {
     g_list_font_name = list_font_name;
     g_list_font_size = list_font_size;
     g_list_styles = list_styles;
     g_list_character_color = list_character_color;
+    g_list_macros = list_macros;
     g_font_name_to_value = font_name_to_value;
     g_font_size_to_value = font_size_to_value;
     g_font_name_from_value = font_name_from_value;
@@ -3565,6 +3903,9 @@ Hdlg HdlgStartDlg(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
     materialize_open_template(g_dialogs.at(handle));
     materialize_insert_picture_template(g_dialogs.at(handle));
     materialize_save_as_template(g_dialogs.at(handle));
+    materialize_run_macro_template(g_dialogs.at(handle));
+    materialize_recorder_template(g_dialogs.at(handle));
+    materialize_edit_macro_template(g_dialogs.at(handle));
     materialize_about_template(g_dialogs.at(handle));
     materialize_character_template(g_dialogs.at(handle));
     materialize_spelling_template(g_dialogs.at(handle));
@@ -3619,6 +3960,11 @@ Tmc TmcDoDlgDli(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
 
         invoke_dialog_proc(*dialog, kDlmInit, dialog->focus);
         dialog->commands_active = true;
+        if (dialog->hid == kIddRunMacro) {
+            populate_original_list(*dialog, kTmcRunMacroName);
+        } else if (dialog->hid == kIddEditMacro) {
+            populate_original_list(*dialog, kTmcEditMacroName);
+        }
         if (!dialog->dying) {
             dialog->visible = true;
             ShowWindow(dialog->window, SW_SHOW);
