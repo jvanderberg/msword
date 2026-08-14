@@ -1,2 +1,7 @@
 #pragma once
-static DLG_CONST DLT dltSearch = { 0 };
+
+extern BOOL FDlgSearchRepl(DLM, TMC, WORD, WORD, WORD);
+static DLG_CONST DLT dltSearch = {
+    { 60, 120, 203, 63 }, IDDSearch, tmcSearch, FDlgSearchRepl,
+    11, 0, { 0 }
+};

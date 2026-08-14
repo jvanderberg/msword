@@ -445,6 +445,16 @@ static LRESULT CALLBACK WBEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ERASEBKGND:
         return 1;
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+        if (w != NULL && w->parent != NULL) {
+            SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
+                         MAKEWPARAM(w->id, msg == WM_SETFOCUS
+                                              ? EN_SETFOCUS
+                                              : EN_KILLFOCUS),
+                         (LPARAM)(LONG_PTR)hwnd);
+        }
+        return DefWindowProcA(hwnd, msg, wp, lp);
     case WM_SETTEXT: {
         LRESULT rv = DefWindowProcA(hwnd, msg, wp, lp);
         if (w != NULL && c != NULL) {
@@ -503,6 +513,31 @@ static LRESULT CALLBACK WBEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         return DefWindowProcA(hwnd, msg, wp, lp);
+    case WM_LBUTTONDOWN:
+        if (w != NULL && c != NULL) {
+            const int click_x = (int)(short)LOWORD(lp) - 2;
+            const int length = (int)strlen(w->text);
+            int caret = 0;
+            HDC hdc;
+            SetFocus(hwnd);
+            hdc = GetDC(hwnd);
+            if (hdc != NULL && click_x > 0) {
+                int index;
+                for (index = 1; index <= length; ++index) {
+                    SIZE previous = {0, 0};
+                    SIZE current = {0, 0};
+                    GetTextExtentPoint32A(hdc, w->text, index - 1,
+                                          &previous);
+                    GetTextExtentPoint32A(hdc, w->text, index, &current);
+                    if (click_x < (previous.cx + current.cx) / 2) break;
+                    caret = index;
+                }
+                ReleaseDC(hwnd, hdc);
+            }
+            c->edit_sel_start = c->edit_sel_end = caret;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
     case EM_SETSEL:
         if (w != NULL && c != NULL) {
             int length = (int)strlen(w->text);

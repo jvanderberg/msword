@@ -148,6 +148,13 @@ spirit; all adaptation lives at the port boundary.
   and explicit 16-bit packing keeps tab positions/descriptors intact in
   optimized Save/Open round trips. Focus returns to the document after either
   modal dialog.
+- **Search and Replace are operational:** reconstructed native dialogs retain
+  Word's original search engine, Whole Word, case matching, direction, Repeat
+  Search, Replace All, and per-match Yes/No confirmation workflow. Corrected
+  shared control IDs keep Search and Replace CAB fields distinct. Native edit
+  controls now take focus and place the insertion point on mouse clicks, modal
+  Tab/Shift-Tab navigation traverses enabled fields, and a focused scenario
+  verifies both replacement modes plus undo for Replace All.
 - **Popup teardown repaints exposed content:** hiding or destroying child and
   popup windows invalidates the newly exposed area, combo lists repaint their
   owner on close, and classic menus restore an opaque pre-initialization

@@ -98,7 +98,8 @@ while Word's original logical layout and window dimensions remain unchanged.
 The port currently supports normal typing and selection; Command-key editing
 shortcuts; font, size, style, paragraph, tab, and character formatting; wheel,
 trackpad, scrollbar, and live-resize interaction; Open, Save, and Finder
-document drops; Markdown Open, Save As, and subsequent Save with basic heading,
+document drops; Search, Repeat Search, Replace All, and confirmed replacement;
+Markdown Open, Save As, and subsequent Save with basic heading,
 emphasis, list, link, quote, and code formatting; the live status line; native
 macOS spelling suggestions; and offline Help Index and Keyboard panels. Some
 historical formats and services remain incomplete; see

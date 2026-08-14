@@ -420,6 +420,7 @@ constexpr Word kDlmKillItemFocus = 0x000c;
 constexpr Word kDlmSetDialogFocus = 0x000d;
 constexpr Word kDlmKillDialogFocus = 0x000e;
 constexpr Word kDlmDialogClick = 0x0012;
+constexpr Word kDlmIdle = 0x0011;
 constexpr UINT kWmCommitRibbonSelection = WM_APP + 0x352;
 constexpr Word kIddNewDoc = 2;
 constexpr Word kIddOpen = 3;
@@ -428,6 +429,8 @@ constexpr Word kIddRunMacro = 7;
 constexpr Word kIddRecorder = 8;
 constexpr Word kIddCharacter = 16;
 constexpr Word kIddTabs = 27;
+constexpr Word kIddSearch = 31;
+constexpr Word kIddReplace = 32;
 constexpr Word kIddHeader = 41;
 constexpr Word kIddApplyStyle = 23;
 constexpr Word kIddDefineStyle = 24;
@@ -435,6 +438,7 @@ constexpr Word kIddAbout = 44;
 constexpr Word kIddEditMacro = 45;
 constexpr Word kIddSpeller = 58;
 constexpr Word kIddSpellerMM = 59;
+constexpr Word kIddConfirmReplace = 69;
 constexpr Word kIddInsertPicture = 75;
 constexpr Word kCxtRibbonIconBar = 0x8005;
 constexpr Word kCxtRulerIconBar = 0x8006;
@@ -461,6 +465,21 @@ constexpr Tmc kTmcEditMacroRename = kTmcUserMin + 10;
 constexpr Tmc kTmcCharacterName = kTmcUserMin;
 constexpr Tmc kTmcCharacterSize = kTmcUserMin + 2;
 constexpr Tmc kTmcCharacterColor = kTmcUserMin + 4;
+constexpr Tmc kTmcSearchBanter = kTmcUserMin;
+constexpr Tmc kTmcWholeWord = kTmcUserMin + 1;
+constexpr Tmc kTmcReplaceText = kTmcUserMin + 2;
+constexpr Tmc kTmcReplaceBanter = kTmcUserMin + 3;
+constexpr Tmc kTmcSearchText = kTmcUserMin + 4;
+constexpr Tmc kTmcSearchFormat = kTmcUserMin + 5;
+constexpr Tmc kTmcSearchMatchCase = kTmcUserMin + 6;
+constexpr Tmc kTmcSearchUp = kTmcUserMin + 7;
+constexpr Tmc kTmcSearchDown = kTmcUserMin + 8;
+constexpr Tmc kTmcReplaceMatchCase = kTmcUserMin + 6;
+constexpr Tmc kTmcReplaceConfirm = kTmcUserMin + 7;
+constexpr Tmc kTmcConfirmReplaceText = kTmcUserMin;
+constexpr Tmc kTmcConfirmReplaceYes = kTmcUserMin + 1;
+constexpr Tmc kTmcConfirmReplaceNo = kTmcUserMin + 2;
+constexpr Tmc kTmcConfirmReplaceCheck = kTmcUserMin + 3;
 constexpr Tmc kTmcHeaderList = kTmcUserMin;
 constexpr Tmc kTmcHeaderOptions = kTmcUserMin + 1;
 constexpr Tmc kTmcHeaderStartAt = kTmcUserMin + 2;
@@ -663,6 +682,8 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
          dialog.hid == kIddInsertPicture ||
          dialog.hid == kIddSpeller || dialog.hid == kIddSpellerMM ||
          dialog.hid == kIddCharacter || dialog.hid == kIddTabs ||
+         dialog.hid == kIddSearch || dialog.hid == kIddReplace ||
+         dialog.hid == kIddConfirmReplace ||
          dialog.hid == kIddHeader ||
          dialog.hid == kIddApplyStyle ||
          dialog.hid == kIddDefineStyle)) {
@@ -723,6 +744,13 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
                 break;
             case kIddTabs:
                 caption = "Tabs";
+                break;
+            case kIddSearch:
+                caption = "Search";
+                break;
+            case kIddReplace:
+            case kIddConfirmReplace:
+                caption = "Replace";
                 break;
             case kIddHeader:
                 caption = "Header/Footer";
@@ -2244,6 +2272,199 @@ void sync_header_cab(DialogState& dialog) {
     cab->facing_pages = checked(kTmcHeaderFacingPage);
 }
 
+struct CabSearchNative {
+    Word simple_words;
+    Word handle_words;
+    Word sab;
+    char** search;
+    int whole_word;
+    int match_case;
+    int direction;
+    int formatted;
+};
+
+struct CabReplaceNative {
+    Word simple_words;
+    Word handle_words;
+    Word sab;
+    char** search;
+    char** replacement;
+    int whole_word;
+    int match_case;
+    int confirm;
+    int formatted;
+};
+
+struct CabConfirmReplaceNative {
+    Word simple_words;
+    Word handle_words;
+    Word sab;
+    int confirm;
+};
+
+template <typename T>
+T* search_cab(DialogState& dialog) {
+    if (dialog.cab == nullptr || *dialog.cab == nullptr ||
+        OpusCbOfH(dialog.cab) < sizeof(T)) {
+        return nullptr;
+    }
+    return static_cast<T*>(*dialog.cab);
+}
+
+void read_search_replace_cab(DialogState& dialog) {
+    auto set_text = [&dialog](const Tmc tmc, const Word iag) {
+        auto& state = dialog.controls[tmc];
+        state.text = read_cab_string(dialog, iag);
+        if (state.window != nullptr) {
+            SetWindowTextA(state.window, state.text.c_str());
+        }
+    };
+    set_text(kTmcSearchText, 1);
+    if (dialog.hid == kIddSearch) {
+        if (auto* cab = search_cab<CabSearchNative>(dialog); cab != nullptr) {
+            set_native_check(dialog, kTmcWholeWord, cab->whole_word);
+            set_native_check(dialog, kTmcSearchMatchCase, cab->match_case);
+            set_native_check(dialog, kTmcSearchUp, cab->direction == 0);
+            set_native_check(dialog, kTmcSearchDown, cab->direction != 0);
+            dialog.controls[kTmcSearchFormat].value = cab->formatted != 0;
+        }
+    } else if (auto* cab = search_cab<CabReplaceNative>(dialog);
+               cab != nullptr) {
+        set_text(kTmcReplaceText, 1 + sizeof(void*) / sizeof(Word));
+        set_native_check(dialog, kTmcWholeWord, cab->whole_word);
+        set_native_check(dialog, kTmcReplaceMatchCase, cab->match_case);
+        set_native_check(dialog, kTmcReplaceConfirm, cab->confirm);
+        dialog.controls[kTmcSearchFormat].value = cab->formatted != 0;
+    }
+}
+
+void sync_search_replace_cab(DialogState& dialog) {
+    auto sync_text = [&dialog](const Tmc tmc, const Word iag) {
+        auto& state = dialog.controls[tmc];
+        if (state.window != nullptr) {
+            const int length = GetWindowTextLengthA(state.window);
+            std::vector<char> text(static_cast<std::size_t>(length) + 1);
+            GetWindowTextA(state.window, text.data(),
+                           static_cast<int>(text.size()));
+            state.text = text.data();
+        }
+        if (dialog.cab != nullptr) {
+            FSetCabSz(dialog.cab, state.text.c_str(), iag);
+        }
+    };
+    const auto checked = [&dialog](const Tmc tmc) {
+        const auto found = dialog.controls.find(tmc);
+        return found != dialog.controls.end() &&
+               found->second.window != nullptr &&
+               SendMessageA(found->second.window, BM_GETCHECK, 0, 0) ==
+                   BST_CHECKED;
+    };
+    sync_text(kTmcSearchText, 1);
+    if (dialog.hid == kIddSearch) {
+        if (auto* cab = search_cab<CabSearchNative>(dialog); cab != nullptr) {
+            cab->whole_word = checked(kTmcWholeWord);
+            cab->match_case = checked(kTmcSearchMatchCase);
+            cab->direction = checked(kTmcSearchDown) ? 1 : 0;
+            cab->formatted = dialog.controls[kTmcSearchFormat].value != 0;
+        }
+    } else if (auto* cab = search_cab<CabReplaceNative>(dialog);
+               cab != nullptr) {
+        sync_text(kTmcReplaceText, 1 + sizeof(void*) / sizeof(Word));
+        cab->whole_word = checked(kTmcWholeWord);
+        cab->match_case = checked(kTmcReplaceMatchCase);
+        cab->confirm = checked(kTmcReplaceConfirm);
+        cab->formatted = dialog.controls[kTmcSearchFormat].value != 0;
+    }
+    if (getenv("WB_TRACE_SDM") != nullptr) {
+        std::fprintf(stderr,
+                     "[sdm] %s search=\"%s\" replacement=\"%s\"\n",
+                     dialog.hid == kIddSearch ? "search" : "replace",
+                     dialog.controls[kTmcSearchText].text.c_str(),
+                     dialog.hid == kIddReplace
+                         ? dialog.controls[kTmcReplaceText].text.c_str()
+                         : "");
+    }
+}
+
+void materialize_search_replace_template(DialogState& dialog) {
+    if ((dialog.hid != kIddSearch && dialog.hid != kIddReplace) ||
+        dialog.window == nullptr) {
+        return;
+    }
+    create_static_text(dialog, "&Search For:", {5, 2, 70, 9});
+    create_native_control(dialog, kTmcSearchText, "EDIT", "",
+                          {5, 13, 154, 12},
+                          WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL);
+    create_native_control(dialog, kTmcSearchBanter, "STATIC", "",
+                          {5, 26, 154, 8}, SS_LEFT);
+
+    if (dialog.hid == kIddSearch) {
+        create_native_control(dialog, kTmcWholeWord, "BUTTON", "&Whole Word",
+                              {5, 36, 70, 12},
+                              WS_TABSTOP | BS_AUTOCHECKBOX);
+        create_native_control(dialog, kTmcSearchMatchCase, "BUTTON",
+                              "&Match Upper/Lowercase", {5, 48, 96, 12},
+                              WS_TABSTOP | BS_AUTOCHECKBOX);
+        create_untracked_control(dialog, "BUTTON", "Direction",
+                                 {103, 35, 56, 25}, BS_GROUPBOX);
+        create_native_control(dialog, kTmcSearchUp, "BUTTON", "&Up",
+                              {107, 44, 22, 12},
+                              WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON);
+        create_native_control(dialog, kTmcSearchDown, "BUTTON", "&Down",
+                              {130, 44, 29, 12},
+                              WS_TABSTOP | BS_AUTORADIOBUTTON);
+    } else {
+        create_static_text(dialog, "&Replace With:", {5, 35, 74, 9});
+        create_native_control(dialog, kTmcReplaceText, "EDIT", "",
+                              {5, 45, 154, 12},
+                              WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL);
+        create_native_control(dialog, kTmcReplaceBanter, "STATIC", "",
+                              {5, 58, 194, 8}, SS_LEFT);
+        create_native_control(dialog, kTmcWholeWord, "BUTTON", "&Whole Word",
+                              {5, 65, 70, 12},
+                              WS_TABSTOP | BS_AUTOCHECKBOX);
+        create_native_control(dialog, kTmcReplaceMatchCase, "BUTTON",
+                              "&Match Upper/Lowercase", {5, 77, 96, 12},
+                              WS_TABSTOP | BS_AUTOCHECKBOX);
+        create_native_control(dialog, kTmcReplaceConfirm, "BUTTON",
+                              "&Confirm Changes", {130, 65, 71, 12},
+                              WS_TABSTOP | BS_AUTOCHECKBOX);
+    }
+    create_native_control(dialog, kTmcOk, "BUTTON",
+                          dialog.hid == kIddSearch ? "Search" : "Replace",
+                          {164, 6, 34, 14},
+                          WS_TABSTOP | WS_GROUP | BS_DEFPUSHBUTTON);
+    create_native_control(dialog, kTmcCancel, "BUTTON", "Cancel",
+                          {164, 24, 34, 14},
+                          WS_TABSTOP | BS_PUSHBUTTON);
+    dialog.caption = dialog.hid == kIddSearch ? "Search" : "Replace";
+    dialog.native_modal = true;
+    read_search_replace_cab(dialog);
+}
+
+void materialize_confirm_replace_template(DialogState& dialog) {
+    if (dialog.hid != kIddConfirmReplace || dialog.window == nullptr) return;
+    create_native_control(dialog, kTmcConfirmReplaceText, "STATIC", "",
+                          {7, 6, 152, 9}, SS_LEFT);
+    create_native_control(dialog, kTmcConfirmReplaceYes, "BUTTON", "&Yes",
+                          {7, 19, 34, 14},
+                          WS_TABSTOP | WS_GROUP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcConfirmReplaceNo, "BUTTON", "&No",
+                          {44, 19, 34, 14}, WS_TABSTOP | BS_PUSHBUTTON);
+    create_native_control(dialog, kTmcCancel, "BUTTON", "Cancel",
+                          {82, 19, 34, 14},
+                          WS_TABSTOP | BS_DEFPUSHBUTTON);
+    create_native_control(dialog, kTmcConfirmReplaceCheck, "BUTTON",
+                          "&Confirm", {120, 20, 40, 12},
+                          WS_TABSTOP | BS_AUTOCHECKBOX);
+    if (auto* cab = search_cab<CabConfirmReplaceNative>(dialog);
+        cab != nullptr) {
+        set_native_check(dialog, kTmcConfirmReplaceCheck, cab->confirm);
+    }
+    dialog.caption = "Replace";
+    dialog.native_modal = true;
+}
+
 void materialize_tabs_template(DialogState& dialog) {
     if (dialog.hid != kIddTabs || dialog.window == nullptr) {
         return;
@@ -2791,6 +3012,8 @@ void finish_native_dialog(DialogState& dialog, const Tmc result) {
         sync_tabs_cab(dialog);
     } else if (dialog.hid == kIddHeader) {
         sync_header_cab(dialog);
+    } else if (dialog.hid == kIddSearch || dialog.hid == kIddReplace) {
+        sync_search_replace_cab(dialog);
     } else if (dialog.hid == kIddRunMacro) {
         auto& name = dialog.controls[kTmcRunMacroName];
         if (name.window != nullptr) {
@@ -3072,6 +3295,27 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
         invoke_dialog_proc(*dialog, kDlmChange, tmc);
         return;
     }
+    if ((dialog->hid == kIddSearch || dialog->hid == kIddReplace) &&
+        (tmc == kTmcSearchText || tmc == kTmcReplaceText) &&
+        (notification == EN_SETFOCUS || notification == EN_KILLFOCUS)) {
+        invoke_dialog_proc(*dialog,
+                           notification == EN_SETFOCUS
+                               ? kDlmSetItemFocus
+                               : kDlmKillItemFocus,
+                           tmc);
+        return;
+    }
+    if ((dialog->hid == kIddSearch || dialog->hid == kIddReplace) &&
+        (tmc == kTmcSearchText || tmc == kTmcReplaceText) &&
+        notification == EN_CHANGE) {
+        const int length = GetWindowTextLengthA(found->second.window);
+        std::vector<char> text(static_cast<std::size_t>(length) + 1);
+        GetWindowTextA(found->second.window, text.data(),
+                       static_cast<int>(text.size()));
+        found->second.text = text.data();
+        invoke_dialog_proc(*dialog, kDlmChange, tmc);
+        return;
+    }
     if (dialog->hid == kIddNewDoc && tmc == kTmcNewTypeList &&
         (notification == LBN_SELCHANGE || notification == LBN_DBLCLK)) {
         select_new_type(*dialog);
@@ -3202,7 +3446,11 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
         return;
     }
     if (notification == BN_CLICKED) {
-        if ((dialog->hid == kIddSpeller && tmc == kTmcSplStart) ||
+        if (dialog->hid == kIddConfirmReplace &&
+            (tmc == kTmcConfirmReplaceYes ||
+             tmc == kTmcConfirmReplaceNo)) {
+            finish_native_dialog(*dialog, tmc);
+        } else if ((dialog->hid == kIddSpeller && tmc == kTmcSplStart) ||
             (dialog->hid == kIddSpellerMM &&
              (tmc == kTmcSplMMIgnore || tmc == kTmcSplMMChange ||
               tmc == kTmcSplMMAdd))) {
@@ -3909,6 +4157,8 @@ Hdlg HdlgStartDlg(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
     materialize_about_template(g_dialogs.at(handle));
     materialize_character_template(g_dialogs.at(handle));
     materialize_spelling_template(g_dialogs.at(handle));
+    materialize_search_replace_template(g_dialogs.at(handle));
+    materialize_confirm_replace_template(g_dialogs.at(handle));
     materialize_tabs_template(g_dialogs.at(handle));
     materialize_header_template(g_dialogs.at(handle));
     materialize_apply_style_template(g_dialogs.at(handle));
@@ -3975,6 +4225,21 @@ Tmc TmcDoDlgDli(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
             if (focus != dialog->controls.end() &&
                 focus->second.window != nullptr) {
                 SetFocus(focus->second.window);
+            }
+            /* Confirm Replace begins its first search from SDM's modal-idle
+               callback.  Dispatch the initial idle tick once the dialog is
+               visible so the archived workflow can enable Yes/No or close
+               itself when no match remains. */
+            if (dialog->hid == kIddConfirmReplace) {
+                invoke_dialog_proc(*dialog, kDlmIdle, 0, 1);
+                if (!dialog->dying) {
+                    const auto default_control = dialog->controls.find(
+                        dialog->default_tmc);
+                    if (default_control != dialog->controls.end() &&
+                        default_control->second.window != nullptr) {
+                        SetFocus(default_control->second.window);
+                    }
+                }
             }
         }
 

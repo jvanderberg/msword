@@ -635,11 +635,12 @@ BOOL WaitMessage(void) {
     }
 }
 
-/* Minimal dialog-manager keyboard semantics for the SDM modal loop:
- * Enter fires the default (OK, id 1) command; Escape fires Cancel (id 2).
- * IDs 1/2 match both Windows IDOK/IDCANCEL and SDM's tmcOk/tmcCancel.
- * Everything else falls through to normal dispatch. */
+/* Dialog-manager keyboard semantics for the SDM modal loop: Tab traverses
+ * enabled tab stops, Enter activates a focused push button (or OK), and
+ * Escape fires Cancel. IDs 1/2 match both Windows IDOK/IDCANCEL and SDM's
+ * tmcOk/tmcCancel. Everything else falls through to normal dispatch. */
 BOOL IsDialogMessageA(HWND dlg, MSG *msg) {
+    WBWindow *dialog;
     if (dlg == NULL || msg == NULL) {
         return FALSE;
     }
@@ -647,8 +648,77 @@ BOOL IsDialogMessageA(HWND dlg, MSG *msg) {
         return FALSE;
     }
     if (msg->message == WM_KEYDOWN) {
+        if (msg->wParam == VK_TAB) {
+            WBWindow *current = WBWindowFromHandle(GetFocus());
+            WBWindow *candidate = NULL;
+            WBWindow *first = NULL;
+            WBWindow *last = NULL;
+            WBWindow *window;
+            int after_current = current == NULL;
+            int reverse = GetKeyState(VK_SHIFT) < 0;
+            dialog = WBWindowFromHandle(dlg);
+            for (window = g_wb.windows; window != NULL;
+                 window = window->next) {
+                WBWindow *ancestor;
+                int child = 0;
+                for (ancestor = window->parent; ancestor != NULL;
+                     ancestor = ancestor->parent) {
+                    if (ancestor == dialog) {
+                        child = 1;
+                        break;
+                    }
+                }
+                if (!child || window->destroyed || !window->enabled ||
+                    !WBWindowVisible(window) ||
+                    (window->style & WS_TABSTOP) == 0) {
+                    continue;
+                }
+                if (first == NULL) first = window;
+                if (reverse) {
+                    if (window == current) {
+                        candidate = last;
+                        break;
+                    }
+                    last = window;
+                } else {
+                    if (after_current) {
+                        candidate = window;
+                        break;
+                    }
+                    if (window == current) after_current = 1;
+                }
+            }
+            if (candidate == NULL) {
+                if (reverse) {
+                    for (window = g_wb.windows; window != NULL;
+                         window = window->next) {
+                        WBWindow *ancestor;
+                        for (ancestor = window->parent; ancestor != NULL;
+                             ancestor = ancestor->parent) {
+                            if (ancestor == dialog && !window->destroyed &&
+                                window->enabled && WBWindowVisible(window) &&
+                                (window->style & WS_TABSTOP) != 0) {
+                                candidate = window;
+                            }
+                        }
+                    }
+                } else {
+                    candidate = first;
+                }
+            }
+            if (candidate != NULL) SetFocus(WBH(candidate));
+            return TRUE;
+        }
         if (msg->wParam == VK_RETURN) {
-            SendMessageA(dlg, WM_COMMAND, 1 /* IDOK */, 0);
+            WBWindow *focus = WBWindowFromHandle(GetFocus());
+            int command = 1; /* IDOK / SDM tmcOk */
+            if (focus != NULL && focus->cls != NULL &&
+                strcmp(focus->cls->name, "BUTTON") == 0 &&
+                (focus->style & 0x0Fu) <= BS_DEFPUSHBUTTON) {
+                command = focus->id;
+            }
+            SendMessageA(dlg, WM_COMMAND, (WPARAM)command,
+                         focus != NULL ? (LPARAM)(LONG_PTR)WBH(focus) : 0);
             return TRUE;
         }
         if (msg->wParam == VK_ESCAPE) {
@@ -658,7 +728,8 @@ BOOL IsDialogMessageA(HWND dlg, MSG *msg) {
     }
     /* Swallow the paired WM_CHAR for keys we handled above. */
     if (msg->message == WM_CHAR &&
-        (msg->wParam == '\r' || msg->wParam == 0x1B)) {
+        (msg->wParam == '\r' || msg->wParam == 0x1B ||
+         msg->wParam == '\t')) {
         return TRUE;
     }
     return FALSE;

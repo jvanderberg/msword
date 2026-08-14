@@ -1,10 +1,11 @@
 #pragma once
 
 /* Compile-time CAB/control contract reconstructed from Opus/dlg/search.des. */
-#define tmcSearch       (tmcUserMin + 0)
-#define tmcSearchBanter (tmcUserMin + 1)
-#define tmcWholeWord    (tmcUserMin + 2)
-#define tmcSFmt         (tmcUserMin + 3)
+/* The shared Search/Replace controls occupy +0 through +3 (tmc.h).
+   Both dialogs intentionally use +4 for the search edit so the common
+   FDlgSearchRepl callback can address it by the same TMC. */
+#define tmcSearch       (tmcUserMin + 4)
+#define tmcSFmt         (tmcUserMin + 5)
 #define sabSFmt         0
 
 typedef struct _CABSEARCH
