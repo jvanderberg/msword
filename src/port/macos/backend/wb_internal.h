@@ -149,6 +149,13 @@ typedef struct WBState {
     Uint32 wait_idle_since;       /* tick when wait_idle was requested */
     Uint32 wait_idle_clean_since; /* tick when queue+windows first went clean */
     int present_dirty;
+    /* Cocoa can enqueue hundreds of one-pixel resize notifications while
+     * its bottom-corner tracking loop owns the main run loop.  Remember the
+     * newest native size and limit the expensive Word relayout/full repaint
+     * path to display cadence. */
+    int live_resize_w, live_resize_h;
+    Uint32 live_resize_last_tick;
+    int live_resize_tick_valid;
 } WBState;
 
 extern WBState g_wb;
@@ -217,6 +224,11 @@ int WBPresentToSurface(SDL_Surface *destination, int draw_caret);
  * cached screen DCs, and synchronously paint/present the resized frame.
  * No-op when headless (goldens stay 1024x768). */
 void WBResizeScreen(int w, int h);
+/* Record a native live-resize observation. Returns nonzero when the caller
+ * should relay it immediately; the queued SDL handler always flushes the
+ * latest observation so the release frame is exact. */
+int WBNoteLiveResize(int w, int h, Uint32 now);
+int WBIsLatestLiveResize(int w, int h);
 /* Validate/canonicalize a Finder/SDL file drop and send it through Word's
  * ordinary document-open implementation. Exposed for the backend selftest. */
 int WBOpenDroppedFile(const char *path);

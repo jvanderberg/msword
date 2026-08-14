@@ -108,6 +108,11 @@ extern int          vwWinVersion;
 extern CHAR         szNone[];
 extern struct PREF 	vpref;
 extern long			vcmsecHelp;
+#ifdef OPUS_MACOS
+extern int WBShowPortHelp(HWND, int);
+#define wbHelpIndex 1
+#define wbHelpKeyboard 2
+#endif
 #ifdef OPUS_X64
 extern WPARAM       vwParamHelp;
 extern LPARAM       vlParamHelp;
@@ -890,8 +895,12 @@ CancelContextHelp()
 CMD CmdHelpContents(pcmb)
 CMB *pcmb;
 {
+#ifdef OPUS_MACOS
+	return WBShowPortHelp(vhwndApp, wbHelpIndex) ? cmdOK : cmdError;
+#else
 	GetHelp(cxtIndex);
 	return cmdOK;
+#endif
 }
 
 
@@ -923,8 +932,12 @@ CMB *pcmb;
 CMD CmdHelpKeyboard(pcmb)
 CMB *pcmb;
 {
+#ifdef OPUS_MACOS
+	return WBShowPortHelp(vhwndApp, wbHelpKeyboard) ? cmdOK : cmdError;
+#else
 	GetHelp(cxtKeyboard);
 	return cmdOK;
+#endif
 }
 
 

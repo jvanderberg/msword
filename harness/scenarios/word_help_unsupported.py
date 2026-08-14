@@ -1,8 +1,9 @@
-"""Unavailable WinHelp commands must fail harmlessly on the macOS port.
+"""Remaining unavailable WinHelp commands fail harmlessly on the macOS port.
 
-The original commands try to launch WHELP.EXE.  macOS has no WinHelp
-application, but selecting these menu items must leave the editor alive and
-responsive instead of following Win16 segmented-pointer assumptions.
+Help > Index and Help > Keyboard have in-process macOS implementations.  The
+remaining original commands still try to launch WHELP.EXE; selecting those
+items must leave the editor alive and responsive instead of following Win16
+segmented-pointer assumptions.
 """
 
 import time
@@ -11,8 +12,6 @@ from word_harness.driver import DriverError
 
 HELP_MENU = (341, 9)
 HELP_ITEMS = (
-    ("Index", 28),
-    ("Keyboard", 55),
     ("Active Window", 73),
     ("Tutorial", 100),
     ("Using Help", 118),

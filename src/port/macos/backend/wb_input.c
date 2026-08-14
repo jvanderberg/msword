@@ -841,7 +841,15 @@ void WBHandleSDLEvent(const SDL_Event *ev) {
         switch (ev->window.event) {
         case SDL_WINDOWEVENT_RESIZED:
         case SDL_WINDOWEVENT_SIZE_CHANGED:
-            WBResizeScreen((int)ev->window.data1, (int)ev->window.data2);
+            /* The event watch already saw all dimensions, including ones
+             * Cocoa queued while its modal edge-drag loop was active.  Do
+             * not replay that stale history after mouse-up; paint only the
+             * most recently observed size. */
+            if (WBIsLatestLiveResize((int)ev->window.data1,
+                                     (int)ev->window.data2)) {
+                WBResizeScreen((int)ev->window.data1,
+                               (int)ev->window.data2);
+            }
             break;
         case SDL_WINDOWEVENT_EXPOSED:
             g_wb.present_dirty = 1;

@@ -185,6 +185,7 @@ Done:
 extern KMP ** vhkmpUser;
 #ifdef OPUS_X64
 extern int OpusWin95OpenAliasIsDocx();
+extern int OpusWin95OpenAliasIsMarkdown();
 extern int OpusModernPendingDocxRunCount();
 extern int OpusModernPendingDocxParagraphCount();
 extern int OpusModernGetPendingDocxRun();
@@ -193,6 +194,11 @@ extern int OpusModernGetPendingDocxPage();
 extern int OpusModernBindPendingDocxUnicode();
 extern void OpusModernClearPendingDocxFormatting();
 extern int OpusX64FtcFromFontNameForDoc();
+extern int OpusMarkdownPendingRunCount();
+extern int OpusMarkdownPendingParagraphCount();
+extern int OpusMarkdownGetPendingRun();
+extern int OpusMarkdownGetPendingParagraph();
+extern void OpusMarkdownClearPendingFormatting();
 #endif
 
 struct DTTM DttmCur();
@@ -328,6 +334,74 @@ int doc;
 	PdodDoc(doc)->fFormatted = fTrue;
 	OpusModernBindPendingDocxUnicode(doc);
 	OpusModernClearPendingDocxFormatting();
+}
+
+
+static void ApplyPendingMarkdownFormatting(doc)
+int doc;
+{
+	int i, c, cb, ftc;
+	long cpFirst, cpLim;
+	CP cpMac;
+	struct CA ca;
+	char grpprl[48];
+	int bold, italic, underline, hps, monospace;
+	int dxaLeft, dxaLeft1, dyaBefore, dyaAfter, fKeepFollow;
+
+	cpMac = CpMacDocEdit(doc);
+	c = OpusMarkdownPendingParagraphCount();
+	for (i = 0; i < c; ++i)
+		{
+		if (!OpusMarkdownGetPendingParagraph(i, &cpFirst, &cpLim,
+				&dxaLeft, &dxaLeft1, &dyaBefore, &dyaAfter, &fKeepFollow))
+			continue;
+		cpFirst = max(cp0, min(cpFirst, cpMac));
+		cpLim = max(cpFirst, min(cpLim, cpMac));
+		if (cpLim <= cpFirst)
+			continue;
+		cb = 0;
+		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmPDxaLeft,
+				dxaLeft);
+		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmPDxaLeft1,
+				dxaLeft1);
+		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmPDyaBefore,
+				dyaBefore);
+		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmPDyaAfter,
+				dyaAfter);
+		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmPFKeepFollow,
+				fKeepFollow);
+		ca.doc = doc;
+		ca.cpFirst = cpFirst;
+		ca.cpLim = cpLim;
+		ApplyGrpprlCa(grpprl, cb, &ca);
+		}
+	c = OpusMarkdownPendingRunCount();
+	for (i = 0; i < c; ++i)
+		{
+		if (!OpusMarkdownGetPendingRun(i, &cpFirst, &cpLim, &bold,
+				&italic, &underline, &hps, &monospace))
+			continue;
+		cpFirst = max(cp0, min(cpFirst, cpMac));
+		cpLim = max(cpFirst, min(cpLim, cpMac));
+		if (cpLim <= cpFirst)
+			continue;
+		cb = 0;
+		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmCFBold, bold);
+		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmCFItalic,
+				italic);
+		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmCKul,
+				underline ? kulSingle : kulNone);
+		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmCHps, hps);
+		if (monospace &&
+				(ftc = OpusX64FtcFromFontNameForDoc(doc, "Courier", 0)) >= 0)
+			cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmCFtc, ftc);
+		ca.doc = doc;
+		ca.cpFirst = cpFirst;
+		ca.cpLim = cpLim;
+		ApplyGrpprlCa(grpprl, cb, &ca);
+		}
+	PdodDoc(doc)->fFormatted = fTrue;
+	OpusMarkdownClearPendingFormatting();
 }
 #endif
 
@@ -1067,6 +1141,7 @@ CHAR *stConverter, **pstSubset;
 	if (fInput
 #ifdef OPUS_X64
 			&& !OpusWin95OpenAliasIsDocx(PfcbFn(fn)->stFile)
+			&& !OpusWin95OpenAliasIsMarkdown(PfcbFn(fn)->stFile)
 #endif
 			)
 		/* verify the format */
@@ -1114,6 +1189,8 @@ LConvert:
 #ifdef OPUS_X64
 			if (OpusWin95OpenAliasIsDocx(PfcbFn(fn)->stFile))
 				ApplyPendingDocxFormatting(doc);
+			else if (OpusWin95OpenAliasIsMarkdown(PfcbFn(fn)->stFile))
+				ApplyPendingMarkdownFormatting(doc);
 #endif
 			}
 		break;

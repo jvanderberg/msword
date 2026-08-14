@@ -14,6 +14,11 @@ Edit > Header/Footer and selecting Footer; no derived image is substituted.
 Retina displays use native-density text and graphics while preserving the
 original document layout and window dimensions.
 
+In addition to native Word documents, File > Open and File > Save As support
+.md and .markdown files. Markdown headings, emphasis, lists, links, quotes,
+and code are imported as editable Word formatting; later Saves continue to
+write Markdown. Help > Index and Help > Keyboard provide offline port help.
+
 This is an experimental native port of the original Word/Opus source. Some
 historical formats and features remain incomplete. See the project repository
 for current compatibility notes:

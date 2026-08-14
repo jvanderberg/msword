@@ -17,6 +17,8 @@ extern "C" {
 #include <utility>
 #include <vector>
 
+#include "opus_markdown.h"
+
 extern "C" {
 extern void** hcabDlgCur;
 extern std::uintptr_t wRefDlgCur;
@@ -147,6 +149,7 @@ struct Win95SaveAlias {
     bool created = false;
     std::string selected_path;
     std::string legacy_path;
+    std::string source_key;
 };
 
 Win95SaveAlias g_win95_save_alias;
@@ -181,6 +184,44 @@ std::string win95_alias_key(std::string path) {
                        return static_cast<char>(std::tolower(character));
                    });
     return path;
+}
+
+auto find_win95_saved_alias(const std::string& path)
+    -> decltype(g_win95_saved_aliases.end()) {
+    auto saved = g_win95_saved_aliases.find(win95_alias_key(path));
+    if (saved != g_win95_saved_aliases.end()) return saved;
+
+    char full_path[32768]{};
+    const DWORD length = GetFullPathNameA(
+        path.c_str(), static_cast<DWORD>(std::size(full_path)),
+        full_path, nullptr);
+    if (length != 0 && length < std::size(full_path)) {
+        saved = g_win95_saved_aliases.find(win95_alias_key(full_path));
+        if (saved != g_win95_saved_aliases.end()) return saved;
+    }
+
+    /* GetDocSt(gdsoRelative) may discard the staging directory.  Resolve a
+       shortened staging or display name only when it identifies one live
+       alias; ambiguity must never let one document overwrite another. */
+    const std::size_t input_separator = path.find_last_of("\\/");
+    const std::string input_name = win95_alias_key(path.substr(
+        input_separator == std::string::npos ? 0 : input_separator + 1));
+    auto basename_match = g_win95_saved_aliases.end();
+    for (const auto& staged : g_win95_saved_alias_paths) {
+        const auto candidate = g_win95_saved_aliases.find(staged.first);
+        if (candidate == g_win95_saved_aliases.end()) continue;
+        const auto basename = [](const std::string& value) {
+            const std::size_t separator = value.find_last_of("\\/");
+            return win95_alias_key(value.substr(
+                separator == std::string::npos ? 0 : separator + 1));
+        };
+        if (basename(staged.second) != input_name &&
+            basename(candidate->second) != input_name) continue;
+        if (basename_match != g_win95_saved_aliases.end())
+            return g_win95_saved_aliases.end();
+        basename_match = candidate;
+    }
+    return basename_match;
 }
 
 bool safe_dialog_file_path(const std::string& path, const bool must_exist) {
@@ -261,6 +302,56 @@ bool make_win95_staging_path(std::string& path,
         }
     }
     return false;
+}
+
+bool make_markdown_host_temporary_path(std::string& path,
+                                       const char* extension) {
+    GUID identifier{};
+    if (extension == nullptr || FAILED(CoCreateGuid(&identifier))) return false;
+#ifdef OPUS_MACOS
+    char buffer[256]{};
+    _snprintf_s(buffer, std::size(buffer), _TRUNCATE,
+                "/private/tmp/word1-markdown-%08lX%s",
+                identifier.Data1, extension);
+    path = buffer;
+#else
+    char root[MAX_PATH]{};
+    if (GetTempPathA(static_cast<DWORD>(std::size(root)), root) == 0)
+        return false;
+    char buffer[MAX_PATH]{};
+    _snprintf_s(buffer, std::size(buffer), _TRUNCATE,
+                "%sword1-markdown-%08lX%s", root,
+                identifier.Data1, extension);
+    path = buffer;
+#endif
+    return !path.empty();
+}
+
+bool markdown_to_win95_staging(const std::string& source,
+                               const std::string& staging) {
+    std::string host_temporary;
+    if (!make_markdown_host_temporary_path(host_temporary, ".txt"))
+        return false;
+    const bool converted =
+        OpusMarkdownToTextFile(source.c_str(), host_temporary.c_str()) != 0;
+    const bool copied = converted &&
+        CopyFileA(host_temporary.c_str(), staging.c_str(), FALSE) != 0;
+    DeleteFileA(host_temporary.c_str());
+    return copied;
+}
+
+bool markdown_from_win95_staging(const std::string& staging,
+                                 const std::string& destination) {
+    std::string host_temporary;
+    if (!make_markdown_host_temporary_path(host_temporary, ".rtf"))
+        return false;
+    const bool copied =
+        CopyFileA(staging.c_str(), host_temporary.c_str(), FALSE) != 0;
+    const bool converted = copied &&
+        OpusMarkdownRtfFileToMarkdown(host_temporary.c_str(),
+                                      destination.c_str()) != 0;
+    DeleteFileA(host_temporary.c_str());
+    return converted;
 }
 
 bool atomic_copy_file(const std::string& source, const std::string& target) {
@@ -2868,8 +2959,10 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
     std::string initial = opening ?
         dialog.controls[kTmcOpenFileName].text :
         dialog.controls[kTmcSaveFile].text;
-    const auto initial_alias =
-        g_win95_saved_aliases.find(win95_alias_key(initial));
+    const auto initial_alias = find_win95_saved_alias(initial);
+    const std::string initial_alias_key =
+        initial_alias != g_win95_saved_aliases.end()
+            ? initial_alias->first : std::string();
     if (initial_alias != g_win95_saved_aliases.end()) {
         initial = initial_alias->second;
     }
@@ -2890,12 +2983,13 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
 
     static const char open_filter[] =
 #ifdef OPUS_MACOS
-        "Word Documents (*.doc;*.dot)\0*.doc;*.dot\0"
+        "Documents (*.doc;*.dot;*.md;*.markdown)\0*.doc;*.dot;*.md;*.markdown\0"
 #else
         "Documents (*.doc;*.docx;*.odt;*.dot)\0*.doc;*.docx;*.odt;*.dot\0"
         "OpenDocument Text (*.odt)\0*.odt\0"
 #endif
         "Rich Text Format (*.rtf)\0*.rtf\0"
+        "Markdown (*.md;*.markdown)\0*.md;*.markdown\0"
         "Text Files (*.txt)\0*.txt\0"
         "All Files (*.*)\0*.*\0\0";
     static const char save_filter[] =
@@ -2905,6 +2999,7 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
         "OpenDocument Text (*.odt)\0*.odt\0"
 #endif
         "Document Templates (*.dot)\0*.dot\0"
+        "Markdown (*.md;*.markdown)\0*.md;*.markdown\0"
         "All Files (*.*)\0*.*\0\0";
 
     Tmc result = kTmcCancel;
@@ -3010,6 +3105,8 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
         std::string legacy_path;
         const bool docx = OpusModernPathIsDocx(selected_path.c_str()) != 0;
         const bool odt = OpusModernPathIsOdt(selected_path.c_str()) != 0;
+        const bool markdown =
+            OpusMarkdownPathIsMarkdown(selected_path.c_str()) != 0;
 #ifdef OPUS_MACOS
         if (docx || odt) {
             MessageBoxA(owner,
@@ -3019,7 +3116,7 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
             continue;
         }
 #endif
-        const bool modern = docx || odt;
+        const bool modern = docx || odt || markdown;
         if (!make_win95_staging_path(legacy_path,
                                      modern ? ".TXT" : ".DOC")) {
             MessageBoxA(owner,
@@ -3035,11 +3132,14 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
              odt ?
                 OpusModernOdtToTextFile(selected_path.c_str(),
                                          legacy_path.c_str()) != 0 :
+             markdown ?
+                markdown_to_win95_staging(selected_path, legacy_path) :
                 CopyFileA(selected_path.c_str(), legacy_path.c_str(), FALSE) != 0);
         if (!staged_open) {
             MessageBoxA(owner,
                         docx ? "Word could not read this DOCX document." :
                         odt ? "Word could not read this OpenDocument file." :
+                        markdown ? "Word could not read this Markdown document." :
                             "Word could not open the selected file.",
                         "Open", MB_OK | MB_ICONEXCLAMATION);
             continue;
@@ -3072,6 +3172,7 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
             g_win95_save_alias.created = true;
             g_win95_save_alias.selected_path = selected_path;
             g_win95_save_alias.legacy_path = legacy_path;
+            g_win95_save_alias.source_key = initial_alias_key;
             auto& edit = dialog.controls[kTmcSaveFile];
             edit.text = legacy_path;
             if (edit.window != nullptr) {
@@ -3231,8 +3332,7 @@ int OpusWin95SaveAliasMatches(const unsigned char* st_file) {
                  g_win95_save_alias.legacy_path.c_str()) == 0) {
         return true;
     }
-    return g_win95_saved_aliases.find(win95_alias_key(path)) !=
-           g_win95_saved_aliases.end();
+    return find_win95_saved_alias(path) != g_win95_saved_aliases.end();
 }
 
 int OpusWin95DisplayAlias(unsigned char* const st_file) {
@@ -3240,50 +3340,8 @@ int OpusWin95DisplayAlias(unsigned char* const st_file) {
     if (path.empty()) {
         return false;
     }
-    auto saved = g_win95_saved_aliases.find(win95_alias_key(path));
-    if (saved == g_win95_saved_aliases.end()) {
-        char full_path[32768]{};
-        const DWORD length = GetFullPathNameA(
-            path.c_str(), static_cast<DWORD>(std::size(full_path)),
-            full_path, nullptr);
-        if (length == 0 || length >= std::size(full_path)) {
-            return false;
-        }
-        saved = g_win95_saved_aliases.find(win95_alias_key(full_path));
-        if (saved == g_win95_saved_aliases.end()) {
-            /* GetDocSt(gdsoRelative) is allowed to discard the staging
-               directory and return only D0000001.DOC.  The open/save bridge
-               records aliases by their absolute staging paths, so recover a
-               relative alias by basename only when it identifies exactly one
-               live staging file.  Refusing ambiguous matches keeps two open
-               documents from borrowing each other's real macOS captions. */
-            const std::size_t input_separator = path.find_last_of("\\/");
-            const std::string input_name = win95_alias_key(path.substr(
-                input_separator == std::string::npos ? 0 : input_separator + 1));
-            auto basename_match = g_win95_saved_aliases.end();
-            for (const auto& staged : g_win95_saved_alias_paths) {
-                const std::size_t staged_separator =
-                    staged.second.find_last_of("\\/");
-                const std::string staged_name = win95_alias_key(
-                    staged.second.substr(staged_separator == std::string::npos
-                                             ? 0
-                                             : staged_separator + 1));
-                if (staged_name != input_name) {
-                    continue;
-                }
-                const auto candidate = g_win95_saved_aliases.find(staged.first);
-                if (candidate == g_win95_saved_aliases.end() ||
-                    basename_match != g_win95_saved_aliases.end()) {
-                    return false;
-                }
-                basename_match = candidate;
-            }
-            if (basename_match == g_win95_saved_aliases.end()) {
-                return false;
-            }
-            saved = basename_match;
-        }
-    }
+    auto saved = find_win95_saved_alias(path);
+    if (saved == g_win95_saved_aliases.end()) return false;
 
     const char* name = saved->second.c_str();
     if (const char* separator = std::strrchr(name, '\\');
@@ -3310,7 +3368,12 @@ int OpusFinishWin95SaveAlias(const unsigned char* st_file,
                  g_win95_save_alias.legacy_path.c_str()) == 0) {
         bool copied = success != 0;
         if (copied) {
-            copied = (OpusModernPathIsDocx(
+            copied = OpusMarkdownPathIsMarkdown(
+                         g_win95_save_alias.selected_path.c_str()) ?
+                markdown_from_win95_staging(
+                    g_win95_save_alias.legacy_path,
+                    g_win95_save_alias.selected_path) :
+                (OpusModernPathIsDocx(
                           g_win95_save_alias.selected_path.c_str()) ||
                       OpusModernPathIsOdt(
                           g_win95_save_alias.selected_path.c_str())) ?
@@ -3326,22 +3389,36 @@ int OpusFinishWin95SaveAlias(const unsigned char* st_file,
                 g_win95_save_alias.selected_path;
             g_win95_saved_alias_paths[key] =
                 g_win95_save_alias.legacy_path;
+            /* Foreign imports remain backed by their original staging FCB
+               after Save As. Retarget that live alias as well, so UpdateTitles
+               and subsequent ordinary Saves follow the newly selected file
+               instead of silently overwriting the imported source. */
+            if (!g_win95_save_alias.source_key.empty() &&
+                g_win95_save_alias.source_key != key) {
+                g_win95_saved_aliases[g_win95_save_alias.source_key] =
+                    g_win95_save_alias.selected_path;
+            }
         }
         g_win95_save_alias = {};
         return copied;
     }
 
-    const auto saved = g_win95_saved_aliases.find(key);
+    const auto saved = find_win95_saved_alias(path);
     if (saved == g_win95_saved_aliases.end()) {
         return true;
     }
     if (!success) {
         return false;
     }
+    const auto canonical = g_win95_saved_alias_paths.find(saved->first);
+    const std::string& staging = canonical != g_win95_saved_alias_paths.end()
+        ? canonical->second : path;
+    if (OpusMarkdownPathIsMarkdown(saved->second.c_str()))
+        return markdown_from_win95_staging(staging, saved->second);
     return (OpusModernPathIsDocx(saved->second.c_str()) ||
             OpusModernPathIsOdt(saved->second.c_str())) ?
         OpusSaveDocumentAsDocx(doc, saved->second.c_str()) != 0 :
-        atomic_copy_file(path, saved->second);
+        atomic_copy_file(staging, saved->second);
 }
 
 int OpusWin95SaveAliasRequiresRtf(const unsigned char* st_file) {
@@ -3349,23 +3426,34 @@ int OpusWin95SaveAliasRequiresRtf(const unsigned char* st_file) {
     if (path.empty()) return false;
     if (g_win95_save_alias.active &&
         _stricmp(path.c_str(), g_win95_save_alias.legacy_path.c_str()) == 0)
-        return OpusModernPathIsDocx(
+        return OpusMarkdownPathIsMarkdown(
+                   g_win95_save_alias.selected_path.c_str()) ||
+               OpusModernPathIsDocx(
                    g_win95_save_alias.selected_path.c_str()) ||
                OpusModernPathIsOdt(
                    g_win95_save_alias.selected_path.c_str());
-    const auto saved = g_win95_saved_aliases.find(win95_alias_key(path));
+    const auto saved = find_win95_saved_alias(path);
     return saved != g_win95_saved_aliases.end() &&
-           (OpusModernPathIsDocx(saved->second.c_str()) ||
+           (OpusMarkdownPathIsMarkdown(saved->second.c_str()) ||
+            OpusModernPathIsDocx(saved->second.c_str()) ||
             OpusModernPathIsOdt(saved->second.c_str()));
 }
 
 int OpusWin95OpenAliasIsDocx(const unsigned char* st_file) {
     const std::string path = counted_path(st_file);
     if (path.empty()) return false;
-    const auto saved = g_win95_saved_aliases.find(win95_alias_key(path));
+    const auto saved = find_win95_saved_alias(path);
     return saved != g_win95_saved_aliases.end() &&
            (OpusModernPathIsDocx(saved->second.c_str()) ||
             OpusModernPathIsOdt(saved->second.c_str()));
+}
+
+int OpusWin95OpenAliasIsMarkdown(const unsigned char* st_file) {
+    const std::string path = counted_path(st_file);
+    if (path.empty()) return false;
+    const auto saved = find_win95_saved_alias(path);
+    return saved != g_win95_saved_aliases.end() &&
+           OpusMarkdownPathIsMarkdown(saved->second.c_str());
 }
 
 struct OpusSdsCompat {

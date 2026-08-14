@@ -44,6 +44,7 @@ endif()
 
 add_library(word_backend STATIC
     backend/wb_window.c
+    backend/wb_help.c
     backend/wb_message.c
     backend/wb_gdi.c
     backend/wb_text.c
@@ -117,6 +118,13 @@ add_executable(opus_modern_path_test
     "${MSWORD_ROOT}/src/port/original/opus_modern_path_test.cpp")
 target_compile_features(opus_modern_path_test PRIVATE cxx_std_17)
 
+add_executable(opus_markdown_test
+    "${MSWORD_ROOT}/src/port/original/opus_markdown.cpp"
+    "${MSWORD_ROOT}/src/port/original/opus_markdown_test.cpp")
+target_include_directories(opus_markdown_test PRIVATE
+    "${MSWORD_ROOT}/src/port/original")
+target_compile_features(opus_markdown_test PRIVATE cxx_std_17)
+
 include(opus_engine_sources.cmake)
 
 # Engine sources present in the Windows opus_original_engine target but not
@@ -165,6 +173,7 @@ set(OPUS_RUNTIME_SOURCES
     original/opus_sdm_cab.cpp
     original/opus_sdm_runtime.cpp
     original/opus_modern_path.cpp
+    original/opus_markdown.cpp
     original/opus_image_convert.cpp
     # opus_modern_formats.cpp (DOCX/PDF export) requires Windows OPC COM
     # (msopc.h); excluded on macOS until replaced. Link stubs live in the

@@ -24,9 +24,11 @@ spirit; all adaptation lives at the port boundary.
   from the pre-initialization framebuffer, eliminating popup-shaped paint
   traces. Open captions resolve staging aliases back to the real host path.
   Additional fresh-process coverage exercises the authentic PC Word 3/DOS and
-  pre-release Opus corpus importers. The r9 release ZIP is signed, dependency-
+  pre-release Opus corpus importers. The r10 release ZIP adds bounded Markdown
+  Open/Save, offline Index/Keyboard help, and throttled exact-final-frame live
+  resize. It is signed, dependency-
   audited, and pins SHA-256
-  `42ce341f375dc585ca2f4b00bc2912941a07d18dba46550556a58ff7da389a94`.
+  `e8ec3c6ab89367e7408947dc116ddb0d8100bf38f72acf31b35f53fdb892c245`.
 
 - **Main integration checkpoint:** merge commit `1669c98` combines the macOS
   port and macOS release-artifact CI on top of `origin/main`. The follow-up
@@ -96,9 +98,10 @@ spirit; all adaptation lives at the port boundary.
   keeping their listboxes above the later-created document pane; the focused
   harness selects Courier and applies 14 pt through the real mouse path.
   Interactive `SDL_WINDOWEVENT_RESIZED` notifications are handled from an SDL
-  event watch during Cocoa's modal edge-drag loop, with synchronous Word
-  relayout, dirty-window paint, and presentation instead of stretching the old
-  frame until release. Wheel and trackpad deltas (including natural-scroll
+  event watch during Cocoa's modal edge-drag loop. Expensive Retina framebuffer
+  recreation and full Word relayout/paint are capped at 30 Hz, superseded
+  one-pixel events are discarded, and the exact newest size is always painted
+  on release. Wheel and trackpad deltas (including natural-scroll
   direction and fractional accumulation) route through Word's custom vertical
   `OpusRSB` contract at three lines per notch. macOS thumb drags emit and handle
   `SB_THUMBTRACK`; the integration scenario captures the document while the
@@ -171,6 +174,13 @@ spirit; all adaptation lives at the port boundary.
   and a failed navigation does not displace it. Save As keeps independent
   history. A focused regression covers navigation, cancellation, invalid
   paths, absolute opens, and subsequent basename-only opens.
+- **Markdown Open and Save are integrated with the real file dialogs:** `.md`
+  and `.markdown` import headings, emphasis, lists, quotes, links, and code as
+  editable Word text and formatting. Save As exports through Word's RTF path,
+  retargets the live title/alias, and subsequent ordinary Saves continue to
+  update Markdown without modifying the original source. Fresh-process headed
+  and headless tests cover import, Save As, Save, independent reopen, title,
+  formatting, source preservation, and temporary-file cleanup.
 - **WORD IS EDITING TEXT (2026-08-11).** Full boot into the main message
   loop; the `word_smoke` harness scenario types two paragraphs into the
   real engine and validates screenshots against blessed goldens
@@ -329,8 +339,9 @@ spirit; all adaptation lives at the port boundary.
   `harness/tools/word_input_latency.py` sustains edit/settle batches and
   validates collapsed-caret progress. The post-typography 60-batch checkpoint
   measured 131.6 ms median / 163.0 ms p95 (373.3 ms maximum), while a five-
-  second idle sample used 0.2% CPU. Unavailable WinHelp commands fail
-  harmlessly; known-unported
+  second idle sample used 0.2% CPU. Help > Index and Help > Keyboard now open
+  useful offline in-process panels; the remaining unavailable WinHelp commands
+  fail harmlessly. Known-unported
   Outline/Thesaurus/Hyphenation entry points are disabled at the
   common command gate rather than entering partially ported code.
 - **Host clipboard interoperability is live and crash-safe.** Headed Word

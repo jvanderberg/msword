@@ -18,14 +18,18 @@ WBState g_wb;
 
 #define WB_DEFAULT_W 1024
 #define WB_DEFAULT_H 768
+#define WB_LIVE_RESIZE_INTERVAL_MS 33
 
 /* ---- init / core helpers ---------------------------------------------- */
 
 /* Cocoa runs its own tracking loop while the user drags a window edge.  SDL
  * queues resize events from that loop, but Word's ordinary PeekMessage pump
  * is not guaranteed to regain control until the drag ends.  Event watches
- * run when SDL adds the event, so relay interactive resizes immediately.
- * WBResizeScreen is idempotent; the later queued event becomes a no-op. */
+ * run when SDL adds the event, so relay interactive resizes at display
+ * cadence.  Relaying every one-pixel notification allocates a Retina-sized
+ * framebuffer and fully lays out and paints Word each time; that backlog is
+ * the source of the slow, flashing bottom-corner drag.  The queued handler
+ * flushes the newest size on release and discards superseded dimensions. */
 static int WBLiveResizeEventWatch(void *userdata, SDL_Event *event) {
     (void)userdata;
     if (event != NULL && event->type == SDL_WINDOWEVENT &&
@@ -33,9 +37,34 @@ static int WBLiveResizeEventWatch(void *userdata, SDL_Event *event) {
          event->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) &&
         g_wb.window != NULL &&
         event->window.windowID == SDL_GetWindowID(g_wb.window)) {
-        WBResizeScreen((int)event->window.data1, (int)event->window.data2);
+        int w = (int)event->window.data1;
+        int h = (int)event->window.data2;
+        if (WBNoteLiveResize(w, h, SDL_GetTicks())) {
+            WBResizeScreen(w, h);
+            /* Measure the quiet interval from completion, not from the
+             * beginning of a potentially expensive Word layout/paint. */
+            g_wb.live_resize_last_tick = SDL_GetTicks();
+        }
     }
     return 1;
+}
+
+int WBNoteLiveResize(int w, int h, Uint32 now) {
+    g_wb.live_resize_w = w;
+    g_wb.live_resize_h = h;
+    if (!g_wb.live_resize_tick_valid ||
+        (Sint32)(now - g_wb.live_resize_last_tick) >=
+            WB_LIVE_RESIZE_INTERVAL_MS) {
+        g_wb.live_resize_last_tick = now;
+        g_wb.live_resize_tick_valid = 1;
+        return 1;
+    }
+    return 0;
+}
+
+int WBIsLatestLiveResize(int w, int h) {
+    return g_wb.live_resize_w == 0 || g_wb.live_resize_h == 0 ||
+           (g_wb.live_resize_w == w && g_wb.live_resize_h == h);
 }
 
 void WBEnsureInit(void) {

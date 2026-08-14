@@ -574,6 +574,7 @@ int main(void) {
      * headless guard and restoring the golden dimensions afterwards. */
     {
         int sizes = g_size_count;
+        int i;
         g_wb.headless = 0;
         SendSDLResize(SDL_WINDOWEVENT_RESIZED, 1100, 800);
         if (g_wb.screen_w != 1100 || g_wb.screen_h != 800 ||
@@ -594,6 +595,36 @@ int main(void) {
             g_wb.screen->h != 768 * g_wb.render_scale) {
             return Fail("interactive SDL resize did not restore framebuffer");
         }
+        /* A burst of per-pixel bottom-corner observations must be bounded by
+         * display cadence, while retaining the exact release dimensions.
+         * This policy test uses explicit ticks so it is deterministic. */
+        sizes = g_size_count;
+        g_wb.headless = 0;
+        g_wb.live_resize_tick_valid = 0;
+        if (!WBNoteLiveResize(1025, 769, 1000)) {
+            return Fail("first live-resize observation was not relayed");
+        }
+        WBResizeScreen(1025, 769);
+        for (i = 1; i < 33; ++i) {
+            if (WBNoteLiveResize(1025 + i, 769 + i, 1000 + i)) {
+                return Fail("live-resize burst exceeded display cadence");
+            }
+        }
+        if (!WBNoteLiveResize(1058, 802, 1033) ||
+            !WBIsLatestLiveResize(1058, 802) ||
+            WBIsLatestLiveResize(1057, 801)) {
+            return Fail("live-resize cadence/latest-size tracking");
+        }
+        WBResizeScreen(1058, 802);
+        if (g_size_count != sizes + 2 || g_wb.screen_w != 1058 ||
+            g_wb.screen_h != 802) {
+            return Fail("live-resize burst relayout bound/release size");
+        }
+        WBResizeScreen(1024, 768);
+        g_wb.headless = 1;
+        g_wb.live_resize_w = 0;
+        g_wb.live_resize_h = 0;
+        g_wb.live_resize_tick_valid = 0;
     }
     {
         RECT update;

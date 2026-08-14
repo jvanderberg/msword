@@ -98,8 +98,10 @@ while Word's original logical layout and window dimensions remain unchanged.
 The port currently supports normal typing and selection; Command-key editing
 shortcuts; font, size, style, paragraph, tab, and character formatting; wheel,
 trackpad, scrollbar, and live-resize interaction; Open, Save, and Finder
-document drops; the live status line; and native macOS spelling suggestions.
-Some historical formats and services remain incomplete; see
+document drops; Markdown Open, Save As, and subsequent Save with basic heading,
+emphasis, list, link, quote, and code formatting; the live status line; native
+macOS spelling suggestions; and offline Help Index and Keyboard panels. Some
+historical formats and services remain incomplete; see
 `src/port/macos/PORT_STATUS.md` for current compatibility details.
 
 ## Test
@@ -148,9 +150,10 @@ The lower-level backend and document codec checks can be run directly:
 
 ```sh
 cmake --build build/macos \
-  --target word_backend_selftest opus_doc_codec_test --parallel 3
+  --target word_backend_selftest opus_doc_codec_test opus_markdown_test --parallel 3
 ./build/macos/word_backend_selftest
 ./build/macos/opus_doc_codec_test
+./build/macos/opus_markdown_test
 ```
 
 ## Project layout
