@@ -322,6 +322,22 @@ LONG      lParam;
 			 		*        Sep2			 SepToggle    SepToggle
 			 		*/
 					for( isi = isiExBl3; isi < isiLast3; isi += 2 ) {
+#ifdef OPUS_X64
+						/* Empty Win3 toggle fields read as dark blocks on the
+						   macOS button-face status bar.  Keep inactive fields flat;
+						   active EXT/CAPS/NUM/OVR/REC fields retain their recess. */
+						if (SivFromPslsIsi(&vsls, isi) == 0)
+							{
+							rcDummy.xpLeft = rgslm[isi].dxpOff;
+							rcDummy.xpRight = rgslm[isi + 1].dxpOff +
+								rgslm[isi + 1].dxpFld;
+							rcDummy.ypTop = 3;
+							rcDummy.ypBottom = rc.ypBottom - 2;
+							FillRect(hdc, (LPRECT)&rcDummy,
+								GetSysColorBrush(COLOR_BTNFACE));
+							continue;
+							}
+#endif
 						dxpMin = rgslm[isi].dxpOff - dxpSepToggleEnd;
 						dxp = rgslm[isi].dxpFld + dxpSepToggleEnd2;
 						PatBlt( hdc, dxpMin, 2, dxp, 1, PATCOPY );
@@ -564,7 +580,16 @@ PaintSi3( hdc, isi, prc )
 
 		Assert( si.fHilite );
 		if (siv == 0)
+			{
+#ifdef OPUS_X64
+			/* Win3's zero-length ExtTextOut is transparent in this backend;
+			   explicitly clear an inactive toggle to the selected face brush. */
+			PatBltRc(hdc, prc, PATCOPY);
+			return;
+#else
 			break;  /* just erase */
+#endif
+			}
 
 /*  Get the string to display.  iszStart is set up at compile time to be
 *  the starting isz in rgszIndexed where we can find the strings that are
@@ -618,6 +643,13 @@ Win2Sep:
 	case ficSepToggle:
 		if (vsci.fWin3Visuals)
 			{
+#ifdef OPUS_X64
+			if (isi > 0 && SivFromPslsIsi(&vsls, isi - 1) == 0)
+				{
+				PatBltRc(hdc, prc, PATCOPY);
+				return;
+				}
+#endif
 			/* 
 		 	* After erasing the background, draw a vertical white
 		 	* line for preceeding depression and a gray one for succeeding

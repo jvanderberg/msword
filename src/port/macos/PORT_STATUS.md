@@ -26,9 +26,12 @@ spirit; all adaptation lives at the port boundary.
   Additional fresh-process coverage exercises the authentic PC Word 3/DOS and
   pre-release Opus corpus importers. The r10 release ZIP adds bounded Markdown
   Open/Save, offline Index/Keyboard help, and throttled exact-final-frame live
-  resize. It is signed, dependency-
+  resize. The r11 follow-up prevents covered documents from painting through
+  a newly opened file, corrects styled-run spacing in README.DOC, flattens
+  inactive footer fields, fills ruler markers, and registers `.md` and
+  `.markdown` as editable macOS document types. It is signed, dependency-
   audited, and pins SHA-256
-  `e8ec3c6ab89367e7408947dc116ddb0d8100bf38f72acf31b35f53fdb892c245`.
+  `2d85be3b15c66fb652d9d811cef3f793a5e1c8ad6ea7e9660f6cf70671502836`.
 
 - **Main integration checkpoint:** merge commit `1669c98` combines the macOS
   port and macOS release-artifact CI on top of `origin/main`. The follow-up

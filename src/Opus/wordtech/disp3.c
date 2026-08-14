@@ -270,6 +270,13 @@ UpdateWw(ww, fAbortOK)
 	int matOld = vmerr.mat;
 
 	AssertH(hwwd);
+#ifdef OPUS_X64
+	/* The macOS backend has one framebuffer rather than USER's sibling
+	   clipping. Background UpdateAllWws passes must not let a covered MDI
+	   document draw through the active window; leave it dirty for activation. */
+	if (WBIsWindowFullyCovered((*hwwd)->hwnd))
+		return;
+#endif
 #ifdef WIN
 	UpdateInvalidWw(ww, &rcInval); /* mark what WINDOWS think is invalid */
 	fUseRcInval = !FEmptyRc(&rcInval);

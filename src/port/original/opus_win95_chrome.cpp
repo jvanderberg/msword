@@ -1907,7 +1907,7 @@ void draw_vertical_ruler(HWND pane, HDC dc) {
         POINT points[3]{{marker_x, y},
                         {marker_x - marker_half, y - marker_half},
                         {marker_x - marker_half, y + marker_half}};
-        HBRUSH marker = CreateSolidBrush(RGB(255, 255, 255));
+        HBRUSH marker = CreateSolidBrush(RGB(0, 0, 0));
         HBRUSH old = static_cast<HBRUSH>(SelectObject(dc, marker));
         Polygon(dc, points, 3);
         SelectObject(dc, old);
@@ -2169,7 +2169,7 @@ void draw_horizontal_ruler(HWND ruler, HDC dc) {
         }
     }
 
-    HBRUSH marker_brush = CreateSolidBrush(RGB(255, 255, 255));
+    HBRUSH marker_brush = CreateSolidBrush(RGB(0, 0, 0));
     HBRUSH previous_brush = static_cast<HBRUSH>(
         SelectObject(dc, marker_brush));
     const int marker_top = scale_line + 1;

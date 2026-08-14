@@ -182,9 +182,9 @@ int WBWindowVisible(const WBWindow *w) {
     return 1;
 }
 
-int WBWindowFullyOccluded(const WBWindow *w) {
+static int WBWindowRectFullyOccluded(const WBWindow *w, const RECT *rect) {
     const WBWindow *root;
-    if (w == NULL || !w->dirty || w->parent == NULL) {
+    if (w == NULL || rect == NULL || w->parent == NULL) {
         return 0;
     }
     /* Check each ancestor family. A later sibling is above it in this
@@ -204,15 +204,28 @@ int WBWindowFullyOccluded(const WBWindow *w) {
                 t->parent != root->parent) {
                 continue;
             }
-            if (t->rect.left <= w->dirty_rect.left &&
-                t->rect.top <= w->dirty_rect.top &&
-                t->rect.right >= w->dirty_rect.right &&
-                t->rect.bottom >= w->dirty_rect.bottom) {
+            if (t->rect.left <= rect->left &&
+                t->rect.top <= rect->top &&
+                t->rect.right >= rect->right &&
+                t->rect.bottom >= rect->bottom) {
                 return 1;
             }
         }
     }
     return 0;
+}
+
+int WBWindowFullyOccluded(const WBWindow *w) {
+    return w != NULL && w->dirty &&
+           WBWindowRectFullyOccluded(w, &w->dirty_rect);
+}
+
+/* Port extension used by Word's retained display cache.  UpdateAllWws can
+ * call UpdateWw directly, bypassing WM_PAINT synthesis; without this query a
+ * covered MDI pane can therefore paint through the active document. */
+BOOL WBIsWindowFullyCovered(HWND hwnd) {
+    WBWindow *w = WBWindowFromHandle(hwnd);
+    return w != NULL && WBWindowRectFullyOccluded(w, &w->rect);
 }
 
 /* The SDL backend has one retained framebuffer rather than a compositor.

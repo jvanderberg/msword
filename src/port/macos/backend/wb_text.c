@@ -427,6 +427,7 @@ BOOL TextOutA(HDC hdc, int x, int y, LPCSTR text, int count) {
     if (dc == NULL || text == NULL) {
         return FALSE;
     }
+    dc->text_space_valid = 0;
     if (dc->s.bk_mode == OPAQUE) {
         SIZE sz;
         RECT bg;
@@ -474,22 +475,65 @@ BOOL ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT *rect,
         return FALSE;
     }
     if (dx != NULL && text != NULL && count > 0) {
+        RECT run_clip;
+        const RECT *glyph_clip = rect;
+        int trailing_space_end = 0;
         /* Word lays out each line itself and supplies the exact advance for
          * every character.  Rendering the whole run with SDL_ttf's natural
          * spacing makes the pixels drift away from Word's selection and
          * insertion coordinates, so honor those advances explicitly. */
+        if (dc->text_space_valid && dc->text_space_y == y &&
+            x < dc->text_space_end) {
+            x = dc->text_space_end;
+        }
+        dc->text_space_valid = 0;
         WBDrawTextRun(dc, x, y, NULL, 0, rect, options);
         old_bk_mode = dc->s.bk_mode;
         dc->s.bk_mode = TRANSPARENT;
         pen_x = x;
+        if (text[count - 1] == ' ') {
+            SIZE space_size;
+            int space_x = x;
+            for (i = 0; i + 1 < count; ++i) {
+                space_x += dx[i];
+            }
+            if (!WBMeasureText(dc, " ", 1, &space_size) ||
+                space_size.cx < 7) {
+                /* Leave enough raster room for the final italic glyph's
+                 * right bearing plus a visible inter-run word space. */
+                space_size.cx = 7;
+            }
+            trailing_space_end = space_x + space_size.cx;
+        }
+        if (rect != NULL) {
+            int run_right = x;
+            for (i = 0; i < count; ++i) {
+                run_right += dx[i];
+            }
+            run_clip = *rect;
+            if (run_clip.right > run_right) {
+                run_clip.right = run_right;
+            }
+            if (trailing_space_end > run_clip.right &&
+                trailing_space_end < rect->right) {
+                run_clip.right = trailing_space_end;
+            }
+            glyph_clip = &run_clip;
+        }
         for (i = 0; i < count; ++i) {
-            WBDrawTextRun(dc, pen_x, y, text + i, 1, rect,
-                          options & ETO_CLIPPED);
+            WBDrawTextRun(dc, pen_x, y, text + i, 1, glyph_clip,
+                          glyph_clip != NULL ? ETO_CLIPPED : 0);
             pen_x += dx[i];
         }
         dc->s.bk_mode = old_bk_mode;
+        if (trailing_space_end > 0) {
+            dc->text_space_valid = 1;
+            dc->text_space_y = y;
+            dc->text_space_end = trailing_space_end;
+        }
         return TRUE;
     }
+    dc->text_space_valid = 0;
     WBDrawTextRun(dc, x, y, text, (int)count, rect, options);
     return TRUE;
 }

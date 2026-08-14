@@ -1836,6 +1836,7 @@ BOOL ScreenToClient(HWND hwnd, POINT *point);
 BOOL MoveWindow(HWND hwnd, int x, int y, int w, int h, BOOL repaint);
 BOOL ShowWindow(HWND hwnd, int show);
 BOOL BringWindowToTop(HWND hwnd);
+BOOL WBIsWindowFullyCovered(HWND hwnd);
 BOOL IsZoomed(HWND hwnd);
 int GetDlgCtrlID(HWND hwnd);
 HANDLE GetPropW(HWND hwnd, LPCWSTR name);

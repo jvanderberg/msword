@@ -70,11 +70,13 @@ def run(scenario):
         raise AssertionError(f"unexpected status screenshot size: {image.size}")
     footer_pixels = {
         "field face": image.getpixel((200, 756)),
+        "inactive toggles": image.getpixel((600, 756)),
         "blank tail": image.getpixel((800, 756)),
         "top highlight": image.getpixel((800, 744)),
     }
     expected_pixels = {
         "field face": (192, 192, 192),
+        "inactive toggles": (192, 192, 192),
         "blank tail": (192, 192, 192),
         "top highlight": (255, 255, 255),
     }
