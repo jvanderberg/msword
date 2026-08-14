@@ -1039,6 +1039,15 @@ FDlgCheckDicts()
 	int ilb;
 	CHAR szDict [ichMaxFile];
 
+#ifdef OPUS_MACOS
+	/* NSSpellChecker owns its dictionaries.  The legacy dialog still shows
+	   Word's dictionary controls for compatibility, but validating their DOS
+	   paths prevents the document scan from ever starting on macOS. */
+	vrf.udcDefault = udcUpdate;
+	vpspv->mpudcfRO[udcUpdate] = fFalse;
+	return fTrue;
+#endif
+
 	if (!FUpdateDictOK())
 		{
 		if (FIsVisibleTmc( tmcSplMDictBox ))

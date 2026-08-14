@@ -478,11 +478,21 @@ BOOL ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT *rect,
         RECT run_clip;
         const RECT *glyph_clip = rect;
         int trailing_space_end = 0;
+        int logical_run_end = x;
         /* Word lays out each line itself and supplies the exact advance for
          * every character.  Rendering the whole run with SDL_ttf's natural
          * spacing makes the pixels drift away from Word's selection and
          * insertion coordinates, so honor those advances explicitly. */
+        /* Only continue a genuinely adjacent style run.  A later repaint of
+         * the same display line reuses the DC and y coordinate but starts
+         * back at the left margin; treating that as a continuation leaves
+         * the new text stranded at the old run's right edge. */
+        for (i = 0; i < count; ++i) {
+            logical_run_end += dx[i];
+        }
         if (dc->text_space_valid && dc->text_space_y == y &&
+            x >= dc->text_space_logical_end - 2 &&
+            x <= dc->text_space_logical_end + 2 &&
             x < dc->text_space_end) {
             x = dc->text_space_end;
         }
@@ -530,6 +540,10 @@ BOOL ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT *rect,
             dc->text_space_valid = 1;
             dc->text_space_y = y;
             dc->text_space_end = trailing_space_end;
+            /* Keep this in Word's unadjusted coordinate space.  The raster
+             * shift above must propagate through consecutive style runs,
+             * while a fresh repaint still starts far to its left. */
+            dc->text_space_logical_end = logical_run_end;
         }
         return TRUE;
     }

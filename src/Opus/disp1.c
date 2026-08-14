@@ -2333,7 +2333,16 @@ struct PLDR **hpldr;
 		rcScroll.ywTop = ywFrom;
 		rcScroll.ywBottom = rcScroll.ywTop + dyp;
 		if (!fFrameLines)
+			{
+#ifdef OPUS_MACOS
+			/* The SDL backend retains a composited framebuffer.  Restricting a
+			   vertical line move to xwLimScroll leaves pixels from the previous
+			   layout to its right, especially after editing or Markdown reflow. */
+			rcScroll.xwRight = rcDisp.xwRight;
+#else
 			rcScroll.xwRight = min( rcScroll.xwRight, pwwd->xwLimScroll );
+#endif
+			}
 		MeltHp();
 		if ((psel = PselActive())->ww == ww && psel->sk == skBlock)
 			{

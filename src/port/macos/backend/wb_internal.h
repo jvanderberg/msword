@@ -75,6 +75,7 @@ typedef struct WBDC {
      * place the following run before a trailing space's raster cell when a
      * substituted macOS font is wider than the original printer metric. */
     int text_space_valid, text_space_y, text_space_end;
+    int text_space_logical_end;
 } WBDC;
 
 #define WB_WND_TEXT_MAX 260
