@@ -1441,6 +1441,52 @@ int main(void) {
         }
     }
 
+    /* Exercise the native DIB <-> AppKit image bridge on an isolated named
+     * pasteboard, never the user's general clipboard. */
+    {
+        struct {
+            BITMAPINFOHEADER header;
+            BYTE pixels[16]; /* two DWORD-aligned 2x2 24-bpp rows */
+        } dib;
+        unsigned char *round_trip;
+        size_t round_trip_size = 0;
+        BITMAPINFOHEADER *round_trip_header;
+        memset(&dib, 0, sizeof(dib));
+        dib.header.biSize = sizeof(dib.header);
+        dib.header.biWidth = 2;
+        dib.header.biHeight = 2;
+        dib.header.biPlanes = 1;
+        dib.header.biBitCount = 24;
+        dib.header.biCompression = BI_RGB;
+        dib.header.biSizeImage = sizeof(dib.pixels);
+        /* Bottom row red/green, top row blue/white (DIB stores BGR). */
+        dib.pixels[2] = 255;
+        dib.pixels[3] = 0; dib.pixels[4] = 255; dib.pixels[5] = 0;
+        dib.pixels[8] = 255;
+        dib.pixels[11] = dib.pixels[12] = dib.pixels[13] = 255;
+        setenv("WB_TEST_PASTEBOARD_NAME", "com.microsoft.word1a.selftest", 1);
+        WBMacPasteboardClear();
+        if (!WBMacPasteboardWriteDIB(&dib, sizeof(dib))) {
+            unsetenv("WB_TEST_PASTEBOARD_NAME");
+            return Fail("native image pasteboard DIB export");
+        }
+        round_trip = WBMacPasteboardCopyDIB(&round_trip_size);
+        round_trip_header = (BITMAPINFOHEADER *)round_trip;
+        if (round_trip == NULL || round_trip_size < sizeof(*round_trip_header) ||
+            round_trip_header->biSize != sizeof(*round_trip_header) ||
+            round_trip_header->biWidth != 2 || round_trip_header->biHeight != 2 ||
+            round_trip_header->biPlanes != 1 ||
+            round_trip_header->biBitCount != 24) {
+            free(round_trip);
+            WBMacPasteboardClear();
+            unsetenv("WB_TEST_PASTEBOARD_NAME");
+            return Fail("native image pasteboard DIB import round trip");
+        }
+        free(round_trip);
+        WBMacPasteboardClear();
+        unsetenv("WB_TEST_PASTEBOARD_NAME");
+    }
+
     DestroyWindow(hwnd);
     printf("wb_selftest: PASS (/tmp/wb_selftest.bmp written)\n");
     return 0;

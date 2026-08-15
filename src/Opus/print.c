@@ -162,6 +162,16 @@ CMB * pcmb;
 		goto LRet;
 		}
 
+#ifdef OPUS_MACOS
+	/* AppKit supplies copies, page range, PDF, and printer selection. Fill the
+	 * historical CAB defaults, then render immediately; ENDDOC presents the
+	 * native print panel after Word has produced its page rasters. */
+	if (FCmdFillCab() && !FFillCabPrint(pcmb->hcab, fFalse))
+		{
+		cmd = cmdNoMemory;
+		goto LRet;
+		}
+#else
 	switch (TmcDoPrintDialog(pcmb, fFalse/*fPrintMerge*/, fFalse/*fFileFind*/))
 		{
 #ifdef DEBUG
@@ -182,6 +192,7 @@ CMB * pcmb;
 	case tmcOK:
 		break;
 		}
+#endif /* OPUS_MACOS */
 
 	if (pcmb->fCheck)
 		{
@@ -2838,6 +2849,5 @@ BOOL fEnable;
 		EnableWindow(pwwd->hwndPgvDown, fEnable);
 		}
 }
-
 
 

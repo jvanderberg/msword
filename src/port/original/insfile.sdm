@@ -1,2 +1,10 @@
 #pragma once
-static DLG_CONST DLT dltInsFile = { 0 };
+/* Regenerated from Opus/dlg/insfile.des.  The macOS SDM bridge routes this
+   file-oriented dialog through the native open panel, but still needs the
+   archived dialog identity and callback so CmdInsFile's CAB validation and
+   termination logic run unchanged. */
+extern BOOL FDlgInsFile(DLM, TMC, WORD, WORD, WORD);
+static DLG_CONST DLT dltInsFile = {
+    { 28, 48, 204, 121 }, IDDInsFile, tmcIFName, FDlgInsFile,
+    12, bdrSysMenu, { 0 }
+};

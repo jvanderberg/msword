@@ -1262,6 +1262,9 @@ WBDC *WBCreateScreenDC(WBWindow *w) {
     dc->s.bk_mode = OPAQUE;
     dc->s.rop2 = R2_COPYPEN;
     dc->s.stretch_mode = BLACKONWHITE;
+    dc->s.map_mode = MM_TEXT;
+    dc->s.window_ext_x = dc->s.window_ext_y = 1;
+    dc->s.viewport_ext_x = dc->s.viewport_ext_y = 1;
     WBScreenDCGeom(dc, w);
     {
         int i;

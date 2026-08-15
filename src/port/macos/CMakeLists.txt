@@ -51,6 +51,9 @@ add_library(word_backend STATIC
     backend/wb_input.c
     backend/wb_menu.c
     backend/wb_native_menu.m
+    backend/wb_clipboard.m
+    backend/wb_print.m
+    backend/wb_print_escape.c
     backend/wb_lowmem.c
     backend/wb_user2.c
     backend/wb_hooks.c
@@ -67,6 +70,10 @@ target_include_directories(word_backend PUBLIC
 target_link_libraries(word_backend PUBLIC word_driver SDL2::SDL2
     SDL2_ttf::SDL2_ttf "-framework AppKit")
 set_source_files_properties(backend/wb_native_menu.m PROPERTIES
+    COMPILE_FLAGS "-fobjc-arc")
+set_source_files_properties(backend/wb_clipboard.m PROPERTIES
+    COMPILE_FLAGS "-fobjc-arc")
+set_source_files_properties(backend/wb_print.m PROPERTIES
     COMPILE_FLAGS "-fobjc-arc")
 set_source_files_properties(backend/wb_spell.m PROPERTIES
     COMPILE_FLAGS "-fobjc-arc")

@@ -101,7 +101,10 @@ trackpad, scrollbar, and live-resize interaction; Open, Save, and Finder
 document drops; Search, Repeat Search, Replace All, and confirmed replacement;
 Markdown Open, Save As, and subsequent Save with basic heading,
 emphasis, list, link, quote, and code formatting; the live status line; native
-macOS spelling suggestions; and offline Help Index and Keyboard panels. Some
+macOS spelling suggestions; image copy/paste through the system clipboard;
+Insert File through the native picker with exact undo; native Page Setup and
+Print panels; PDF output; scaled Print Preview; and offline Help Index and
+Keyboard panels. Some
 historical formats and services remain incomplete; see
 `src/port/macos/PORT_STATUS.md` for current compatibility details.
 
@@ -145,6 +148,10 @@ python3 harness/run_tests.py --binary build/macos/WORD1 \
   --only word_techref_footer_picture --headed
 python3 harness/run_tests.py --binary build/macos/WORD1 \
   --only word_native_macos_menu --headed
+python3 harness/run_tests.py --binary build/macos/WORD1 \
+  --only word_printing --headed
+python3 harness/run_tests.py --binary build/macos/WORD1 \
+  --only word_insert_file --headed
 ```
 
 The lower-level backend and document codec checks can be run directly:

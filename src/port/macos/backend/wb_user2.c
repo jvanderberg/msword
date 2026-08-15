@@ -325,42 +325,76 @@ static int g_clip_open;
 static void *g_clip_opener; /* HWND that has the clipboard open right now */
 static void *g_clip_owner;  /* HWND that called EmptyClipboard (Win owner) */
 static char *g_clip_sdl_pushed; /* last text we exported to the SDL pasteboard */
+static int g_clip_native_change = -1;
+
+static void WBClipRelease(UINT format, HGLOBAL data) {
+    if (data == NULL) return;
+    if (format == CF_BITMAP) {
+        DeleteObject((HGDIOBJ)data);
+    } else {
+        GlobalFree(data);
+    }
+}
 
 static void WBClipDropAll(void) {
     int i;
     for (i = 0; i < g_clip_count; ++i) {
-        if (g_clip[i].data != NULL) {
-            GlobalFree(g_clip[i].data);
-        }
+        WBClipRelease(g_clip[i].format, g_clip[i].data);
     }
     g_clip_count = 0;
 }
 
 /* If another app changed the macOS pasteboard since we last exported to it,
- * surrender ownership and expose the external text as CF_TEXT. */
+ * surrender ownership and expose its best native representation. Images are
+ * converted to CF_DIB, which Word's existing FReadPict path understands. */
 /* The SDL clipboard needs a live video device; in headless mode (software
  * framebuffer only, no SDL window) SDL_*ClipboardText faults. */
 static int WBClipCanBridgeSDL(void) {
     return !g_wb.headless && g_wb.window != NULL;
 }
 
-static void WBClipImportExternalText(void) {
+static void WBClipImportExternal(void) {
     char *text = NULL;
+    unsigned char *dib = NULL;
+    size_t dib_size = 0;
+    int change;
     if (!WBClipCanBridgeSDL()) {
         return;
     }
-    text = SDL_HasClipboardText() ? SDL_GetClipboardText() : NULL;
-    if (text == NULL || text[0] == '\0' ||
-        (g_clip_sdl_pushed != NULL && strcmp(text, g_clip_sdl_pushed) == 0)) {
-        SDL_free(text);
-        return;
-    }
-    /* External clipboard content wins: previous owner loses the clipboard. */
+    change = WBMacPasteboardChangeCount();
+    if (change == g_clip_native_change) return;
+    g_clip_native_change = change;
+    /* Any native change not made by our close/export path invalidates the
+     * Win16 delayed-render owner and its process-local handles. */
     if (g_clip_owner != NULL) {
         SendMessageA((HWND)g_clip_owner, WM_DESTROYCLIPBOARD, 0, 0);
         g_clip_owner = NULL;
     }
     WBClipDropAll();
+
+    dib = WBMacPasteboardCopyDIB(&dib_size);
+    if (dib != NULL && dib_size != 0) {
+        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, dib_size);
+        void *p = h != NULL ? GlobalLock(h) : NULL;
+        if (p != NULL) {
+            memcpy(p, dib, dib_size);
+            GlobalUnlock(h);
+            g_clip[0].format = CF_DIB;
+            g_clip[0].data = h;
+            g_clip_count = 1;
+        } else if (h != NULL) {
+            GlobalFree(h);
+        }
+        free(dib);
+        /* An image pasteboard often carries a filename or source URL as a
+         * text flavor. Prefer the actual image, as Windows CF_DIB would. */
+        if (g_clip_count != 0) return;
+    }
+    text = SDL_HasClipboardText() ? SDL_GetClipboardText() : NULL;
+    if (text == NULL || text[0] == '\0') {
+        SDL_free(text);
+        return;
+    }
     {
         size_t len = strlen(text);
         /* LF -> CRLF for Word's CF_TEXT reader; len*2+1 upper bound. */
@@ -390,18 +424,68 @@ BOOL OpenClipboard(HWND hwnd) {
     }
     g_clip_open = 1;
     g_clip_opener = (void *)hwnd;
-    WBClipImportExternalText();
+    WBClipImportExternal();
     return TRUE;
 }
 
 BOOL CloseClipboard(void) {
+    int exported = 0;
     if (!g_clip_open) {
         return FALSE;
     }
-    /* Export CF_TEXT to the macOS pasteboard when the closer's app owns the
-     * clipboard.  This forces a delayed render of CF_TEXT (cheap for text). */
-    if (WBClipCanBridgeSDL() &&
-        g_clip_owner != NULL && IsClipboardFormatAvailable(CF_TEXT)) {
+    /* Export Word-owned pictures before text. Picture selections deliberately
+     * do not advertise CF_TEXT, while DIB is the lossless interchange shared
+     * by the engine and this bridge. GetClipboardData forces delayed render. */
+    if (WBClipCanBridgeSDL() && g_clip_owner != NULL &&
+        IsClipboardFormatAvailable(CF_DIB)) {
+        HGLOBAL h = (HGLOBAL)GetClipboardData(CF_DIB);
+        const void *p = h != NULL ? GlobalLock(h) : NULL;
+        size_t size = h != NULL ? GlobalSize(h) : 0;
+        if (p != NULL && size != 0)
+            exported = WBMacPasteboardWriteDIB(p, size);
+        if (p != NULL) GlobalUnlock(h);
+    }
+    if (WBClipCanBridgeSDL() && g_clip_owner != NULL && !exported &&
+        IsClipboardFormatAvailable(CF_BITMAP)) {
+        HBITMAP bitmap = (HBITMAP)GetClipboardData(CF_BITMAP);
+        WBGdiObj *object = WBObjFromHandle((HGDIOBJ)bitmap);
+        if (object != NULL && object->type == WB_OBJ_BITMAP &&
+            object->surface != NULL) {
+            SDL_Surface *surface = object->surface;
+            size_t stride = ((size_t)surface->w * 3 + 3) & ~(size_t)3;
+            size_t size = sizeof(BITMAPINFOHEADER) + stride * (size_t)surface->h;
+            unsigned char *dib = calloc(1, size);
+            if (dib != NULL) {
+                BITMAPINFOHEADER *header = (BITMAPINFOHEADER *)dib;
+                int x, y;
+                header->biSize = sizeof(*header);
+                header->biWidth = surface->w;
+                header->biHeight = surface->h;
+                header->biPlanes = 1;
+                header->biBitCount = 24;
+                header->biCompression = BI_RGB;
+                header->biSizeImage = (DWORD)(stride * (size_t)surface->h);
+                for (y = 0; y < surface->h; ++y) {
+                    const Uint32 *source = (const Uint32 *)
+                        ((const Uint8 *)surface->pixels + (size_t)y * surface->pitch);
+                    unsigned char *target = dib + sizeof(*header) +
+                        (size_t)(surface->h - 1 - y) * stride;
+                    for (x = 0; x < surface->w; ++x) {
+                        Uint8 red, green, blue;
+                        SDL_GetRGB(source[x], surface->format, &red, &green, &blue);
+                        target[x * 3] = blue;
+                        target[x * 3 + 1] = green;
+                        target[x * 3 + 2] = red;
+                    }
+                }
+                exported = WBMacPasteboardWriteDIB(dib, size);
+                free(dib);
+            }
+        }
+    }
+    /* Fall back to text for ordinary selections. */
+    if (WBClipCanBridgeSDL() && g_clip_owner != NULL && !exported &&
+        IsClipboardFormatAvailable(CF_TEXT)) {
         HANDLE h = GetClipboardData(CF_TEXT);
         const char *p = (h != NULL) ? (const char *)GlobalLock((HGLOBAL)h) : NULL;
         if (p != NULL) {
@@ -414,6 +498,7 @@ BOOL CloseClipboard(void) {
                     if (SDL_SetClipboardText(copy) == 0) {
                         free(g_clip_sdl_pushed);
                         g_clip_sdl_pushed = copy;
+                        exported = 1;
                     } else {
                         free(copy);
                     }
@@ -421,6 +506,10 @@ BOOL CloseClipboard(void) {
             }
             GlobalUnlock((HGLOBAL)h);
         }
+    }
+    if (WBClipCanBridgeSDL() && g_clip_owner != NULL) {
+        if (!exported) WBMacPasteboardClear();
+        g_clip_native_change = WBMacPasteboardChangeCount();
     }
     g_clip_open = 0;
     g_clip_opener = NULL;
@@ -446,9 +535,8 @@ HANDLE SetClipboardData(UINT format, HANDLE data) {
     int i;
     for (i = 0; i < g_clip_count; ++i) {
         if (g_clip[i].format == format) {
-            if (g_clip[i].data != NULL && g_clip[i].data != (HGLOBAL)data) {
-                GlobalFree(g_clip[i].data);
-            }
+            if (g_clip[i].data != NULL && g_clip[i].data != (HGLOBAL)data)
+                WBClipRelease(g_clip[i].format, g_clip[i].data);
             g_clip[i].data = (HGLOBAL)data;
             return data;
         }

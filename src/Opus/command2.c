@@ -1818,6 +1818,7 @@ BOOL fPasteLink;
 					|| (!fPasteLink && (fmt == cfRTF ||
 					fmt == CF_UNICODETEXT ||
 					fmt == CF_TEXT ||
+					fmt == CF_DIB ||
 					fmt == CF_BITMAP ||
 					fmt == CF_METAFILEPICT)))
 				{

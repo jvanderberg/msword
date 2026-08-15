@@ -326,10 +326,10 @@ void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
         Uint32 bg = WBMapColor(dc->target, dc->s.bk_color);
         SDL_Rect r;
         RECT dev, clip, out;
-        dev.left = opaque_rect->left + dc->s.org_x;
-        dev.top = opaque_rect->top + dc->s.org_y;
-        dev.right = opaque_rect->right + dc->s.org_x;
-        dev.bottom = opaque_rect->bottom + dc->s.org_y;
+        dev.left = WBLogicalX(dc, (int)opaque_rect->left);
+        dev.top = WBLogicalY(dc, (int)opaque_rect->top);
+        dev.right = WBLogicalX(dc, (int)opaque_rect->right);
+        dev.bottom = WBLogicalY(dc, (int)opaque_rect->bottom);
         clip.left = dc->s.clip.x;
         clip.top = dc->s.clip.y;
         clip.right = dc->s.clip.x + dc->s.clip.w;
@@ -361,10 +361,14 @@ void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
     if (glyphs == NULL) {
         return;
     }
-    dst.x = (x + dc->s.org_x) * scale;
-    dst.y = (y + dc->s.org_y) * scale;
-    dst.w = glyphs->w;
-    dst.h = glyphs->h;
+    dst.x = WBLogicalX(dc, x) * scale;
+    dst.y = WBLogicalY(dc, y) * scale;
+    dst.w = dc->s.map_mode == MM_ANISOTROPIC
+        ? WBLogicalDX(dc, glyphs->w / scale) * scale : glyphs->w;
+    dst.h = dc->s.map_mode == MM_ANISOTROPIC
+        ? WBLogicalDY(dc, glyphs->h / scale) * scale : glyphs->h;
+    if (dst.w < 1) dst.w = 1;
+    if (dst.h < 1) dst.h = 1;
 
     SDL_GetClipRect(dc->target, &saved_clip);
     {
@@ -372,16 +376,19 @@ void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
                          dc->s.clip.w * scale, dc->s.clip.h * scale};
         if ((eto_options & ETO_CLIPPED) && opaque_rect != NULL) {
             SDL_Rect r;
-            r.x = ((int)opaque_rect->left + dc->s.org_x) * scale;
-            r.y = ((int)opaque_rect->top + dc->s.org_y) * scale;
-            r.w = (int)(opaque_rect->right - opaque_rect->left) * scale;
-            r.h = (int)(opaque_rect->bottom - opaque_rect->top) * scale;
+            r.x = WBLogicalX(dc, (int)opaque_rect->left) * scale;
+            r.y = WBLogicalY(dc, (int)opaque_rect->top) * scale;
+            r.w = WBLogicalDX(dc, (int)(opaque_rect->right - opaque_rect->left)) * scale;
+            r.h = WBLogicalDY(dc, (int)(opaque_rect->bottom - opaque_rect->top)) * scale;
             SDL_IntersectRect(&clip, &r, &clip);
         }
         SDL_SetClipRect(dc->target, &clip);
     }
     SDL_SetSurfaceBlendMode(glyphs, SDL_BLENDMODE_BLEND);
-    SDL_BlitSurface(glyphs, NULL, dc->target, &dst);
+    if (dst.w == glyphs->w && dst.h == glyphs->h)
+        SDL_BlitSurface(glyphs, NULL, dc->target, &dst);
+    else
+        SDL_BlitScaled(glyphs, NULL, dc->target, &dst);
     SDL_SetClipRect(dc->target, &saved_clip);
     SDL_FreeSurface(glyphs);
     g_wb.present_dirty = 1;

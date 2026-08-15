@@ -428,6 +428,7 @@ constexpr Word kIddSaveAs = 4;
 constexpr Word kIddRunMacro = 7;
 constexpr Word kIddRecorder = 8;
 constexpr Word kIddCharacter = 16;
+constexpr Word kIddInsertFile = 20;
 constexpr Word kIddTabs = 27;
 constexpr Word kIddSearch = 31;
 constexpr Word kIddReplace = 32;
@@ -556,6 +557,7 @@ constexpr Tmc kTmcOpenFileList = 0x0401;
 constexpr Tmc kTmcOpenFileDir = 0x0402;
 constexpr Tmc kTmcOpenCatalog = 0x0403;
 constexpr Tmc kTmcOpenReadOnly = 0x0404;
+constexpr Word kInsertFileNameIag = 1;
 constexpr Word kInsertPictureFileNameIag = 1;
 constexpr Tmc kTmcSaveFile = kTmcUserMin;
 constexpr Tmc kTmcSaveOptions = kTmcUserMin + 1;
@@ -676,6 +678,7 @@ ATOM ensure_native_dialog_class() {
 HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
     if (dialog.modal &&
         (dialog.hid == kIddOpen || dialog.hid == kIddNewDoc ||
+         dialog.hid == kIddInsertFile ||
          dialog.hid == kIddSaveAs || dialog.hid == kIddAbout ||
          dialog.hid == kIddRunMacro || dialog.hid == kIddRecorder ||
          dialog.hid == kIddEditMacro ||
@@ -769,6 +772,9 @@ HWND create_dialog_host(const DialogState& dialog, const Dli* initializer) {
                 break;
             case kIddInsertPicture:
                 caption = "Insert Picture";
+                break;
+            case kIddInsertFile:
+                caption = "Insert File";
                 break;
             case kIddSpeller:
             case kIddSpellerMM:
@@ -3521,7 +3527,9 @@ void handle_dialog_command(const Hdlg handle, const WPARAM w_param,
 Tmc run_word95_common_file_dialog(DialogState& dialog) {
     const bool opening = dialog.hid == kIddOpen;
     const bool saving = dialog.hid == kIddSaveAs;
-    if (!opening && !saving) {
+    const bool inserting = dialog.hid == kIddInsertFile;
+    const bool selecting_file = opening || inserting;
+    if (!selecting_file && !saving) {
         return static_cast<Tmc>(-1);
     }
 
@@ -3529,7 +3537,7 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
     dialog.commands_active = true;
     if (opening) {
         read_open_cab(dialog);
-    } else {
+    } else if (saving) {
         read_save_cab(dialog);
     }
 
@@ -3542,7 +3550,8 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
     std::vector<char> file_buffer(32768, '\0');
     std::string initial = opening ?
         dialog.controls[kTmcOpenFileName].text :
-        dialog.controls[kTmcSaveFile].text;
+        saving ? dialog.controls[kTmcSaveFile].text :
+                 read_cab_string(dialog, kInsertFileNameIag);
     const auto initial_alias = find_win95_saved_alias(initial);
     const std::string initial_alias_key =
         initial_alias != g_win95_saved_aliases.end()
@@ -3591,23 +3600,24 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
         OPENFILENAMEA file_dialog{};
         file_dialog.lStructSize = sizeof(file_dialog);
         file_dialog.hwndOwner = owner;
-        file_dialog.lpstrFilter = opening ? open_filter : save_filter;
+        file_dialog.lpstrFilter = selecting_file ? open_filter : save_filter;
         file_dialog.nFilterIndex = 1;
         file_dialog.lpstrFile = file_buffer.data();
         file_dialog.nMaxFile = static_cast<DWORD>(file_buffer.size());
-        const char* remembered_open_directory = opening ?
+        const char* remembered_open_directory = selecting_file ?
             WBCommonDialogLastOpenDirectory() : nullptr;
         file_dialog.lpstrInitialDir = remembered_open_directory != nullptr ?
             remembered_open_directory :
             (dialog.current_directory.empty() ? nullptr :
                                                 dialog.current_directory.c_str());
-        file_dialog.lpstrTitle = opening ? "Open" : "Save As";
+        file_dialog.lpstrTitle = opening ? "Open" :
+                                 inserting ? "Insert File" : "Save As";
         file_dialog.lpstrDefExt = default_extension.c_str();
         file_dialog.Flags = OFN_EXPLORER | OFN_ENABLESIZING |
             OFN_LONGNAMES | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
-        if (opening) {
+        if (selecting_file) {
             file_dialog.Flags |= OFN_FILEMUSTEXIST;
-            if (dialog.controls[kTmcOpenReadOnly].value != 0) {
+            if (opening && dialog.controls[kTmcOpenReadOnly].value != 0) {
                 file_dialog.Flags |= OFN_READONLY;
             }
         } else {
@@ -3639,14 +3649,15 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
 #endif
             accepted = TRUE;
         } else {
-            accepted = opening ? GetOpenFileNameA(&file_dialog) :
-                                 GetSaveFileNameA(&file_dialog);
+            accepted = selecting_file ? GetOpenFileNameA(&file_dialog) :
+                                        GetSaveFileNameA(&file_dialog);
         }
         if (!accepted) {
             if (CommDlgExtendedError() != 0) {
                 MessageBoxA(owner,
                     "The Windows file dialog could not be opened.",
-                    opening ? "Open" : "Save As",
+                    selecting_file ? (inserting ? "Insert File" : "Open") :
+                                     "Save As",
                     MB_OK | MB_ICONEXCLAMATION);
                 result = static_cast<Tmc>(-1);
             } else {
@@ -3676,13 +3687,14 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
             }
         }
 #endif
-        if ((opening && !import_file_within_limit(selected_path)) ||
+        if ((selecting_file && !import_file_within_limit(selected_path)) ||
             (saving && !safe_dialog_file_path(selected_path, false))) {
             MessageBoxA(owner,
-                opening ?
+                selecting_file ?
                     "This document is not a regular file or is too large to open safely." :
                     "This is not a safe document file name.",
-                opening ? "Open" : "Save As",
+                selecting_file ? (inserting ? "Insert File" : "Open") :
+                                 "Save As",
                 MB_OK | MB_ICONEXCLAMATION);
             continue;
         }
@@ -3695,7 +3707,8 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
         if (docx || odt) {
             MessageBoxA(owner,
                         "DOCX and ODT conversion is not available in this macOS build.",
-                        opening ? "Open" : "Save As",
+                        selecting_file ? (inserting ? "Insert File" : "Open") :
+                                         "Save As",
                         MB_OK | MB_ICONEXCLAMATION);
             continue;
         }
@@ -3709,7 +3722,7 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
                 MB_OK | MB_ICONEXCLAMATION);
             continue;
         }
-        const bool staged_open = !opening ||
+        const bool staged_open = !selecting_file ||
             (docx ?
                 OpusModernDocxToTextFile(selected_path.c_str(),
                                           legacy_path.c_str()) != 0 :
@@ -3729,7 +3742,7 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
             continue;
         }
 
-        if (opening) {
+        if (selecting_file) {
             WBCommonDialogRememberOpenedPath(selected_path.c_str());
         }
 
@@ -3751,6 +3764,10 @@ Tmc run_word95_common_file_dialog(DialogState& dialog) {
                     read_only.value ? BST_CHECKED : BST_UNCHECKED, 0);
             }
             sync_open_cab(dialog);
+        } else if (inserting) {
+            const std::string alias_key = win95_alias_key(legacy_path);
+            g_win95_saved_alias_paths[alias_key] = legacy_path;
+            FSetCabSz(dialog.cab, legacy_path.c_str(), kInsertFileNameIag);
         } else {
             g_win95_save_alias.active = true;
             g_win95_save_alias.created = true;
@@ -4179,7 +4196,8 @@ Tmc TmcDoDlgDli(DltHeader** dialog_template, Hcab cab, Dli* initializer) {
     }
 
     if (dialog->modal &&
-        (dialog->hid == kIddOpen || dialog->hid == kIddSaveAs)) {
+        (dialog->hid == kIddOpen || dialog->hid == kIddSaveAs ||
+         dialog->hid == kIddInsertFile)) {
         const Tmc common_result = run_word95_common_file_dialog(*dialog);
         dialog = find_dialog(handle);
         if (dialog != nullptr && dialog->window != nullptr &&

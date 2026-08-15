@@ -1,6 +1,6 @@
 # Word for Windows 1.1a → native macOS port — status
 
-_Checkpoint: 2026-08-14. The port has been folded onto `origin/main` in
+_Checkpoint: 2026-08-15. The port has been folded onto `origin/main` in
 worktree `serious-dog`; continuation branch `macos-port-continuation`._
 
 Native macOS port of Microsoft Word 1.1a ("Opus"), built from the
@@ -9,6 +9,16 @@ against SDL2. The engine (original C) is authoritative and unchanged in
 spirit; all adaptation lives at the port boundary.
 
 ## TL;DR of where we are
+
+- **Native print checkpoint:** Word's original formatter now renders stable
+  paper-sized printer surfaces through its `STARTDOC`/`NEXTBAND`/`ENDDOC`
+  lifecycle, with AppKit providing the native Print and Page Setup panels.
+  Deterministic PDF output is covered by a focused harness scenario. Print
+  Preview implements the anisotropic GDI mapping that the original preview
+  engine requires. A 64-bit table-callback truncation shared by printing and
+  preview was fixed and authentic table-bearing README.DOC now previews
+  without crashing. The same checkpoint adds native image clipboard exchange
+  and a working Insert File picker/import/undo workflow.
 
 - **Current release-candidate checkpoint:** the expanded 37-scenario Word
   matrix completes from a clean optimized build without crashes or behavioral

@@ -889,6 +889,21 @@ struct STTB ***phsttb;
 CMD CmdChangePrinter(pcmb)
 CMB * pcmb;
 {
+#ifdef OPUS_MACOS
+	extern int WBMacRunPageLayout(void);
+	/* Printer choice, paper, orientation, and margins belong to the native
+	 * Page Layout panel. The command framework invokes several phases; only
+	 * its dialog phase should display UI. */
+	if (pcmb != NULL && pcmb->fDialog)
+		{
+		if (!WBMacRunPageLayout())
+			return cmdCancelled;
+		/* Recreate vpri.hdc and repaginate with the new native paper size. */
+		SendMessage(0xffff, WM_WININICHANGE, 0, (LPSTR) SzShared("windows"));
+		return cmdOK;
+		}
+	return cmdOK;
+#else
 	CABCHGPR * pcabChgPr;
 	CPI cpi;
 	char szDevSpec[ichMaxProfileSz];
@@ -1030,6 +1045,7 @@ LAbort:
 		}
 
 	return cmdOK;
+#endif /* OPUS_MACOS */
 }
 
 

@@ -126,6 +126,9 @@ static void WBMacPopulateMenu(NSMenu *native, WBMacMenuDelegate *delegate,
             continue;
         }
         NSString *title = WBMacMenuTitle(WBMenuNativeText(model, i));
+        if ([title caseInsensitiveCompare:@"Printer Setup..."] == NSOrderedSame ||
+            [title caseInsensitiveCompare:@"Printer Setup…"] == NSOrderedSame)
+            title = @"Page Setup…";
         if (title.length == 0) continue; /* bitmap/system-menu artifacts */
         /* These commands live in the application menu on macOS. Their
          * original Word command IDs remain the targets of About and Quit. */

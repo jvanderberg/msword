@@ -507,6 +507,30 @@ HDC CreateCompatibleDC(HDC hdc) {
     return (HDC)WBHandleEncode((void *)(dc));
 }
 
+HDC CreateDC(LPCSTR driver, LPCSTR device, LPCSTR port, const void *init) {
+    HDC hdc;
+    WBDC *dc;
+    HBITMAP page;
+    int width, height;
+    (void)driver; (void)device; (void)port; (void)init;
+    hdc = CreateCompatibleDC(NULL);
+    dc = WBDCFromHandle(hdc);
+    if (dc == NULL) return NULL;
+    WBMacPrintPaperPixels(&width, &height);
+    page = CreateCompatibleBitmap(hdc, width, height);
+    if (page == NULL || SelectObject(hdc, (HGDIOBJ)page) == NULL) {
+        DeleteDC(hdc);
+        return NULL;
+    }
+    dc->is_printer = 1;
+    dc->print_band_active = 0;
+    return hdc;
+}
+
+HDC CreateIC(LPCSTR driver, LPCSTR device, LPCSTR port, const void *init) {
+    return CreateDC(driver, device, port, init);
+}
+
 BOOL DeleteDC(HDC hdc) {
     WBDC *dc = WBDCFromHandle(hdc);
     if (dc == NULL) {
@@ -663,21 +687,68 @@ int SetStretchBltMode(HDC hdc, int mode) {
     return prev;
 }
 
+int SetMapMode(HDC hdc, int mode) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    int previous;
+    if (dc == NULL) return 0;
+    previous = dc->s.map_mode;
+    dc->s.map_mode = mode;
+    return previous;
+}
+
+BOOL SetViewportExtEx(HDC hdc, int x, int y, SIZE *previous) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    if (dc == NULL || x == 0 || y == 0) return FALSE;
+    if (previous != NULL) { previous->cx = dc->s.viewport_ext_x; previous->cy = dc->s.viewport_ext_y; }
+    dc->s.viewport_ext_x = x; dc->s.viewport_ext_y = y;
+    return TRUE;
+}
+BOOL GetViewportExtEx(HDC hdc, SIZE *out) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    if (dc == NULL || out == NULL) return FALSE;
+    out->cx = dc->s.viewport_ext_x; out->cy = dc->s.viewport_ext_y; return TRUE;
+}
+BOOL SetViewportOrgEx(HDC hdc, int x, int y, POINT *previous) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    if (dc == NULL) return FALSE;
+    if (previous != NULL) { previous->x = dc->s.viewport_org_x; previous->y = dc->s.viewport_org_y; }
+    dc->s.viewport_org_x = x; dc->s.viewport_org_y = y; return TRUE;
+}
+BOOL GetViewportOrgEx(HDC hdc, POINT *out) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    if (dc == NULL || out == NULL) return FALSE;
+    out->x = dc->s.viewport_org_x; out->y = dc->s.viewport_org_y; return TRUE;
+}
+BOOL SetWindowExtEx(HDC hdc, int x, int y, SIZE *previous) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    if (dc == NULL || x == 0 || y == 0) return FALSE;
+    if (previous != NULL) { previous->cx = dc->s.window_ext_x; previous->cy = dc->s.window_ext_y; }
+    dc->s.window_ext_x = x; dc->s.window_ext_y = y; return TRUE;
+}
+BOOL SetWindowOrgEx(HDC hdc, int x, int y, POINT *previous) {
+    WBDC *dc = WBDCFromHandle(hdc);
+    if (dc == NULL) return FALSE;
+    if (previous != NULL) { previous->x = dc->s.window_org_x; previous->y = dc->s.window_org_y; }
+    dc->s.window_org_x = x; dc->s.window_org_y = y; return TRUE;
+}
+
 int GetDeviceCaps(HDC hdc, int index) {
-    (void)hdc;
+    WBDC *dc = WBDCFromHandle(hdc);
     WBEnsureInit();
     switch (index) {
     case LOGPIXELSX:
     case LOGPIXELSY:
         return 96;
     case HORZRES:
-        return g_wb.screen_w;
+        return dc != NULL && dc->is_printer ? dc->target->w : g_wb.screen_w;
     case VERTRES:
-        return g_wb.screen_h;
+        return dc != NULL && dc->is_printer ? dc->target->h : g_wb.screen_h;
     case HORZSIZE: /* mm */
-        return g_wb.screen_w * 254 / 960;
+        return (dc != NULL && dc->is_printer ? dc->target->w : g_wb.screen_w)
+               * 254 / 960;
     case VERTSIZE:
-        return g_wb.screen_h * 254 / 960;
+        return (dc != NULL && dc->is_printer ? dc->target->h : g_wb.screen_h)
+               * 254 / 960;
     case BITSPIXEL:
         return 32;
     case PLANES:
@@ -690,7 +761,7 @@ int GetDeviceCaps(HDC hdc, int index) {
     case ASPECTXY:
         return 51;
     case TECHNOLOGY:
-        return 1; /* DT_RASDISPLAY */
+        return dc != NULL && dc->is_printer ? 2 : 1; /* raster printer/display */
     case RASTERCAPS:
         return 0x0001 | 0x0008 | 0x0800; /* RC_BITBLT|RC_BITMAP64|RC_STRETCHBLT */
     case NUMFONTS:
@@ -719,10 +790,10 @@ int IntersectClipRect(HDC hdc, int left, int top, int right, int bottom) {
     a.top = dc->s.clip.y;
     a.right = dc->s.clip.x + dc->s.clip.w;
     a.bottom = dc->s.clip.y + dc->s.clip.h;
-    b.left = left + dc->s.org_x;
-    b.top = top + dc->s.org_y;
-    b.right = right + dc->s.org_x;
-    b.bottom = bottom + dc->s.org_y;
+    b.left = WBLogicalX(dc, left);
+    b.top = WBLogicalY(dc, top);
+    b.right = WBLogicalX(dc, right);
+    b.bottom = WBLogicalY(dc, bottom);
     if (!WBRectIntersect(&out, &a, &b)) {
         dc->s.clip.w = 0;
         dc->s.clip.h = 0;
@@ -742,6 +813,8 @@ int GetClipBox(HDC hdc, LPRECT rect) {
     if (dc == NULL || rect == NULL) {
         return ERROR;
     }
+    /* MM_TEXT is the common path. Preview only intersects clips and does not
+     * depend on inverse-mapped GetClipBox coordinates. */
     rect->left = dc->s.clip.x - dc->s.org_x;
     rect->top = dc->s.clip.y - dc->s.org_y;
     rect->right = rect->left + dc->s.clip.w;
@@ -761,10 +834,10 @@ int ExcludeClipRect(HDC hdc, int left, int top, int right, int bottom) {
     ct = dc->s.clip.y;
     cr = cl + dc->s.clip.w;
     cb = ct + dc->s.clip.h;
-    left += dc->s.org_x;
-    top += dc->s.org_y;
-    right += dc->s.org_x;
-    bottom += dc->s.org_y;
+    left = WBLogicalX(dc, left);
+    top = WBLogicalY(dc, top);
+    right = WBLogicalX(dc, right);
+    bottom = WBLogicalY(dc, bottom);
     if (left <= cl && right >= cr) {
         if (top <= ct && bottom >= ct) {
             ct = bottom < cb ? bottom : cb;
@@ -910,10 +983,10 @@ int FillRect(HDC hdc, const RECT *rect, HBRUSH brush) {
     if (dc == NULL || rect == NULL || b == NULL || b->brush_null) {
         return 0;
     }
-    x = (int)rect->left + dc->s.org_x;
-    y = (int)rect->top + dc->s.org_y;
-    w = (int)(rect->right - rect->left);
-    h = (int)(rect->bottom - rect->top);
+    x = WBLogicalX(dc, (int)rect->left);
+    y = WBLogicalY(dc, (int)rect->top);
+    w = WBLogicalX(dc, (int)rect->right) - x;
+    h = WBLogicalY(dc, (int)rect->bottom) - y;
     WBFillOp(dc, x, y, w, h, WBMapColor(dc->target, b->color), 0,
              b->pattern != NULL ? b->pattern : NULL);
     g_wb.present_dirty = 1;
@@ -928,10 +1001,10 @@ int FrameRect(HDC hdc, const RECT *rect, HBRUSH brush) {
     if (dc == NULL || rect == NULL || b == NULL) {
         return 0;
     }
-    x = (int)rect->left + dc->s.org_x;
-    y = (int)rect->top + dc->s.org_y;
-    w = (int)(rect->right - rect->left);
-    h = (int)(rect->bottom - rect->top);
+    x = WBLogicalX(dc, (int)rect->left);
+    y = WBLogicalY(dc, (int)rect->top);
+    w = WBLogicalX(dc, (int)rect->right) - x;
+    h = WBLogicalY(dc, (int)rect->bottom) - y;
     c = WBMapColor(dc->target, b->color);
     WBFillOp(dc, x, y, w, 1, c, 0, NULL);
     WBFillOp(dc, x, y + h - 1, w, 1, c, 0, NULL);
@@ -997,8 +1070,9 @@ BOOL InvertRect(HDC hdc, const RECT *rect) {
     if (dc == NULL || rect == NULL) {
         return FALSE;
     }
-    WBFillOp(dc, (int)rect->left + dc->s.org_x, (int)rect->top + dc->s.org_y,
-             (int)(rect->right - rect->left), (int)(rect->bottom - rect->top),
+    WBFillOp(dc, WBLogicalX(dc, (int)rect->left), WBLogicalY(dc, (int)rect->top),
+             WBLogicalDX(dc, (int)(rect->right - rect->left)),
+             WBLogicalDY(dc, (int)(rect->bottom - rect->top)),
              0, 1, NULL);
     g_wb.present_dirty = 1;
     return TRUE;
@@ -1016,19 +1090,21 @@ BOOL Rectangle(HDC hdc, int left, int top, int right, int bottom) {
         r.top = top + 1;
         r.right = right - 1;
         r.bottom = bottom - 1;
-        WBFillOp(dc, (int)r.left + dc->s.org_x, (int)r.top + dc->s.org_y,
-                 (int)(r.right - r.left), (int)(r.bottom - r.top),
+        WBFillOp(dc, WBLogicalX(dc, (int)r.left), WBLogicalY(dc, (int)r.top),
+                 WBLogicalDX(dc, (int)(r.right - r.left)),
+                 WBLogicalDY(dc, (int)(r.bottom - r.top)),
                  WBMapColor(dc->target, dc->s.brush->color), 0,
                  dc->s.brush->pattern);
     }
     /* Border with current pen. */
     if (dc->s.pen != NULL && dc->s.pen->pen_style != PS_NULL) {
         Uint32 c = WBMapColor(dc->target, dc->s.pen->color);
-        int ox = dc->s.org_x, oy = dc->s.org_y;
-        WBFillOp(dc, left + ox, top + oy, right - left, 1, c, 0, NULL);
-        WBFillOp(dc, left + ox, bottom - 1 + oy, right - left, 1, c, 0, NULL);
-        WBFillOp(dc, left + ox, top + oy, 1, bottom - top, c, 0, NULL);
-        WBFillOp(dc, right - 1 + ox, top + oy, 1, bottom - top, c, 0, NULL);
+        int dl = WBLogicalX(dc, left), dt = WBLogicalY(dc, top);
+        int dr = WBLogicalX(dc, right), db = WBLogicalY(dc, bottom);
+        WBFillOp(dc, dl, dt, dr - dl, 1, c, 0, NULL);
+        WBFillOp(dc, dl, db - 1, dr - dl, 1, c, 0, NULL);
+        WBFillOp(dc, dl, dt, 1, db - dt, c, 0, NULL);
+        WBFillOp(dc, dr - 1, dt, 1, db - dt, c, 0, NULL);
     }
     g_wb.present_dirty = 1;
     return TRUE;
@@ -1066,10 +1142,10 @@ BOOL LineTo(HDC hdc, int x, int y) {
     if (dc == NULL) {
         return FALSE;
     }
-    x0 = dc->s.pos_x + dc->s.org_x;
-    y0 = dc->s.pos_y + dc->s.org_y;
-    x1 = x + dc->s.org_x;
-    y1 = y + dc->s.org_y;
+    x0 = WBLogicalX(dc, dc->s.pos_x);
+    y0 = WBLogicalY(dc, dc->s.pos_y);
+    x1 = WBLogicalX(dc, x);
+    y1 = WBLogicalY(dc, y);
     dc->s.pos_x = x;
     dc->s.pos_y = y;
     if (dc->s.pen == NULL || dc->s.pen->pen_style == PS_NULL) {
@@ -1107,7 +1183,7 @@ COLORREF SetPixel(HDC hdc, int x, int y, COLORREF color) {
     if (dc == NULL) {
         return (COLORREF)-1;
     }
-    WBPlot(dc, x + dc->s.org_x, y + dc->s.org_y,
+    WBPlot(dc, WBLogicalX(dc, x), WBLogicalY(dc, y),
            WBMapColor(dc->target, color));
     g_wb.present_dirty = 1;
     return color;
@@ -1192,8 +1268,9 @@ BOOL Polygon(HDC hdc, const POINT *points, int count) {
                 xs[j + 1] = v;
             }
             for (i = 0; i + 1 < n; i += 2) {
-                WBHSpan(dc, xs[i] + dc->s.org_x, xs[i + 1] + dc->s.org_x - 1,
-                        y + dc->s.org_y, bc);
+                WBHSpan(dc, WBLogicalX(dc, xs[i]),
+                        WBLogicalX(dc, xs[i + 1]) - 1,
+                        WBLogicalY(dc, y), bc);
             }
         }
     }
@@ -1218,8 +1295,10 @@ BOOL PatBlt(HDC hdc, int x, int y, int w, int h, DWORD rop) {
         return FALSE;
     }
     b = dc->s.brush;
-    x += dc->s.org_x;
-    y += dc->s.org_y;
+    x = WBLogicalX(dc, x);
+    y = WBLogicalY(dc, y);
+    w = WBLogicalDX(dc, w);
+    h = WBLogicalDY(dc, h);
     if (w < 0) {
         x += w;
         w = -w;
@@ -1350,8 +1429,10 @@ BOOL BitBlt(HDC dest, int dx, int dy, int w, int h, HDC src, int sx, int sy,
     if (sd == NULL) {
         return FALSE;
     }
-    WBBlitRop(dd, dx + dd->s.org_x, dy + dd->s.org_y, w, h, sd,
-              sx + sd->s.org_x, sy + sd->s.org_y, w, h, rop);
+    WBBlitRop(dd, WBLogicalX(dd, dx), WBLogicalY(dd, dy),
+              WBLogicalDX(dd, w), WBLogicalDY(dd, h), sd,
+              WBLogicalX(sd, sx), WBLogicalY(sd, sy),
+              WBLogicalDX(sd, w), WBLogicalDY(sd, h), rop);
     g_wb.present_dirty = 1;
     return TRUE;
 }
@@ -1363,8 +1444,10 @@ BOOL StretchBlt(HDC dest, int dx, int dy, int dw, int dh, HDC src, int sx,
     if (dd == NULL || sd == NULL) {
         return FALSE;
     }
-    WBBlitRop(dd, dx + dd->s.org_x, dy + dd->s.org_y, dw, dh, sd,
-              sx + sd->s.org_x, sy + sd->s.org_y, sw, sh, rop);
+    WBBlitRop(dd, WBLogicalX(dd, dx), WBLogicalY(dd, dy),
+              WBLogicalDX(dd, dw), WBLogicalDY(dd, dh), sd,
+              WBLogicalX(sd, sx), WBLogicalY(sd, sy),
+              WBLogicalDX(sd, sw), WBLogicalDY(sd, sh), rop);
     g_wb.present_dirty = 1;
     return TRUE;
 }

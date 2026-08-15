@@ -1015,7 +1015,10 @@ ScanTableRow ( ww, doc, cp, pfn, p1, p2 )
 int ww, doc;
 CP cp;
 int (*pfn)();
-int p1, p2;
+/* Both callers pass an LR pointer. Keeping this as int truncated the pointer
+ * on 64-bit macOS and crashed table-bearing documents in Print and Preview. */
+struct LR *p1;
+int p2;
 {
 	CP cpLim;
 

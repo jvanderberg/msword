@@ -61,6 +61,9 @@ typedef struct WBDCState {
     SDL_Rect clip; /* in target-surface coordinates */
     int org_x, org_y;
     int pos_x, pos_y; /* current position for MoveTo/LineTo */
+    int map_mode;
+    int window_org_x, window_org_y, window_ext_x, window_ext_y;
+    int viewport_org_x, viewport_org_y, viewport_ext_x, viewport_ext_y;
 } WBDCState;
 
 typedef struct WBDC {
@@ -76,6 +79,9 @@ typedef struct WBDC {
      * substituted macOS font is wider than the original printer metric. */
     int text_space_valid, text_space_y, text_space_end;
     int text_space_logical_end;
+    /* Printer DCs render a complete page through the software GDI. */
+    int is_printer;
+    int print_band_active;
 } WBDC;
 
 #define WB_WND_TEXT_MAX 260
@@ -174,6 +180,31 @@ Uint32 WBMapColor(SDL_Surface *s, COLORREF c);
 int WBIsWindowHandle(HANDLE h);
 WBWindow *WBWindowFromHandle(HWND h); /* NULL if invalid/destroyed */
 WBDC *WBDCFromHandle(HDC h);
+
+static inline int WBLogicalX(const WBDC *dc, int x) {
+    if (dc->s.map_mode == MM_ANISOTROPIC && dc->s.window_ext_x != 0)
+        return dc->s.org_x + dc->s.viewport_org_x +
+            (int)(((long long)x - dc->s.window_org_x) * dc->s.viewport_ext_x /
+                  dc->s.window_ext_x);
+    return dc->s.org_x + x;
+}
+static inline int WBLogicalY(const WBDC *dc, int y) {
+    if (dc->s.map_mode == MM_ANISOTROPIC && dc->s.window_ext_y != 0)
+        return dc->s.org_y + dc->s.viewport_org_y +
+            (int)(((long long)y - dc->s.window_org_y) * dc->s.viewport_ext_y /
+                  dc->s.window_ext_y);
+    return dc->s.org_y + y;
+}
+static inline int WBLogicalDX(const WBDC *dc, int dx) {
+    if (dc->s.map_mode == MM_ANISOTROPIC && dc->s.window_ext_x != 0)
+        return (int)((long long)dx * dc->s.viewport_ext_x / dc->s.window_ext_x);
+    return dx;
+}
+static inline int WBLogicalDY(const WBDC *dc, int dy) {
+    if (dc->s.map_mode == MM_ANISOTROPIC && dc->s.window_ext_y != 0)
+        return (int)((long long)dy * dc->s.viewport_ext_y / dc->s.window_ext_y);
+    return dy;
+}
 WBGdiObj *WBObjFromHandle(HGDIOBJ h);
 
 /* Low-4GB arena for handle-bearing structs (Win64 handles fit in 32 bits;
@@ -207,6 +238,14 @@ void WBExposeRect(const RECT *screen_rect);
 /* DC construction (screen DC clipped to a window, or memory DC). */
 WBDC *WBCreateScreenDC(WBWindow *w);
 void WBDestroyDC(WBDC *dc);
+
+/* Native macOS printing bridge (wb_print.m). */
+void WBMacPrintPaperPixels(int *width, int *height);
+void WBMacPrintBegin(const char *title);
+void WBMacPrintAddPage(const void *rgba, int width, int height, int pitch);
+int WBMacPrintEnd(void);
+void WBMacPrintAbort(void);
+int WBMacRunPageLayout(void);
 int WBGdiObjectIsSelected(const WBGdiObj *object);
 /* Shift live cached DCs of w and its descendants after a window move. */
 void WBRebaseWindowDCs(WBWindow *w, int dx, int dy);
@@ -278,6 +317,13 @@ int WBMenuTrackHandleKey(int vk);
 /* True while the backend common file dialog owns its nested modal message
  * loop. Word's outer FIdle loop cannot run until that dialog closes. */
 int WBCommonDialogActive(void);
+
+/* Native macOS pasteboard image bridge (wb_clipboard.m).  The byte buffer
+ * returned by WBMacPasteboardCopyDIB is malloc-owned by the caller. */
+int WBMacPasteboardChangeCount(void);
+unsigned char *WBMacPasteboardCopyDIB(size_t *size);
+int WBMacPasteboardWriteDIB(const void *bytes, size_t size);
+void WBMacPasteboardClear(void);
 
 /* Dump the framebuffer as a 24-bit BMP; returns 1 on success. */
 int WBScreenshot(const char *path);
