@@ -45,6 +45,9 @@ def run(scenario):
         raise AssertionError("Font toolbar contents are pinned to the top")
     if not _all_color(image, 25, FACE, 0, 1009):
         raise AssertionError("Font toolbar has no lower padding")
+    if not all(_all_color(image, y, FACE, 380, 605)
+               for y in (3, 4, 22, 23, 24, 25)):
+        raise AssertionError("Font icon buttons are not vertically centered")
     if not _all_color(image, 26, WHITE) or not _all_color(image, 27, FACE):
         raise AssertionError("Font/Style toolbar boundary is clipped or moved")
 
@@ -52,6 +55,9 @@ def run(scenario):
     # track keeps its established position so its lower marker is not clipped.
     if not all(_all_color(image, y, FACE) for y in range(27, 32)):
         raise AssertionError("Style toolbar contents are pinned to the top")
+    if not all(_all_color(image, y, FACE, 210, 600)
+               for y in range(49, 55)):
+        raise AssertionError("Style icon buttons are not vertically centered")
     if not _all_color(image, 54, FACE):
         raise AssertionError("Style toolbar is overwritten by the ruler")
     if _all_color(image, 55, FACE) or _all_color(image, 56, FACE):

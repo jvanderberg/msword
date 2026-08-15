@@ -296,8 +296,17 @@ CHAR *ptmw;
 					   lower indent marker. */
 					if (ibit != ibitCustomWnd)
 						{
-						pibb->ypTop += dypContentOffset;
-						pibb->ypBottom += dypContentOffset;
+						int dypItemOffset = dypContentOffset;
+						/* The archived icon buttons are shorter than the SDM
+						   fields and started near the old row's top. Give the
+						   button strip its own optical-centering correction. */
+#ifdef OPUS_MACOS
+						if (pibd->ibc == ibcRibbon &&
+								(ibit == ibitToggleBmp || ibit == ibitToggleText))
+							dypItemOffset += 2;
+#endif
+						pibb->ypTop += dypItemOffset;
+						pibb->ypBottom += dypItemOffset;
 						}
 					}
 				}

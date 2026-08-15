@@ -50,7 +50,7 @@ def _click(driver, point):
         point = (point[0], classic_y.get(point[1], point[1]))
     else:
         native_y = {
-            51: 42,   # Style-row buttons
+            51: 42,   # Vertically centered Style-row buttons
             52: 43,   # Style combo arrow
             75: 70,   # Horizontal ruler tab band
             108: 98,  # Heading 1 in the open Style popup
