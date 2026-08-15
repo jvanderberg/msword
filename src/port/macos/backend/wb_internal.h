@@ -246,6 +246,14 @@ void WBMacPrintAddPage(const void *rgba, int width, int height, int pitch);
 int WBMacPrintEnd(void);
 void WBMacPrintAbort(void);
 int WBMacRunPageLayout(void);
+/* Installed-font discovery and LOGFONT family/style resolution (wb_fonts.m).
+ * Family names use LOGFONTA's Windows-1252 encoding; paths are UTF-8. */
+int WBMacFontFamilyCount(void);
+int WBMacFontFamilyAt(int index, char *name, size_t name_size,
+                      BYTE *pitch_and_family);
+int WBMacResolveFont(const char *family, int bold, int italic,
+                     char *path, size_t path_size,
+                     int *native_bold, int *native_italic);
 int WBGdiObjectIsSelected(const WBGdiObj *object);
 /* Shift live cached DCs of w and its descendants after a window move. */
 void WBRebaseWindowDCs(WBWindow *w, int dx, int dy);

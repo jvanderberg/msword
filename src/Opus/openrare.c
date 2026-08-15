@@ -360,6 +360,13 @@ int doc;
 		if (cpLim <= cpFirst)
 			continue;
 		cb = 0;
+		/* Markdown has no syntax for paragraph justification.  Make its
+		   left alignment explicit instead of inheriting the paragraph state
+		   of the staging document.  Print Preview honors that stored state
+		   more strictly than the legacy printer formatter, which otherwise
+		   made imported list items appear centered only in Preview. */
+		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmPJc,
+				jcLeft);
 		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmPDxaLeft,
 				dxaLeft);
 		cb = CbAppendDocxPrl(grpprl, cb, sizeof(grpprl), sprmPDxaLeft1,

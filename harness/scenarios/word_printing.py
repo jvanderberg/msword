@@ -15,9 +15,17 @@ from word_harness.scenario import ARTIFACTS_DIR
 
 REPO = Path(__file__).resolve().parents[2]
 DOCUMENT = REPO / "src/OpusEtAl/cashmere/doc/mathdemo.doc"
+PREVIEW_MARKDOWN = """# Preview Alignment
+
+This paragraph and the list below must share the document's left margin.
+
+- A short list item
+- A substantially longer list item that exposes accidental centering
+- Final item
+"""
 
 
-def _open(driver: WordDriver) -> None:
+def _open(driver: WordDriver, document: Path = DOCUMENT) -> None:
     if driver.headless:
         driver.click(17, 9)
         driver.wait_idle()
@@ -25,7 +33,7 @@ def _open(driver: WordDriver) -> None:
     else:
         driver.invoke_native_menu("File/Open...")
     driver.wait_idle()
-    driver.type_text(str(DOCUMENT))
+    driver.type_text(str(document))
     driver.key("return")
     driver.wait_idle()
 
@@ -36,6 +44,8 @@ def run(scenario):
     artifact = ARTIFACTS_DIR / "word_printing"
     artifact.mkdir(parents=True, exist_ok=True)
     pdf = artifact / "mathdemo.pdf"
+    preview_document = artifact / "preview-alignment.md"
+    preview_document.write_text(PREVIEW_MARKDOWN, encoding="ascii")
     pdf.unlink(missing_ok=True)
     env = dict(original.extra_env)
     env.update({
@@ -68,6 +78,11 @@ def run(scenario):
             raise AssertionError("printed PDF contains no pages")
 
         if not driver.headless:
+            _open(driver, preview_document)
+            list_cp = PREVIEW_MARKDOWN.index("- A short")
+            if driver.props(list_cp)["alignment"] != 0:
+                raise AssertionError(
+                    "Markdown list inherited non-left paragraph alignment")
             driver.invoke_native_menu("File/Print Preview")
             driver.wait_idle()
             time.sleep(1)

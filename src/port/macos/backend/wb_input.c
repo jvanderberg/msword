@@ -789,9 +789,32 @@ int WBOpenDroppedFile(const char *path) {
 
 void WBHandleSDLEvent(const SDL_Event *ev) {
     switch (ev->type) {
-    case SDL_QUIT:
-        PostQuitMessage(0);
+    case SDL_QUIT: {
+        WBWindow *w;
+        WBWindow *application = NULL;
+        /* Cocoa's red close button belongs to the one native SDL window.
+         * Print Preview, however, is a full-client Win16 child.  Closing the
+         * native window while that child is active must leave Preview first,
+         * just as its Close button and Escape key do, rather than terminating
+         * Word underneath it. */
+        for (w = g_wb.windows; w != NULL; w = w->next) {
+            if (w->destroyed || w->cls == NULL) continue;
+            if ((w->style & WS_CHILD) != 0 && w->visible &&
+                strcmp(w->cls->name, "OpusPrvw") == 0) {
+                WBPostMessage(w, WM_CLOSE, 0, 0);
+                return;
+            }
+            if ((w->style & WS_CHILD) == 0 && w->parent == NULL)
+                application = w;
+        }
+        /* Use Word's normal close path so dirty-document prompts and cleanup
+         * still run.  SDL_Quit's raw PostQuitMessage bypassed all of it. */
+        if (application != NULL)
+            WBPostMessage(application, WM_CLOSE, 0, 0);
+        else
+            PostQuitMessage(0);
         break;
+    }
     case SDL_KEYDOWN:
     case SDL_KEYUP:
         {

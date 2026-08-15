@@ -79,6 +79,31 @@ static int g_vscroll_code;
 static HWND g_vscroll_source;
 static int g_drop_open_count;
 static char g_drop_open_path[PATH_MAX];
+static int g_preview_close_count;
+
+typedef struct STFontEnumState {
+    int count;
+    int saw_classic_alias;
+    int saw_native_family;
+} STFontEnumState;
+
+static int CALLBACK STEnumFont(const void *logical_font,
+                               const void *text_metric, DWORD type,
+                               LPARAM context) {
+    const LOGFONTA *lf = (const LOGFONTA *)logical_font;
+    const TEXTMETRICA *tm = (const TEXTMETRICA *)text_metric;
+    STFontEnumState *state = (STFontEnumState *)context;
+    if (lf == NULL || tm == NULL || lf->lfFaceName[0] == '\0' ||
+        (type & TRUETYPE_FONTTYPE) == 0 || tm->tmHeight <= 0) {
+        return 0;
+    }
+    state->count++;
+    if (strcasecmp(lf->lfFaceName, "Tms Rmn") == 0)
+        state->saw_classic_alias = 1;
+    if (strcasecmp(lf->lfFaceName, "Helvetica Neue") == 0)
+        state->saw_native_family = 1;
+    return 1;
+}
 
 static LRESULT CALLBACK HookOne(int code, WPARAM wp, LPARAM lp) {
     (void)code;
@@ -170,6 +195,15 @@ static LRESULT SelftestWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_vscroll_count++;
         g_vscroll_code = LOWORD(wp);
         g_vscroll_source = (HWND)(LONG_PTR)lp;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static LRESULT PreviewSelftestWndProc(HWND hwnd, UINT msg, WPARAM wp,
+                                     LPARAM lp) {
+    if (msg == WM_CLOSE) {
+        g_preview_close_count++;
+        return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
@@ -358,6 +392,30 @@ int main(void) {
                            NULL, NULL, NULL, NULL);
     if (hwnd == NULL || !IsWindow(hwnd)) {
         return Fail("CreateWindowExA");
+    }
+
+    /* The single Cocoa close control must dismiss the full-client Preview
+     * child before it is allowed to close the application window. */
+    {
+        HWND preview;
+        SDL_Event event;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = PreviewSelftestWndProc;
+        wc.lpszClassName = "OpusPrvw";
+        wc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
+        if (!RegisterClassExA(&wc))
+            return Fail("register preview close test class");
+        preview = CreateWindowExA(0, "OpusPrvw", "", WS_CHILD | WS_VISIBLE,
+                                  0, 0, 640, 480, hwnd, NULL, NULL, NULL);
+        if (preview == NULL)
+            return Fail("create preview close test window");
+        memset(&event, 0, sizeof(event));
+        event.type = SDL_QUIT;
+        WBHandleSDLEvent(&event);
+        DrainMessages();
+        if (g_preview_close_count != 1 || !IsWindow(hwnd))
+            return Fail("native close did not dismiss Preview first");
+        DestroyWindow(preview);
     }
 
     /* Finder document drops arrive as owned SDL strings. The backend accepts
@@ -1232,6 +1290,35 @@ int main(void) {
         SelectObject(hdc, old_font);
         if (!DeleteObject(times) || !DeleteObject(arial)) {
             return Fail("DeleteObject rejected deselected fonts");
+        }
+    }
+    {
+        STFontEnumState fonts = {0};
+        LOGFONTA lf;
+        HFONT native;
+        WBGdiObj *native_object;
+        TTF_Font *resolved;
+        const char *resolved_family;
+        if (!EnumFontsA(hdc, NULL, STEnumFont, (LPARAM)&fonts) ||
+            fonts.count <= 9 || !fonts.saw_classic_alias ||
+            !fonts.saw_native_family) {
+            return Fail("installed macOS font family enumeration");
+        }
+        memset(&lf, 0, sizeof(lf));
+        lf.lfHeight = -14;
+        lf.lfWeight = FW_BOLD;
+        strcpy(lf.lfFaceName, "Helvetica Neue");
+        native = CreateFontIndirectA(&lf);
+        native_object = WBObjFromHandle((HGDIOBJ)native);
+        resolved = WBResolveFont(native_object);
+        resolved_family = resolved != NULL ? TTF_FontFaceFamilyName(resolved)
+                                           : NULL;
+        if (native == NULL || resolved_family == NULL ||
+            strcasecmp(resolved_family, "Helvetica Neue") != 0) {
+            return Fail("native LOGFONT family/style resolution");
+        }
+        if (!DeleteObject(native)) {
+            return Fail("native font cleanup");
         }
     }
     {

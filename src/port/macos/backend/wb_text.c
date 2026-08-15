@@ -1,11 +1,12 @@
 /*
- * Text rendering via SDL2_ttf. LOGFONT face names map onto a small set of
- * system font files; fonts are cached by (size, bold, italic).
+ * Text rendering via SDL2_ttf. LOGFONT face names resolve through the native
+ * macOS font catalog; fonts are cached by file, collection index and style.
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 
 #include "wb_internal.h"
 
@@ -25,7 +26,10 @@ DWORD SetMapperFlags(HDC hdc, DWORD flags) {
 #define WBH(p) ((HWND)WBHandleEncode((void *)(p)))
 
 typedef struct WBFontCacheEntry {
-    int size, bold, italic, family;
+    int size, style, requested_bold, requested_italic, requested_fixed;
+    long face_index;
+    char requested_face[LF_FACESIZE];
+    char path[PATH_MAX];
     TTF_Font *font;
 } WBFontCacheEntry;
 
@@ -40,7 +44,7 @@ enum {
     WB_FONT_MONO
 };
 
-static int WBFontFamily(const char *face, int fixed) {
+static int WBClassicFontFamily(const char *face, int fixed) {
     if (fixed) {
         return WB_FONT_MONO;
     }
@@ -52,6 +56,10 @@ static int WBFontFamily(const char *face, int fixed) {
         return WB_FONT_TIMES;
     }
     return WB_FONT_HELVETICA;
+}
+
+static int WBFaceEquals(const char *face, const char *expected) {
+    return face != NULL && strcasecmp(face, expected) == 0;
 }
 
 static const char *WBFontPath(int family, int bold, int italic,
@@ -108,9 +116,73 @@ static const char *WBFontPath(int family, int bold, int italic,
     return "/System/Library/Fonts/Helvetica.ttc";
 }
 
-static TTF_Font *WBOpenFont(int size, int bold, int italic, int family) {
-    TTF_Font *f;
+static int WBResolveFontSource(const char *face, int fixed, int bold,
+                               int italic, char *path, size_t path_size,
+                               long *face_index, int *style) {
+    int family = WBClassicFontFamily(face, fixed);
     int native_style = 0;
+    int native_bold = 0, native_italic = 0;
+    const char *classic = NULL;
+    int is_classic = face == NULL || face[0] == '\0' ||
+        WBFaceEquals(face, "Tms Rmn") || WBFaceEquals(face, "Times") ||
+        WBFaceEquals(face, "Times New Roman") ||
+        WBFaceEquals(face, "Roman") || WBFaceEquals(face, "Symbol") ||
+        WBFaceEquals(face, "Arial") || WBFaceEquals(face, "Helv") ||
+        WBFaceEquals(face, "Swiss") || WBFaceEquals(face, "System") ||
+        WBFaceEquals(face, "Courier") || WBFaceEquals(face, "Courier New") ||
+        WBFaceEquals(face, "Fixedsys") || WBFaceEquals(face, "Terminal") ||
+        WBFaceEquals(face, "LinePrinter");
+    if (!is_classic && WBMacResolveFont(face, bold, italic, path, path_size,
+                                        &native_bold,
+                                        &native_italic)) {
+        TTF_Font *probe = NULL;
+        long count = 1, candidate;
+        int best_score = -1000;
+        *face_index = 0;
+        for (candidate = 0; candidate < count; ++candidate) {
+            const char *found_family, *found_style;
+            int has_bold, has_italic, score;
+            probe = TTF_OpenFontIndex(path, 12, candidate);
+            if (probe == NULL) continue;
+            if (candidate == 0) count = TTF_FontFaces(probe);
+            found_family = TTF_FontFaceFamilyName(probe);
+            found_style = TTF_FontFaceStyleName(probe);
+            has_bold = found_style != NULL &&
+                (strcasestr(found_style, "bold") != NULL ||
+                 strcasestr(found_style, "heavy") != NULL ||
+                 strcasestr(found_style, "black") != NULL);
+            has_italic = found_style != NULL &&
+                (strcasestr(found_style, "italic") != NULL ||
+                 strcasestr(found_style, "oblique") != NULL);
+            score = (found_family != NULL && strcasecmp(found_family, face) == 0)
+                        ? 100 : 0;
+            score += has_bold == native_bold ? 10 : -10;
+            score += has_italic == native_italic ? 10 : -10;
+            if (score > best_score) {
+                best_score = score;
+                *face_index = candidate;
+            }
+            TTF_CloseFont(probe);
+        }
+        *style = ((bold && !native_bold) ? TTF_STYLE_BOLD : 0) |
+                 ((italic && !native_italic) ? TTF_STYLE_ITALIC : 0);
+        return 1;
+    }
+    classic = WBFontPath(family, bold, italic, &native_style);
+    if (strlen(classic) >= path_size) return 0;
+    strcpy(path, classic);
+    *face_index = 0;
+    *style = native_style ? TTF_STYLE_NORMAL :
+        ((bold ? TTF_STYLE_BOLD : 0) | (italic ? TTF_STYLE_ITALIC : 0));
+    return 1;
+}
+
+static TTF_Font *WBOpenFont(int size, int bold, int italic, const char *face,
+                            int fixed) {
+    TTF_Font *f;
+    char path[PATH_MAX];
+    long face_index = 0;
+    int style = TTF_STYLE_NORMAL;
     int i;
     if (!g_ttf_ready) {
         if (TTF_Init() != 0) {
@@ -122,23 +194,34 @@ static TTF_Font *WBOpenFont(int size, int bold, int italic, int family) {
     if (size <= 0) {
         size = 12;
     }
+    if (face == NULL) face = "";
     for (i = 0; i < g_font_cache_count; ++i) {
         WBFontCacheEntry *e = &g_font_cache[i];
-        if (e->size == size && e->bold == bold && e->italic == italic &&
-            e->family == family) {
+        if (e->size == size && e->requested_bold == bold &&
+            e->requested_italic == italic && e->requested_fixed == fixed &&
+            strcasecmp(e->requested_face, face) == 0) {
             return e->font;
         }
     }
-    f = TTF_OpenFont(WBFontPath(family, bold, italic, &native_style), size);
+    if (!WBResolveFontSource(face, fixed, bold, italic, path, sizeof(path),
+                             &face_index, &style)) {
+        return NULL;
+    }
+    for (i = 0; i < g_font_cache_count; ++i) {
+        WBFontCacheEntry *e = &g_font_cache[i];
+        if (e->size == size && e->style == style &&
+            e->face_index == face_index && strcmp(e->path, path) == 0) {
+            return e->font;
+        }
+    }
+    f = TTF_OpenFontIndex(path, size, face_index);
     if (f == NULL) {
         f = TTF_OpenFont("/System/Library/Fonts/Helvetica.ttc", size);
     }
     if (f == NULL) {
         return NULL;
     }
-    TTF_SetFontStyle(f, native_style ? TTF_STYLE_NORMAL :
-                            ((bold ? TTF_STYLE_BOLD : 0) |
-                             (italic ? TTF_STYLE_ITALIC : 0)));
+    TTF_SetFontStyle(f, style);
     if (g_font_cache_count == g_font_cache_capacity) {
         int capacity = g_font_cache_capacity == 0 ? 32
                                                   : g_font_cache_capacity * 2;
@@ -154,9 +237,13 @@ static TTF_Font *WBOpenFont(int size, int bold, int italic, int family) {
     {
         WBFontCacheEntry *e = &g_font_cache[g_font_cache_count++];
         e->size = size;
-        e->bold = bold;
-        e->italic = italic;
-        e->family = family;
+        e->style = style;
+        e->requested_bold = bold;
+        e->requested_italic = italic;
+        e->requested_fixed = fixed;
+        e->face_index = face_index;
+        snprintf(e->requested_face, sizeof(e->requested_face), "%s", face);
+        snprintf(e->path, sizeof(e->path), "%s", path);
         e->font = f;
     }
     return f;
@@ -182,8 +269,7 @@ static TTF_Font *WBResolveFontAtScale(const WBGdiObj *font_obj, int scale) {
         face = lf->lfFaceName;
     }
     if (scale < 1) scale = 1;
-    return WBOpenFont(size * scale, bold, italic,
-                      WBFontFamily(face, fixed));
+    return WBOpenFont(size * scale, bold, italic, face, fixed);
 }
 
 TTF_Font *WBResolveFont(const WBGdiObj *font_obj) {
@@ -293,8 +379,9 @@ static int WBAnsiTextToUtf8(const char *source, int count, char *destination,
     return output;
 }
 
-void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
-                   const RECT *opaque_rect, UINT eto_options) {
+static void WBDrawTextRunWithWidth(WBDC *dc, int x, int y, const char *utf8,
+                                   int nbytes, const RECT *opaque_rect,
+                                   UINT eto_options, int logical_width) {
     char buf[2048];
     TTF_Font *font;
     SDL_Color fg;
@@ -363,8 +450,10 @@ void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
     }
     dst.x = WBLogicalX(dc, x) * scale;
     dst.y = WBLogicalY(dc, y) * scale;
-    dst.w = dc->s.map_mode == MM_ANISOTROPIC
-        ? WBLogicalDX(dc, glyphs->w / scale) * scale : glyphs->w;
+    dst.w = logical_width >= 0
+        ? WBLogicalDX(dc, logical_width) * scale
+        : (dc->s.map_mode == MM_ANISOTROPIC
+               ? WBLogicalDX(dc, glyphs->w / scale) * scale : glyphs->w);
     dst.h = dc->s.map_mode == MM_ANISOTROPIC
         ? WBLogicalDY(dc, glyphs->h / scale) * scale : glyphs->h;
     if (dst.w < 1) dst.w = 1;
@@ -392,6 +481,12 @@ void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
     SDL_SetClipRect(dc->target, &saved_clip);
     SDL_FreeSurface(glyphs);
     g_wb.present_dirty = 1;
+}
+
+void WBDrawTextRun(WBDC *dc, int x, int y, const char *utf8, int nbytes,
+                   const RECT *opaque_rect, UINT eto_options) {
+    WBDrawTextRunWithWidth(dc, x, y, utf8, nbytes, opaque_rect, eto_options,
+                           -1);
 }
 
 int WBMeasureText(WBDC *dc, const char *utf8, int nbytes, SIZE *out) {
@@ -537,10 +632,23 @@ BOOL ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT *rect,
             }
             glyph_clip = &run_clip;
         }
-        for (i = 0; i < count; ++i) {
-            WBDrawTextRun(dc, pen_x, y, text + i, 1, glyph_clip,
-                          glyph_clip != NULL ? ETO_CLIPPED : 0);
-            pen_x += dx[i];
+        if (dc->s.map_mode == MM_ANISOTROPIC) {
+            /* Preview shrinks printer-coordinate text onto the screen.  A
+             * glyph-at-a-time render loses shaping/kerning and magnifies
+             * rounding at every character, producing the conspicuous spaced,
+             * pixelated text seen in Preview.  Shape each style run once and
+             * fit it to Word's exact aggregate advance instead. */
+            WBDrawTextRunWithWidth(
+                dc, x, y, text, (int)count, glyph_clip,
+                glyph_clip != NULL ? ETO_CLIPPED : 0,
+                logical_run_end - x);
+            pen_x = logical_run_end;
+        } else {
+            for (i = 0; i < count; ++i) {
+                WBDrawTextRun(dc, pen_x, y, text + i, 1, glyph_clip,
+                              glyph_clip != NULL ? ETO_CLIPPED : 0);
+                pen_x += dx[i];
+            }
         }
         dc->s.bk_mode = old_bk_mode;
         if (trailing_space_end > 0) {
@@ -659,11 +767,9 @@ BOOL GetTextMetrics(HDC hdc, TEXTMETRICA *tm) {
  * The engine builds its master font table (vhsttbFont) by enumerating the
  * printer DC's fonts in FillHsttbPaf (SYSCHG.C) via EnumFontsA with a
  * modern-signature callback; the SDM dialog runtime uses
- * EnumFontFamiliesExA to fill the Format/Character font list. We report a
- * small classic Win3.x face set, each backed by a real .ttf the renderer
- * can load. All faces are reported as TRUETYPE_FONTTYPE so FontNameEnum
- * takes its vector-font path (canned point sizes) and never needs a
- * per-size raster enumeration. */
+ * EnumFontFamiliesExA to fill the Format/Character font list. Classic Win3.x
+ * aliases are reported first, followed by every representable family from
+ * the native macOS catalog. All are scalable TRUETYPE_FONTTYPE faces. */
 
 typedef struct WBEnumFace {
     const char *name;      /* face name reported to the callback */
@@ -696,7 +802,8 @@ static const WBEnumFace g_enum_faces[] = {
 
 /* Fill a LOGFONT + TEXTMETRIC pair for one face at a nominal 12pt-ish
  * pixel height. Returns 0 if the backing file cannot be opened. */
-static int WBFillEnumFont(const WBEnumFace *face, LOGFONTA *lf,
+static int WBFillEnumFont(const char *name, const char *path, long face_index,
+                          BYTE pitch_and_family, BYTE charset, LOGFONTA *lf,
                           TEXTMETRICA *tm) {
     TTF_Font *f;
     int adv = 0, minx, maxx, miny, maxy;
@@ -708,7 +815,7 @@ static int WBFillEnumFont(const WBEnumFace *face, LOGFONTA *lf,
         }
         g_ttf_ready = 1;
     }
-    f = TTF_OpenFont(face->path, height);
+    f = TTF_OpenFontIndex(path, height, face_index);
     if (f == NULL) {
         return 0;
     }
@@ -716,9 +823,9 @@ static int WBFillEnumFont(const WBEnumFace *face, LOGFONTA *lf,
     memset(lf, 0, sizeof(*lf));
     lf->lfHeight = height;
     lf->lfWeight = FW_NORMAL;
-    lf->lfCharSet = face->charset;
-    lf->lfPitchAndFamily = face->pitch_and_family;
-    snprintf(lf->lfFaceName, LF_FACESIZE, "%s", face->name);
+    lf->lfCharSet = charset;
+    lf->lfPitchAndFamily = pitch_and_family;
+    snprintf(lf->lfFaceName, LF_FACESIZE, "%s", name);
 
     memset(tm, 0, sizeof(*tm));
     tm->tmAscent = TTF_FontAscent(f);
@@ -750,8 +857,8 @@ static int WBFillEnumFont(const WBEnumFace *face, LOGFONTA *lf,
     tm->tmBreakChar = ' ';
     tm->tmDigitizedAspectX = 96;
     tm->tmDigitizedAspectY = 96;
-    tm->tmPitchAndFamily = face->pitch_and_family;
-    tm->tmCharSet = face->charset;
+    tm->tmPitchAndFamily = pitch_and_family;
+    tm->tmCharSet = charset;
     TTF_CloseFont(f);
     return 1;
 }
@@ -762,6 +869,7 @@ static int WBFillEnumFont(const WBEnumFace *face, LOGFONTA *lf,
 static int WBEnumFontsCore(LPCSTR face, FONTENUMPROCA proc, LPARAM lParam,
                            BYTE charset) {
     size_t i;
+    int native_index, native_count;
     int ret = 1;
     LOGFONTA lf;
     TEXTMETRICA tm;
@@ -778,13 +886,47 @@ static int WBEnumFontsCore(LPCSTR face, FONTENUMPROCA proc, LPARAM lParam,
         if (charset != DEFAULT_CHARSET && charset != fe->charset) {
             continue;
         }
-        if (!WBFillEnumFont(fe, &lf, &tm)) {
+        if (!WBFillEnumFont(fe->name, fe->path, 0, fe->pitch_and_family,
+                            fe->charset, &lf, &tm)) {
             continue;
         }
         ret = proc(&lf, &tm, TRUETYPE_FONTTYPE, lParam);
         if (ret == 0) {
             return 0;
         }
+    }
+    if (charset != DEFAULT_CHARSET && charset != ANSI_CHARSET) return ret;
+    native_count = WBMacFontFamilyCount();
+    for (native_index = 0; native_index < native_count; ++native_index) {
+        char name[LF_FACESIZE];
+        char path[PATH_MAX];
+        BYTE pitch_and_family;
+        long collection_index = 0;
+        int font_style;
+        int duplicate = 0;
+        if (!WBMacFontFamilyAt(native_index, name, sizeof(name),
+                               &pitch_and_family)) {
+            continue;
+        }
+        if (face != NULL && face[0] != '\0' &&
+            strcasecmp(face, name) != 0) {
+            continue;
+        }
+        for (i = 0; i < WB_ENUM_FACE_COUNT; ++i) {
+            if (strcasecmp(name, g_enum_faces[i].name) == 0) {
+                duplicate = 1;
+                break;
+            }
+        }
+        if (duplicate ||
+            !WBResolveFontSource(name, 0, 0, 0, path, sizeof(path),
+                                 &collection_index, &font_style) ||
+            !WBFillEnumFont(name, path, collection_index, pitch_and_family,
+                            ANSI_CHARSET, &lf, &tm)) {
+            continue;
+        }
+        ret = proc(&lf, &tm, TRUETYPE_FONTTYPE, lParam);
+        if (ret == 0) return 0;
     }
     return ret;
 }

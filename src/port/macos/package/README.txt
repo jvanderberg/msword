@@ -14,6 +14,10 @@ Edit > Header/Footer and selecting Footer; no derived image is substituted.
 Retina displays use native-density text and graphics while preserving the
 original document layout and window dimensions.
 
+The font menu includes compatible font families installed on this Mac. Word
+resolves their native regular, bold, italic, and bold-italic faces where those
+faces are available, while retaining the original Word font aliases.
+
 In addition to native Word documents, File > Open and File > Save As support
 .md and .markdown files. Markdown headings, emphasis, lists, links, quotes,
 and code are imported as editable Word formatting; later Saves continue to

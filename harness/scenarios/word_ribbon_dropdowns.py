@@ -5,10 +5,10 @@ from PIL import Image, ImageChops
 from word_harness.scenario import ARTIFACTS_DIR
 
 
-FONT_ARROW = (195, 32)
-COURIER_ROW = (100, 70)
-SIZE_ARROW = (300, 32)
-SIZE_14_ROW = (270, 133)
+FONT_ARROW = (195, 15)
+INSTALLED_FONT_ROW = (100, 70)
+SIZE_ARROW = (300, 15)
+SIZE_14_ROW = (270, 116)
 
 
 def _capture(driver, name):
@@ -31,9 +31,10 @@ def run(scenario):
             before.crop(popup_region), opened.crop(popup_region)).getbbox() is None:
         raise AssertionError("font dropdown popup did not render")
 
-    driver.click(*COURIER_ROW)
+    driver.click(*INSTALLED_FONT_ROW)
+    driver.wait_idle()
     selected = _capture(driver, "font-selected")
-    font_field = (52, 23, 188, 42)
+    font_field = (52, 5, 188, 25)
     if ImageChops.difference(
             before.crop(font_field), selected.crop(font_field)).getbbox() is None:
         raise AssertionError("font dropdown selection did not update its field")
@@ -46,6 +47,7 @@ def run(scenario):
         raise AssertionError("font-size dropdown popup did not render")
 
     driver.click(*SIZE_14_ROW)
+    driver.wait_idle()
     driver.type_text("X")
     driver.wait_idle()
     props = driver.props(0)

@@ -10,6 +10,15 @@ spirit; all adaptation lives at the port boundary.
 
 ## TL;DR of where we are
 
+- **Font and Print Preview checkpoint:** the font-family controls enumerate
+  compatible families installed on macOS through AppKit and resolve each
+  family/style to its native CoreText font file, while preserving Word's
+  classic aliases and synthetic-style fallback. Print Preview now shapes a
+  styled run once before mapping it to Word's anisotropic preview width, which
+  removes the former per-character spacing artifacts. Markdown imports set
+  paragraph alignment explicitly, and closing the native Preview window now
+  dismisses Preview without quitting Word.
+
 - **Native print checkpoint:** Word's original formatter now renders stable
   paper-sized printer surfaces through its `STARTDOC`/`NEXTBAND`/`ENDDOC`
   lifecycle, with AppKit providing the native Print and Page Setup panels.

@@ -51,6 +51,7 @@ add_library(word_backend STATIC
     backend/wb_input.c
     backend/wb_menu.c
     backend/wb_native_menu.m
+    backend/wb_fonts.m
     backend/wb_clipboard.m
     backend/wb_print.m
     backend/wb_print_escape.c
@@ -68,8 +69,10 @@ target_include_directories(word_backend PUBLIC
     "${CMAKE_CURRENT_BINARY_DIR}"
 )
 target_link_libraries(word_backend PUBLIC word_driver SDL2::SDL2
-    SDL2_ttf::SDL2_ttf "-framework AppKit")
+    SDL2_ttf::SDL2_ttf "-framework AppKit" "-framework CoreText")
 set_source_files_properties(backend/wb_native_menu.m PROPERTIES
+    COMPILE_FLAGS "-fobjc-arc")
+set_source_files_properties(backend/wb_fonts.m PROPERTIES
     COMPILE_FLAGS "-fobjc-arc")
 set_source_files_properties(backend/wb_clipboard.m PROPERTIES
     COMPILE_FLAGS "-fobjc-arc")
