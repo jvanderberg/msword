@@ -43,7 +43,13 @@ def run(scenario):
     # Command-F must open the reconstructed Search dialog. Its default button
     # locates the first match, while Word's Shift-F4 binding finds the next.
     _open_search(d)
-    d.type_text("alpha")
+    # Build "alpha" by clicking between the l and h in "alha". This proves
+    # the generic EDIT control honors mouse caret placement rather than always
+    # appending or selecting the complete field.
+    d.type_text("alha")
+    d.click(335, 367)
+    d.wait_idle()
+    d.type_text("p")
     d.key("return")
     d.wait_idle()
     first = d.state()
@@ -101,3 +107,12 @@ def run(scenario):
     if (_document_prefix(d, len(REPLACED)) != REPLACED or
             d.state()["focusClass"] != "OpusWwd"):
         raise AssertionError("confirmed replacement did not finish correctly")
+
+    # The complete confirmation session is one undo transaction. This is
+    # deliberately exercised after Replace All + Undo above because stale
+    # per-match replacement ranges used to make Command-Z unsafe.
+    d.key("z", mods="cmd")
+    d.wait_idle()
+    restored = _document_prefix(d, len(SOURCE))
+    if restored != SOURCE:
+        raise AssertionError(f"confirmed replacement undo was incorrect: {restored!r}")

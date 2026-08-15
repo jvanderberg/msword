@@ -37,18 +37,22 @@ def run(scenario):
     if image.size != (1024, 768):
         raise AssertionError(f"unexpected toolbar capture size: {image.size}")
 
-    # The Font row occupies 27 visible pixels. Its controls end at y=22,
-    # leaving three untouched rows plus the white shared edge at y=26 before
-    # the Style row begins at y=27.
+    # The Font row occupies 27 visible pixels. Controls are vertically
+    # centered in the port's four additional pixels instead of being pinned
+    # to the top with all of the padding below them.
     if not all(_all_color(image, y, FACE, 0, 1009)
-               for y in range(23, 26)):
-        raise AssertionError("Font toolbar has no clear lower padding")
+               for y in range(0, 3)):
+        raise AssertionError("Font toolbar contents are pinned to the top")
+    if not _all_color(image, 25, FACE, 0, 1009):
+        raise AssertionError("Font toolbar has no lower padding")
     if not _all_color(image, 26, WHITE) or not _all_color(image, 27, FACE):
         raise AssertionError("Font/Style toolbar boundary is clipped or moved")
 
-    # The Style combo's complete lower bevel ends at y=48. Five clear face
-    # rows must remain before the horizontal ruler begins at y=55.
-    if not all(_all_color(image, y, FACE) for y in range(50, 55)):
+    # The Style controls are likewise centered in the enlarged row. The ruler
+    # track keeps its established position so its lower marker is not clipped.
+    if not all(_all_color(image, y, FACE) for y in range(27, 32)):
+        raise AssertionError("Style toolbar contents are pinned to the top")
+    if not _all_color(image, 54, FACE):
         raise AssertionError("Style toolbar is overwritten by the ruler")
     if _all_color(image, 55, FACE) or _all_color(image, 56, FACE):
         raise AssertionError("horizontal ruler did not begin below Style row")

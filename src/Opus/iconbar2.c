@@ -140,6 +140,7 @@ CHAR *ptmw;
 	HIBS hibs;
 	int iibbSys;
 	int dypIconbar;
+	int dypContentOffset = 0;
 	HWND hwnd;
 #ifdef WIN23
 	/*****
@@ -205,9 +206,19 @@ CHAR *ptmw;
 	   metrics.  Preserve the archive's horizontal scale but reserve enough
 	   vertical room for every child-control pixel. */
 	if (pibd->ibc == ibcRibbon)
+		{
 		dypIconbar += 4;
+#ifdef OPUS_MACOS
+		dypContentOffset = 2;
+#endif
+		}
 	else if (pibd->ibc == ibcRuler)
+		{
 		dypIconbar += 8;
+#ifdef OPUS_MACOS
+		dypContentOffset = 4;
+#endif
+		}
 #endif
 
 	(*hibs)->hwnd = hwnd = CreateWindow((LPSTR)szClsIconBar, 
@@ -280,6 +291,14 @@ CHAR *ptmw;
 #endif /* WIN23 */
 					pibb->xpRight = pibb->xpLeft + dxp;
 					pibb->ypBottom = pibb->ypTop + dyp;
+					/* The ruler track already consumes the full lower band. Only
+					   center controls; moving the custom ruler window would clip its
+					   lower indent marker. */
+					if (ibit != ibitCustomWnd)
+						{
+						pibb->ypTop += dypContentOffset;
+						pibb->ypBottom += dypContentOffset;
+						}
 					}
 				}
 
@@ -321,6 +340,7 @@ CHAR *ptmw;
 				int ypDlg = UMultDiv(pibid->y, vsci.dypTmHeight, 8)
 					+ vsci.dypBorder;
 #endif /* WIN23 */
+				ypDlg += dypContentOffset;
 				DLI dli;
 
 				if (hdlt == hNil || hcab == hNil)

@@ -125,6 +125,12 @@ BOOL    vfConfirm;
 struct RCB *prcb;
 CHAR    *stRealReplace;
 struct RRI *vprri;
+#ifdef OPUS_MACOS
+/* A confirmed Replace command is one user operation.  The original code
+   replaced the one-level undo record for every Yes response, leaving stale
+   ranges after later matches changed the document. */
+BOOL vfConfirmUndoGroup = fFalse;
+#endif
 
 
 NATIVE SetParaReplace(); /* DECLARATION ONLY */
@@ -261,6 +267,9 @@ BOOL fCase, fWord, fUp, fWrap, fAll, fInteract;
 	BOOL fMatchSel;
 	TMC tmc;
 	struct WWD *pwwd;
+#ifdef OPUS_MACOS
+	struct CA caConfirmUndo;
+#endif
 
 	Assert (PselActive() == &selCur);
 
@@ -367,6 +376,19 @@ BOOL fCase, fWord, fUp, fWrap, fAll, fInteract;
 	if (!vfConfirm)
 		goto LChangeAll;
 
+#ifdef OPUS_MACOS
+	/* Take the snapshot before the confirmation dialog begins changing the
+	   selection and document.  Keep the final structural EOP out of the
+	   exchange, as the spelling subsystem's multi-change undo does. */
+	if (vfbReplace.fText)
+		{
+		if (!FSetUndoB1(imiReplace, uccPaste,
+				PcaSetWholeDoc(&caConfirmUndo, selCur.doc)))
+			goto LRet;
+		vfConfirmUndoGroup = fTrue;
+		}
+#endif
+
 	/* TmcConfirmReplace may change vfConfirm */
 	if ((tmc = TmcConfirmReplace()) == tmcError || tmc == tmcCancel)
 		goto LRet;
@@ -383,6 +405,24 @@ LChangeAll:
 	NormCp(wwCur, selCur.doc, selCur.cpFirst, ncpHoriz, 0, selCur.fInsEnd);
 
 LRet:
+	#ifdef OPUS_MACOS
+	if (vfConfirmUndoGroup)
+		{
+		struct CA caUndoAfter;
+		if (rcb.iChange != 0)
+			{
+			/* Each Yes redraws immediately, unlike ChangeAll's deferred
+			   invalidation.  Discard those paragraph caches before installing
+			   the document-wide after-range used by CmdUndo. */
+			InvalCp1Sub(PcaSetWholeDoc(&caUndoAfter, selCur.doc));
+			InvalCaFierce();
+			SetUndoAfter(PcaSetWholeDoc(&caUndoAfter, selCur.doc));
+			}
+		else
+			SetUndoNil();
+		vfConfirmUndoGroup = fFalse;
+		}
+	#endif
 	vcpSearchLim = cpNil;
 	ReleaseCaAdjust();
 	if (vfbReplace.fReplMatch)
@@ -514,9 +554,11 @@ BOOL ChangeAll()
 		vprri->cpHighRpt -= cpMac;
 		}
 	bcm = imiReplace;
-	if (!FSetUndoB1(bcm, uccPaste, 
-		/* Note: NOT PcaSetWholeDoc - that only goes up to CpMacDocEdit! */
-	PcaSet( &caT, selCur.doc, cp0, CpMacDoc(selCur.doc))))
+	/* Text replacement must not exchange the final structural EOP.  Doing so
+	   left the document's paragraph tables unsafe for a later undo on macOS. */
+	if (!FSetUndoB1(bcm, uccPaste,
+		vfbReplace.fText ? PcaSetWholeDoc(&caT, selCur.doc) :
+		PcaSet(&caT, selCur.doc, cp0, CpMacDoc(selCur.doc))))
 		return fFalse;
 	StartLongOp();
 
@@ -626,8 +668,8 @@ box is long gone, and we want to see results of replace(s) immediately */
 
 LRet:
 	StopProgressReport(hppr, pdcAdvise);
-/* Note: NOT PcaSetWholeDoc - that only goes up to CpMacDocEdit! */
-	SetUndoAfter(PcaSet( &caT, selCur.doc, cp0, CpMacDoc(selCur.doc)));
+	SetUndoAfter(vfbReplace.fText ? PcaSetWholeDoc(&caT, selCur.doc) :
+		PcaSet(&caT, selCur.doc, cp0, CpMacDoc(selCur.doc)));
 	EndLongOp( fFalse );
 	return fRet;
 }
@@ -708,11 +750,18 @@ BOOL *pfDidIt;
 			ExpandCaCache(&caT1, &caT2, &caPara, sgcPap, CacheParaPRC);
 			caT1 = caT2;
 			}
+		#ifdef OPUS_MACOS
+		if (vfbReplace.fText)
+			Assert(vfConfirmUndoGroup);
+		else if (!FSetUndoB1(ucmFormatting, uccFormat, &caT1))
+			return cpNil;
+		#else
 		if (!FSetUndoB1(vfbReplace.fText ? imiReplace : ucmFormatting,
 				vfbReplace.fText ? uccPaste : uccFormat, &caT1))
 			{
 			return cpNil;
 			}
+		#endif
 		}
 
 	if (vfbReplace.fText)
@@ -817,7 +866,12 @@ BOOL *pfDidIt;
 			ExpandCaCache(&caT1, &caT2, &caPara, sgcPap, CacheParaPRC);
 			caT1 = caT2;
 			}
+		#ifdef OPUS_MACOS
+		if (!vfbReplace.fText)
+			SetUndoAfter( &caT1 );
+		#else
 		SetUndoAfter( &caT1 );
+		#endif
 		}
 
 	/* adjust for expansion/contraction of replacement text */

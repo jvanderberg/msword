@@ -36,6 +36,7 @@ typedef struct WBCtl {
     Uint32 last_click_ms;  /* LISTBOX: double-click detection */
     int last_click_idx;
     int edit_sel_start, edit_sel_end;
+    int edit_anchor, edit_caret;
     int edit_limit;
 } WBCtl;
 
@@ -425,6 +426,55 @@ static LRESULT CALLBACK WBButtonProc(HWND hwnd, UINT msg, WPARAM wp,
 
 /* ---- EDIT ----------------------------------------------------------------- */
 
+static int CtlEditTextWidth(HWND hwnd, const char *text, int count) {
+    SIZE size = {0, 0};
+    HDC hdc;
+    if (count <= 0) return 0;
+    hdc = GetDC(hwnd);
+    if (hdc != NULL) {
+        GetTextExtentPoint32A(hdc, text, count, &size);
+        ReleaseDC(hwnd, hdc);
+    }
+    return size.cx;
+}
+
+static void CtlEditSetSelection(WBCtl *c, int anchor, int caret,
+                                int length) {
+    if (anchor < 0) anchor = 0;
+    if (caret < 0) caret = 0;
+    if (anchor > length) anchor = length;
+    if (caret > length) caret = length;
+    c->edit_anchor = anchor;
+    c->edit_caret = caret;
+    c->edit_sel_start = anchor < caret ? anchor : caret;
+    c->edit_sel_end = anchor < caret ? caret : anchor;
+}
+
+static void CtlEditUpdateCaret(HWND hwnd, WBWindow *w, WBCtl *c) {
+    RECT r;
+    int x, height;
+    if (w == NULL || c == NULL || GetFocus() != hwnd) return;
+    GetClientRect(hwnd, &r);
+    x = 4 + CtlEditTextWidth(hwnd, w->text, c->edit_caret);
+    if (x >= r.right - 2) x = r.right - 3;
+    if (x < 2) x = 2;
+    height = r.bottom - r.top - 4;
+    if (height < 1) height = 1;
+    CreateCaret(hwnd, NULL, 1, height);
+    SetCaretPos(x, 2);
+    ShowCaret(hwnd);
+}
+
+static void CtlEditChanged(HWND hwnd, WBWindow *w, WBCtl *c) {
+    InvalidateRect(hwnd, NULL, TRUE);
+    CtlEditUpdateCaret(hwnd, w, c);
+    if (w != NULL && w->parent != NULL) {
+        SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
+                     MAKEWPARAM(w->id, EN_CHANGE),
+                     (LPARAM)(LONG_PTR)hwnd);
+    }
+}
+
 static LRESULT CALLBACK WBEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     WBWindow *w = WBWindowFromHandle(hwnd);
     WBCtl *c = w != NULL ? CtlGet(w, 1) : NULL;
@@ -446,15 +496,22 @@ static LRESULT CALLBACK WBEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND:
         return 1;
     case WM_SETFOCUS:
-    case WM_KILLFOCUS:
+        CtlEditUpdateCaret(hwnd, w, c);
         if (w != NULL && w->parent != NULL) {
             SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
-                         MAKEWPARAM(w->id, msg == WM_SETFOCUS
-                                              ? EN_SETFOCUS
-                                              : EN_KILLFOCUS),
+                         MAKEWPARAM(w->id, EN_SETFOCUS),
                          (LPARAM)(LONG_PTR)hwnd);
         }
-        return DefWindowProcA(hwnd, msg, wp, lp);
+        return 0;
+    case WM_KILLFOCUS:
+        HideCaret(hwnd);
+        DestroyCaret();
+        if (w != NULL && w->parent != NULL) {
+            SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
+                         MAKEWPARAM(w->id, EN_KILLFOCUS),
+                         (LPARAM)(LONG_PTR)hwnd);
+        }
+        return 0;
     case WM_SETTEXT: {
         LRESULT rv = DefWindowProcA(hwnd, msg, wp, lp);
         if (w != NULL && c != NULL) {
@@ -463,9 +520,10 @@ static LRESULT CALLBACK WBEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 w->text[c->edit_limit] = '\0';
                 length = c->edit_limit;
             }
-            c->edit_sel_start = c->edit_sel_end = length;
+            CtlEditSetSelection(c, length, length, length);
         }
         InvalidateRect(hwnd, NULL, TRUE);
+        CtlEditUpdateCaret(hwnd, w, c);
         return rv;
     }
     case WM_CHAR:
@@ -483,7 +541,8 @@ static LRESULT CALLBACK WBEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (start != end) {
                     memmove(w->text + start, w->text + end,
                             (size_t)(length - end + 1));
-                    c->edit_sel_start = c->edit_sel_end = start;
+                    CtlEditSetSelection(c, start, start,
+                                        (int)strlen(w->text));
                 } else {
                     return 0;
                 }
@@ -493,29 +552,59 @@ static LRESULT CALLBACK WBEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 memmove(w->text + start + 1, w->text + end,
                         (size_t)(length - end + 1));
                 w->text[start] = (char)ch;
-                c->edit_sel_start = c->edit_sel_end = start + 1;
+                CtlEditSetSelection(c, start + 1, start + 1,
+                                    (int)strlen(w->text));
             } else {
                 return 0;
             }
-            InvalidateRect(hwnd, NULL, TRUE);
-            if (w->parent != NULL) {
-                SendMessageA(WBHandleEncode(w->parent), WM_COMMAND,
-                             MAKEWPARAM(w->id, EN_CHANGE),
-                             (LPARAM)(LONG_PTR)hwnd);
-            }
+            CtlEditChanged(hwnd, w, c);
         }
         return 0;
     case WM_KEYDOWN:
-        if (w != NULL && c != NULL &&
-            (wp == 'A' || wp == 'a') && GetKeyState(VK_CONTROL) < 0) {
-            c->edit_sel_start = 0;
-            c->edit_sel_end = (int)strlen(w->text);
+        if (w != NULL && c != NULL) {
+            int length = (int)strlen(w->text);
+            int shift = GetKeyState(VK_SHIFT) < 0;
+            int caret = c->edit_caret;
+            if ((wp == 'A' || wp == 'a') && GetKeyState(VK_CONTROL) < 0) {
+                CtlEditSetSelection(c, 0, length, length);
+            } else if (wp == VK_LEFT || wp == VK_RIGHT) {
+                if (!shift && c->edit_sel_start != c->edit_sel_end) {
+                    caret = wp == VK_LEFT ? c->edit_sel_start
+                                          : c->edit_sel_end;
+                } else if (wp == VK_LEFT && caret > 0) {
+                    --caret;
+                } else if (wp == VK_RIGHT && caret < length) {
+                    ++caret;
+                }
+                CtlEditSetSelection(c, shift ? c->edit_anchor : caret,
+                                    caret, length);
+            } else if (wp == VK_HOME || wp == VK_END) {
+                caret = wp == VK_HOME ? 0 : length;
+                CtlEditSetSelection(c, shift ? c->edit_anchor : caret,
+                                    caret, length);
+            } else if (wp == VK_DELETE) {
+                int start = c->edit_sel_start;
+                int end = c->edit_sel_end;
+                if (start == end && end < length) ++end;
+                if (start != end) {
+                    memmove(w->text + start, w->text + end,
+                            (size_t)(length - end + 1));
+                    CtlEditSetSelection(c, start, start,
+                                        (int)strlen(w->text));
+                    CtlEditChanged(hwnd, w, c);
+                }
+                return 0;
+            } else {
+                return DefWindowProcA(hwnd, msg, wp, lp);
+            }
+            InvalidateRect(hwnd, NULL, FALSE);
+            CtlEditUpdateCaret(hwnd, w, c);
             return 0;
         }
         return DefWindowProcA(hwnd, msg, wp, lp);
     case WM_LBUTTONDOWN:
         if (w != NULL && c != NULL) {
-            const int click_x = (int)(short)LOWORD(lp) - 2;
+            const int click_x = (int)(short)LOWORD(lp) - 4;
             const int length = (int)strlen(w->text);
             int caret = 0;
             HDC hdc;
@@ -532,10 +621,13 @@ static LRESULT CALLBACK WBEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (click_x < (previous.cx + current.cx) / 2) break;
                     caret = index;
                 }
+            }
+            if (hdc != NULL) {
                 ReleaseDC(hwnd, hdc);
             }
-            c->edit_sel_start = c->edit_sel_end = caret;
+            CtlEditSetSelection(c, caret, caret, length);
             InvalidateRect(hwnd, NULL, FALSE);
+            CtlEditUpdateCaret(hwnd, w, c);
         }
         return 0;
     case EM_SETSEL:
@@ -547,9 +639,9 @@ static LRESULT CALLBACK WBEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (end < 0) end = length;
             if (start > length) start = length;
             if (end > length) end = length;
-            if (end < start) { int swap = start; start = end; end = swap; }
-            c->edit_sel_start = start;
-            c->edit_sel_end = end;
+            CtlEditSetSelection(c, start, end, length);
+            InvalidateRect(hwnd, NULL, FALSE);
+            CtlEditUpdateCaret(hwnd, w, c);
         }
         return 0;
     case EM_GETSEL:

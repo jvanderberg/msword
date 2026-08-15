@@ -23,8 +23,8 @@ FILE_SAVE_AS = (40, 101)
 
 def _drag(driver, start, end):
     if driver.headless:
-        # The native-sized ruler reserves eight more parent pixels and moves
-        # its custom markers five pixels lower than the archived Win16 row.
+        # The native-sized ruler reserves eight more parent pixels while the
+        # custom ruler track stays put so its lower marker remains unclipped.
         marker_y = {73: 86, 79: 92}
         start = (start[0], marker_y.get(start[1], start[1]))
         end = (end[0], marker_y.get(end[1], end[1]))
@@ -42,15 +42,18 @@ def _click(driver, point):
     """Click measured centers in classic-menu or native-menu geometry."""
     if driver.headless:
         classic_y = {
+            51: 55,   # Vertically centered Style-row buttons
+            52: 56,   # Vertically centered Style combo arrow
             75: 88,   # Horizontal ruler tab band after native sizing
+            108: 112, # Heading 1 follows the centered Style combo
         }
         point = (point[0], classic_y.get(point[1], point[1]))
     else:
         native_y = {
-            51: 38,   # Style-row buttons
-            52: 39,   # Style combo arrow
+            51: 42,   # Style-row buttons
+            52: 43,   # Style combo arrow
             75: 70,   # Horizontal ruler tab band
-            108: 94,  # Heading 1 in the open Style popup
+            108: 98,  # Heading 1 in the open Style popup
         }
         point = (point[0], native_y.get(point[1], point[1]))
     driver.click(*point)
